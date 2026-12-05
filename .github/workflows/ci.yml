@@ -16,9 +16,8 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
-env:
-  # The WebView2 SDK (NuGet Microsoft.Web.WebView2: headers + WebView2Loader.dll). Same pin as Thunder Plus's shells.
-  WEBVIEW2_VERSION: 1.0.2739.15
+# The app is native on every target: one UI (Dear ImGui, MIT, fetched at configure by cmake/imgui.cmake) drawn by
+# Win32/D3D11, Cocoa/Metal and NativeActivity/GLES3. No web view is built or installed.
 
 jobs:
   # ---- the tests, and the phase 0 gate on Linux -------------------------------------------------------------------
@@ -73,7 +72,7 @@ jobs:
           mkdir -p out
           cp app/platform/android/app/build/outputs/apk/debug/app-debug.apk "out/thunder-perform-phase0-android-${{ github.run_number }}.apk"
           (cd out && sha256sum *.apk | tee SHA256.txt)
-          unzip -l out/*.apk | grep -E 'lib/|assets/web/index.html|classes.*dex' | head -20
+          unzip -l out/*.apk | grep -E 'lib/arm64-v8a/|AndroidManifest' | head -20
           "$ANDROID_HOME/build-tools/35.0.0/aapt2" dump badging out/*.apk | grep -E 'package:|sdkVersion|native-code' || true
       - uses: actions/upload-artifact@v4
         with:
@@ -81,25 +80,18 @@ jobs:
           path: out/
           retention-days: 30
 
-  # ---- Windows: WebView2 + WASAPI ---------------------------------------------------------------------------------
+  # ---- Windows: Win32 + Direct3D 11 + WASAPI ----------------------------------------------------------------------
   windows:
-    name: Windows x64 (WebView2)
+    name: Windows x64 (D3D11)
     runs-on: windows-latest
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
         with:
           submodules: recursive
-      - name: WebView2 SDK (pinned NuGet package)
-        shell: pwsh
-        run: |
-          nuget install Microsoft.Web.WebView2 -Version $env:WEBVIEW2_VERSION -OutputDirectory "$env:RUNNER_TEMP\wv2" -NonInteractive
-          $dir = Join-Path $env:RUNNER_TEMP "wv2\Microsoft.Web.WebView2.$env:WEBVIEW2_VERSION"
-          if (-not (Test-Path "$dir\build\native\include\WebView2.h")) { throw "WebView2.h not found in $dir" }
-          "WEBVIEW2_DIR=$dir" | Out-File -FilePath $env:GITHUB_ENV -Append
       - name: Configure
         shell: pwsh
-        run: cmake -S . -B build -A x64 -DCMAKE_CONFIGURATION_TYPES=Release -DTHUNDER_BUILD_SHELLS=ON "-DTHUNDER_WEBVIEW2_DIR=$env:WEBVIEW2_DIR"
+        run: cmake -S . -B build -A x64 -DCMAKE_CONFIGURATION_TYPES=Release -DTHUNDER_BUILD_SHELLS=ON
       # The log is kept (and uploaded on failure) so a build break can be read from the run's artifacts without
       # needing the Actions log: the pipeline's exit code is the build's own.
       - name: Build
@@ -132,14 +124,12 @@ jobs:
           name: windows-x64
           path: |
             build/app/Release/ThunderPerform.exe
-            build/app/Release/web/**
-            build/app/Release/WebView2Loader.dll
             selftest.json
           retention-days: 30
 
-  # ---- Mac: WKWebView + CoreAudio ---------------------------------------------------------------------------------
+  # ---- Mac: Cocoa + Metal + CoreAudio -----------------------------------------------------------------------------
   macos:
-    name: macOS (WKWebView)
+    name: macOS (Metal)
     runs-on: macos-latest
     timeout-minutes: 45
     steps:

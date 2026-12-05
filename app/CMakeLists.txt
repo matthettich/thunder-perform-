@@ -1,5 +1,6 @@
-# The app: a shared host library (engine + audio + bridge) and, per platform, a thin shell that puts its web view in
-# front of it. Nothing about clips, tracks or the mixer lives here yet: that is phase 1 onward, in the UI and (for the
+# The app: a shared host library (engine + audio), the shared native UI, and per platform a thin shell that owns a
+# window and a GPU context and draws that UI. No web view anywhere: the interface is C++ (app/ui), compiled into every
+# shell. Nothing about clips, tracks or the mixer lives here yet: that is phase 1 onward, in the UI and (for the
 # clock and the audio) in the engine.
 add_library(tp_host STATIC host/host.cpp host/audio.cpp)
 target_include_directories(tp_host PUBLIC host)
@@ -23,7 +24,7 @@ elseif(WIN32)
   target_link_libraries(tp_host PUBLIC winmm avrt ole32 oleaut32 uuid)
 endif()
 
-# The version the host reports (the page shows it) and the engine commit it was built from (docs/ARCHITECTURE.md).
+# The version the host reports and the engine commit it was built from (the UI shows it, docs/ARCHITECTURE.md).
 set(TP_ENGINE_PIN "unknown")
 find_package(Git QUIET)
 if(GIT_FOUND AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../thunder-plus/native/core")
@@ -35,9 +36,18 @@ if(GIT_FOUND AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../thunder-plus/native/core
 endif()
 target_compile_definitions(tp_host PUBLIC TP_ENGINE_PIN="${TP_ENGINE_PIN}")
 
-# The web UI: one page, copied next to (or into) each shell. No build step, as in Thunder Plus: what is in app/web is
-# what the app shows.
-add_custom_target(tp_web SOURCES web/index.html)
+# ---- The interface: Dear ImGui (MIT) and one UI file for all three targets ---------------------------------------
+include("${CMAKE_CURRENT_SOURCE_DIR}/../cmake/imgui.cmake")
+
+add_library(tp_ui STATIC ui/ui.cpp)
+target_include_directories(tp_ui PUBLIC ui)
+target_link_libraries(tp_ui PUBLIC tp_host tp_imgui)
+target_compile_features(tp_ui PUBLIC cxx_std_17)
+if(MSVC)
+  target_compile_options(tp_ui PRIVATE /W3 /EHsc /utf-8)
+else()
+  target_compile_options(tp_ui PRIVATE -Wall -Wextra)
+endif()
 
 # ---- Linux: the headless harness (CI's test tone, and a console demo) -------------------------------------------
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
@@ -46,37 +56,28 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   target_compile_definitions(thunder_perform_dev PRIVATE TP_APP_VERSION="0.1.0")
 endif()
 
-# ---- Windows: Win32 + WebView2 ----------------------------------------------------------------------------------
+# ---- Windows: Win32 + Direct3D 11 ------------------------------------------------------------------------------
 if(WIN32 AND THUNDER_BUILD_SHELLS)
-  if(NOT THUNDER_WEBVIEW2_DIR OR NOT EXISTS "${THUNDER_WEBVIEW2_DIR}/build/native/include/WebView2.h")
-    message(FATAL_ERROR "THUNDER_BUILD_SHELLS on Windows needs -DTHUNDER_WEBVIEW2_DIR=<Microsoft.Web.WebView2 package folder>")
-  endif()
-  if(CMAKE_SIZEOF_VOID_P EQUAL 8)
-    set(WV2_ARCH x64)
-  else()
-    set(WV2_ARCH x86)
-  endif()
-  add_executable(ThunderPerform WIN32 platform/win/main_win.cpp)
-  target_include_directories(ThunderPerform PRIVATE "${THUNDER_WEBVIEW2_DIR}/build/native/include")
-  target_link_libraries(ThunderPerform PRIVATE tp_host
-    "${THUNDER_WEBVIEW2_DIR}/build/native/${WV2_ARCH}/WebView2Loader.dll.lib"
-    user32 ole32 shell32 shlwapi advapi32 oleaut32 runtimeobject)
+  add_executable(ThunderPerform WIN32
+    platform/win/main_win.cpp
+    "${imgui_SOURCE_DIR}/backends/imgui_impl_win32.cpp"
+    "${imgui_SOURCE_DIR}/backends/imgui_impl_dx11.cpp")
+  target_link_libraries(ThunderPerform PRIVATE tp_ui d3d11 dxgi user32 shell32 ole32 oleaut32)
   target_compile_definitions(ThunderPerform PRIVATE TP_APP_VERSION="0.1.0" UNICODE _UNICODE)
   target_compile_options(ThunderPerform PRIVATE /EHsc /utf-8 /W3)
-  # The page travels with the exe (web/ next to it), as Thunder Plus's shells bundle their page.
-  add_custom_command(TARGET ThunderPerform POST_BUILD
-    COMMAND ${CMAKE_COMMAND} -E copy_directory "${CMAKE_CURRENT_SOURCE_DIR}/web" "$<TARGET_FILE_DIR:ThunderPerform>/web"
-    COMMAND ${CMAKE_COMMAND} -E copy_if_different "${THUNDER_WEBVIEW2_DIR}/build/native/${WV2_ARCH}/WebView2Loader.dll" "$<TARGET_FILE_DIR:ThunderPerform>"
-    COMMENT "Bundling the page and WebView2Loader.dll")
 endif()
 
-# ---- macOS: Cocoa + WKWebView -----------------------------------------------------------------------------------
+# ---- macOS: Cocoa + Metal ---------------------------------------------------------------------------------------
 if(APPLE AND THUNDER_BUILD_SHELLS)
   enable_language(OBJCXX)
-  add_executable(ThunderPerform MACOSX_BUNDLE platform/mac/main_mac.mm)
-  target_link_libraries(ThunderPerform PRIVATE tp_host "-framework Cocoa" "-framework WebKit")
+  add_executable(ThunderPerform MACOSX_BUNDLE
+    platform/mac/main_mac.mm
+    "${imgui_SOURCE_DIR}/backends/imgui_impl_osx.mm"
+    "${imgui_SOURCE_DIR}/backends/imgui_impl_metal.mm")
+  target_link_libraries(ThunderPerform PRIVATE tp_ui
+    "-framework Cocoa" "-framework Metal" "-framework MetalKit" "-framework QuartzCore")
   target_compile_definitions(ThunderPerform PRIVATE TP_APP_VERSION="0.1.0")
-  target_compile_options(ThunderPerform PRIVATE -fobjc-arc)
+  target_compile_options(ThunderPerform PRIVATE -fobjc-arc -Wno-deprecated-declarations)
   set_target_properties(ThunderPerform PROPERTIES
     OUTPUT_NAME "Thunder Perform"
     MACOSX_BUNDLE_BUNDLE_NAME "Thunder Perform"
@@ -84,7 +85,4 @@ if(APPLE AND THUNDER_BUILD_SHELLS)
     MACOSX_BUNDLE_SHORT_VERSION_STRING "0.1.0"
     MACOSX_BUNDLE_BUNDLE_VERSION "0.1.0"
     MACOSX_BUNDLE_INFO_STRING "Thunder Perform (phase 0 shell, unsigned)")
-  add_custom_command(TARGET ThunderPerform POST_BUILD
-    COMMAND ${CMAKE_COMMAND} -E copy_directory "${CMAKE_CURRENT_SOURCE_DIR}/web" "$<TARGET_BUNDLE_CONTENT_DIR:ThunderPerform>/Resources/web"
-    COMMENT "Bundling the page into the app")
 endif()

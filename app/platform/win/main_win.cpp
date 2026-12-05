@@ -1,274 +1,250 @@
-// The Windows shell: one Win32 window with a WebView2 control showing the app's page, and the shared host
-// (tp::HostCore) behind it. The host owns the engine and miniaudio's WASAPI output; this file only moves messages
-// between the page and the host. Nothing about the app's features lives here (docs/ARCHITECTURE.md).
+// The Windows app: a plain Win32 window with a Direct3D 11 swap chain, Dear ImGui drawn into it, and the shared
+// host (engine + WASAPI audio) in the same process. There is no web view and no page: the UI is app/ui/ui.cpp,
+// compiled into every shell.
 //
-// The page is served from the bundled web\ folder through WebView2's virtual host mapping
-// (https://thunderperform.local/), so the page has a normal secure origin and no custom scheme code is needed.
-// Options: --selftest [--report FILE] (the engine's test tone, headless, exit 0/1), --null-audio, --web DIR.
-#ifndef UNICODE
-#define UNICODE
-#endif
-#ifndef _UNICODE
-#define _UNICODE
-#endif
+//   ThunderPerform.exe [--selftest [--seconds N] [--report FILE]]
+//
+// `--selftest` is the phase 0 gate without a window: the engine's test tone through the host's audio path, then the
+// silence after it, written as JSON. CI runs it (with the null output: a runner has no sound card).
 #include <windows.h>
-#include <shlobj.h>
-#include <shlwapi.h>
-#include <wrl.h>
+
+#include <d3d11.h>
 
 #include <cstdio>
 #include <cstdlib>
-#include <memory>
 #include <string>
 
-#include "WebView2.h"
-#include "WebView2EnvironmentOptions.h"
 #include "host.h"
+#include "imgui.h"
+#include "imgui_impl_dx11.h"
+#include "imgui_impl_win32.h"
+#include "ui.h"
 
-using Microsoft::WRL::Callback;
-using Microsoft::WRL::ComPtr;
-using Microsoft::WRL::Make;
+#ifndef TP_APP_VERSION
+#define TP_APP_VERSION "0.0.0"
+#endif
+#ifndef TP_ENGINE_PIN
+#define TP_ENGINE_PIN "unknown"
+#endif
 
 namespace {
 
-constexpr UINT WM_TP_TICK = WM_APP + 1;
-constexpr UINT_PTR TIMER_TICK = 1;
-constexpr wchar_t kClassName[] = L"ThunderPerformWindow";
-constexpr wchar_t kHost[] = L"thunderperform.local";
-constexpr wchar_t kPageUrl[] = L"https://thunderperform.local/index.html";
+ID3D11Device* g_device = nullptr;
+ID3D11DeviceContext* g_context = nullptr;
+IDXGISwapChain* g_swapChain = nullptr;
+ID3D11RenderTargetView* g_target = nullptr;
+bool g_swapChainOccluded = false;
+UINT g_resizeWidth = 0, g_resizeHeight = 0;
 
-HWND g_hwnd = nullptr;
-ComPtr<ICoreWebView2Environment> g_env;
-ComPtr<ICoreWebView2Controller> g_ctrl;
-ComPtr<ICoreWebView2> g_web;
-std::unique_ptr<tp::HostCore> g_host;
-
-std::string W2U(const std::wstring& w) {
-  if (w.empty()) return std::string();
-  const int n = WideCharToMultiByte(CP_UTF8, 0, w.c_str(), (int)w.size(), nullptr, 0, nullptr, nullptr);
-  std::string s((size_t)n, '\0');
-  WideCharToMultiByte(CP_UTF8, 0, w.c_str(), (int)w.size(), &s[0], n, nullptr, nullptr);
-  return s;
-}
-std::wstring U2W(const std::string& s) {
-  if (s.empty()) return std::wstring();
-  const int n = MultiByteToWideChar(CP_UTF8, 0, s.data(), (int)s.size(), nullptr, 0);
-  std::wstring w((size_t)n, L'\0');
-  MultiByteToWideChar(CP_UTF8, 0, s.data(), (int)s.size(), &w[0], n);
-  return w;
+std::string toUtf8(const wchar_t* s) {
+  if (!s || !*s) return std::string();
+  const int n = WideCharToMultiByte(CP_UTF8, 0, s, -1, nullptr, 0, nullptr, nullptr);
+  if (n <= 1) return std::string();
+  std::string out((size_t)n - 1, '\0');
+  WideCharToMultiByte(CP_UTF8, 0, s, -1, out.data(), n, nullptr, nullptr);
+  return out;
 }
 
-void writeFile(const std::string& path, const std::string& text) {
-  FILE* f = _wfopen(U2W(path).c_str(), L"wb");
-  if (f) {
-    std::fwrite(text.data(), 1, text.size(), f);
-    std::fclose(f);
-  }
+void writeReport(const std::string& path, const std::string& text) {
+  if (path.empty()) return;
+  FILE* f = std::fopen(path.c_str(), "wb");
+  if (!f) return;
+  std::fwrite(text.data(), 1, text.size(), f);
+  std::fclose(f);
 }
 
-// --selftest: no window, no WebView2: the engine's tone through the host's audio path, the verdict in the report
-// file (a GUI-subsystem exe has no console on a CI runner) and in the exit code.
-[[noreturn]] void runSelfTest(const std::string& report) {
-  const tp::HostCore::ToneResult r = tp::HostCore::selfTest(1.0);
+std::string toneJson(const tp::HostCore::ToneResult& r) {
   char b[512];
-  std::snprintf(b, sizeof b, "{\"ok\":%s,\"rms\":%.6f,\"peak\":%.6f,\"silenceRms\":%.9f,\"frames\":%lld,\"sr\":%d,\"error\":\"%s\"}",
-                r.ok ? "true" : "false", r.rms, r.peak, r.silenceRms, (long long)r.frames, r.sampleRate, r.error.c_str());
-  const std::string text = std::string("SELFTEST ") + (r.ok ? "PASS" : "FAIL") + "\n" + b + "\n";
-  if (!report.empty()) writeFile(report, text);
-  if (AttachConsole(ATTACH_PARENT_PROCESS)) {
-    FILE* out = nullptr;
-    freopen_s(&out, "CONOUT$", "w", stdout);
-    std::fputs(text.c_str(), stdout);
-    std::fflush(stdout);
-  }
-  ExitProcess(r.ok ? 0 : 1);
+  std::snprintf(b, sizeof b,
+                "{\"ok\":%s,\"rms\":%.6f,\"peak\":%.6f,\"silenceRms\":%.9f,\"frames\":%lld,\"sr\":%d,\"error\":\"%s\"}",
+                r.ok ? "true" : "false", r.rms, r.peak, r.silenceRms, (long long)r.frames, r.sampleRate,
+                r.error.c_str());
+  return b;
 }
 
-void resizeWeb() {
-  if (!g_ctrl || !g_hwnd) return;
-  RECT r;
-  GetClientRect(g_hwnd, &r);
-  g_ctrl->put_Bounds(r);
-}
-
-// Host -> page: one message per line (the page listens on chrome.webview's "message").
-void pumpHost() {
-  if (!g_host || !g_web) return;
-  std::string text = g_host->drain();
-  while (!text.empty()) {
-    const size_t nl = text.find('\n');
-    const std::string line = text.substr(0, nl);
-    text = nl == std::string::npos ? std::string() : text.substr(nl + 1);
-    if (!line.empty()) g_web->PostWebMessageAsString(U2W(line).c_str());
-  }
-}
-
-void onControllerReady() {
-  g_ctrl->get_CoreWebView2(&g_web);
-  ComPtr<ICoreWebView2Settings> st;
-  g_web->get_Settings(&st);
-  if (st) {
-    st->put_IsStatusBarEnabled(FALSE);
-    st->put_AreDefaultContextMenusEnabled(FALSE);
-    st->put_IsZoomControlEnabled(FALSE);
-  }
-
-  // The page's files travel with the exe in web\, served as https://thunderperform.local/*.
-  std::wstring dir;
-  {
-    wchar_t exe[MAX_PATH];
-    GetModuleFileNameW(nullptr, exe, MAX_PATH);
-    PathRemoveFileSpecW(exe);
-    dir = std::wstring(exe) + L"\\web";
-  }
-  ComPtr<ICoreWebView2_3> web3;
-  if (SUCCEEDED(g_web.As(&web3)) && web3) {
-    web3->SetVirtualHostNameToFolderMapping(kHost, dir.c_str(), COREWEBVIEW2_HOST_RESOURCE_ACCESS_KIND_ALLOW);
-  }
-
-  EventRegistrationToken tok;
-  // Page -> host: only the app's own page may talk to the host.
-  g_web->add_WebMessageReceived(
-      Callback<ICoreWebView2WebMessageReceivedEventHandler>([](ICoreWebView2*, ICoreWebView2WebMessageReceivedEventArgs* args) -> HRESULT {
-        try {
-          LPWSTR src = nullptr;
-          args->get_Source(&src);
-          const std::string from = src ? W2U(src) : std::string();
-          CoTaskMemFree(src);
-          if (from.rfind("https://thunderperform.local/", 0) != 0 && from.rfind("https://thunderperform.local", 0) != 0) return S_OK;
-          LPWSTR msg = nullptr;
-          if (SUCCEEDED(args->TryGetWebMessageAsString(&msg)) && msg) {
-            const std::string text = W2U(msg);
-            CoTaskMemFree(msg);
-            if (g_host) {
-              const std::string reply = g_host->handle(text);
-              if (!reply.empty() && g_web) g_web->PostWebMessageAsString(U2W(reply).c_str());
-            }
-          }
-        } catch (...) {
-        }
-        return S_OK;
-      }).Get(),
-      &tok);
-
-  // The window only ever shows the app.
-  g_web->add_NavigationStarting(
-      Callback<ICoreWebView2NavigationStartingEventHandler>([](ICoreWebView2*, ICoreWebView2NavigationStartingEventArgs* args) -> HRESULT {
-        LPWSTR u = nullptr;
-        args->get_Uri(&u);
-        const std::wstring url = u ? u : L"";
-        CoTaskMemFree(u);
-        if (url.rfind(L"https://thunderperform.local/", 0) != 0) args->put_Cancel(TRUE);
-        return S_OK;
-      }).Get(),
-      &tok);
-
-  resizeWeb();
-  g_web->Navigate(kPageUrl);
-}
-
-void createWebView() {
-  auto options = Make<CoreWebView2EnvironmentOptions>();
-  // As Thunder Plus's shells: audio may start without a click first, and a window in the background is not throttled.
-  options->put_AdditionalBrowserArguments(
-      L"--autoplay-policy=no-user-gesture-required --disable-renderer-backgrounding --disable-background-timer-throttling");
-  wchar_t local[MAX_PATH];
-  std::wstring dataDir;
-  if (SUCCEEDED(SHGetFolderPathW(nullptr, CSIDL_LOCAL_APPDATA, nullptr, 0, local))) {
-    dataDir = std::wstring(local) + L"\\Thunder Perform\\WebView2";
-    CreateDirectoryW((std::wstring(local) + L"\\Thunder Perform").c_str(), nullptr);
-  }
-  const HRESULT hr = CreateCoreWebView2EnvironmentWithOptions(
-      nullptr, dataDir.empty() ? nullptr : dataDir.c_str(), options.Get(),
-      Callback<ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler>([](HRESULT r, ICoreWebView2Environment* env) -> HRESULT {
-        if (FAILED(r) || !env) {
-          MessageBoxW(g_hwnd, L"WebView2 could not start. Install the Microsoft Edge WebView2 Runtime.", L"Thunder Perform", MB_ICONERROR);
-          return r;
-        }
-        g_env = env;
-        env->CreateCoreWebView2Controller(
-            g_hwnd, Callback<ICoreWebView2CreateCoreWebView2ControllerCompletedHandler>([](HRESULT r2, ICoreWebView2Controller* c) -> HRESULT {
-              if (FAILED(r2) || !c) return r2;
-              g_ctrl = c;
-              onControllerReady();
-              return S_OK;
-            }).Get());
-        return S_OK;
-      }).Get());
-  if (FAILED(hr)) MessageBoxW(g_hwnd, L"WebView2 could not start. Install the Microsoft Edge WebView2 Runtime.", L"Thunder Perform", MB_ICONERROR);
-}
-
-LRESULT CALLBACK wndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
-  switch (m) {
-    case WM_SIZE:
-      resizeWeb();
-      return 0;
-    case WM_TIMER:
-      if (w == TIMER_TICK) pumpHost();
-      return 0;
-    case WM_GETMINMAXINFO: {
-      auto* mm = (MINMAXINFO*)l;
-      mm->ptMinTrackSize.x = 380;
-      mm->ptMinTrackSize.y = 500;
-      return 0;
+// Returns the process exit code when the command line asked for a headless run, -1 to open the window.
+int runHeadless(int argc, wchar_t** argv) {
+  bool selftest = false;
+  bool nullAudio = false;
+  double seconds = 1.0;
+  std::string report;
+  for (int i = 1; i < argc; i++) {
+    const std::wstring a = argv[i];
+    if (a == L"--selftest") {
+      selftest = true;
+    } else if (a == L"--null-audio") {
+      nullAudio = true;
+    } else if (a == L"--seconds" && i + 1 < argc) {
+      seconds = _wtof(argv[++i]);
+    } else if (a == L"--report" && i + 1 < argc) {
+      report = toUtf8(argv[++i]);
     }
+  }
+  if (!selftest) return -1;
+  (void)nullAudio;   // a windowless run always uses the null output
+  const tp::HostCore::ToneResult r = tp::HostCore::selfTest(seconds);
+  const std::string json = toneJson(r);
+  std::printf("SELFTEST %s\n%s\n", r.ok ? "PASS" : "FAIL", json.c_str());
+  writeReport(report, json + "\n");
+  return r.ok ? 0 : 1;
+}
+
+// ---- Direct3D 11 -----------------------------------------------------------------------------------------------
+
+bool createDevice(HWND hwnd) {
+  DXGI_SWAP_CHAIN_DESC sd{};
+  sd.BufferCount = 2;
+  sd.BufferDesc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+  sd.BufferDesc.RefreshRate.Numerator = 60;
+  sd.BufferDesc.RefreshRate.Denominator = 1;
+  sd.Flags = DXGI_SWAP_CHAIN_FLAG_ALLOW_MODE_SWITCH;
+  sd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+  sd.OutputWindow = hwnd;
+  sd.SampleDesc.Count = 1;
+  sd.Windowed = TRUE;
+  sd.SwapEffect = DXGI_SWAP_EFFECT_DISCARD;
+
+  const D3D_FEATURE_LEVEL levels[2] = {D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_10_0};
+  D3D_FEATURE_LEVEL got;
+  HRESULT hr = D3D11CreateDeviceAndSwapChain(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, levels, 2,
+                                             D3D11_SDK_VERSION, &sd, &g_swapChain, &g_device, &got, &g_context);
+  if (hr == DXGI_ERROR_UNSUPPORTED) {   // no GPU driver: the WARP software rasteriser still draws the app
+    hr = D3D11CreateDeviceAndSwapChain(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, levels, 2, D3D11_SDK_VERSION, &sd,
+                                       &g_swapChain, &g_device, &got, &g_context);
+  }
+  if (FAILED(hr)) return false;
+
+  ID3D11Texture2D* back = nullptr;
+  g_swapChain->GetBuffer(0, IID_PPV_ARGS(&back));
+  if (!back) return false;
+  g_device->CreateRenderTargetView(back, nullptr, &g_target);
+  back->Release();
+  return true;
+}
+
+void destroyDevice() {
+  if (g_target) { g_target->Release(); g_target = nullptr; }
+  if (g_swapChain) { g_swapChain->Release(); g_swapChain = nullptr; }
+  if (g_context) { g_context->Release(); g_context = nullptr; }
+  if (g_device) { g_device->Release(); g_device = nullptr; }
+}
+
+extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND, UINT, WPARAM, LPARAM);
+
+LRESULT WINAPI wndProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
+  if (ImGui_ImplWin32_WndProcHandler(hwnd, msg, wparam, lparam)) return true;
+  switch (msg) {
+    case WM_SIZE:
+      if (wparam != SIZE_MINIMIZED) {
+        g_resizeWidth = LOWORD(lparam);
+        g_resizeHeight = HIWORD(lparam);
+      }
+      return 0;
+    case WM_SYSCOMMAND:
+      if ((wparam & 0xfff0) == SC_KEYMENU) return 0;   // no ALT menu
+      break;
     case WM_DESTROY:
-      KillTimer(h, TIMER_TICK);
-      g_host.reset();
       PostQuitMessage(0);
       return 0;
   }
-  return DefWindowProcW(h, m, w, l);
+  return DefWindowProcW(hwnd, msg, wparam, lparam);
 }
 
 }  // namespace
 
-int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
-  CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
   int argc = 0;
-  LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
-  bool selftest = false, nullAudio = false;
-  std::string report;
-  for (int i = 1; i < argc; i++) {
-    const std::wstring a = argv[i];
-    if (a == L"--selftest") selftest = true;
-    else if (a == L"--null-audio") nullAudio = true;
-    else if (a == L"--report" && i + 1 < argc) report = W2U(argv[++i]);
+  wchar_t** argv = CommandLineToArgvW(GetCommandLineW(), &argc);
+  const int headless = runHeadless(argc, argv);
+  if (headless >= 0) {
+    LocalFree(argv);
+    return headless;
   }
-  if (selftest) runSelfTest(report);   // never returns
 
-  WNDCLASSEXW wc{};
-  wc.cbSize = sizeof wc;
-  wc.lpfnWndProc = wndProc;
-  wc.hInstance = inst;
-  wc.hCursor = LoadCursor(nullptr, IDC_ARROW);
-  wc.hbrBackground = CreateSolidBrush(RGB(0x0e, 0x0b, 0x12));
-  wc.lpszClassName = kClassName;
+  ImGui_ImplWin32_EnableDpiAwareness();
+
+  WNDCLASSEXW wc = {sizeof(wc), CS_CLASSDC, wndProc, 0, 0, instance, nullptr, nullptr, nullptr, nullptr,
+                    L"ThunderPerform", nullptr};
   RegisterClassExW(&wc);
-  g_hwnd = CreateWindowExW(0, kClassName, L"Thunder Perform", WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, CW_USEDEFAULT, 1100, 760,
-                           nullptr, nullptr, inst, nullptr);
-
-  tp::HostOptions o;
-  o.nullAudio = nullAudio;
-  o.platform = "windows";
-  o.enginePin = TP_ENGINE_PIN;
-  g_host.reset(new tp::HostCore(o));
-
-  ShowWindow(g_hwnd, show == SW_HIDE ? SW_SHOWNORMAL : show);
-  SetTimer(g_hwnd, TIMER_TICK, 50, nullptr);
-  createWebView();
-
-  MSG msg;
-  int rc;
-  while ((rc = GetMessageW(&msg, nullptr, 0, 0)) > 0) {
-    TranslateMessage(&msg);
-    DispatchMessageW(&msg);
+  RECT area = {0, 0, 1280, 800};
+  AdjustWindowRect(&area, WS_OVERLAPPEDWINDOW, FALSE);
+  HWND hwnd = CreateWindowW(wc.lpszClassName, L"Thunder Perform", WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, CW_USEDEFAULT,
+                            area.right - area.left, area.bottom - area.top, nullptr, nullptr, instance, nullptr);
+  if (!hwnd || !createDevice(hwnd)) {
+    destroyDevice();
+    if (hwnd) DestroyWindow(hwnd);
+    UnregisterClassW(wc.lpszClassName, instance);
+    return 1;
   }
-  g_host.reset();
-  if (g_ctrl) g_ctrl->Close();
-  g_web.Reset();
-  g_ctrl.Reset();
-  g_env.Reset();
-  CoUninitialize();
-  return rc == -1 ? 1 : (int)msg.wParam;
+  ShowWindow(hwnd, SW_SHOWDEFAULT);
+  UpdateWindow(hwnd);
+
+  tp::HostOptions options;
+  options.platform = "windows";
+  options.enginePin = TP_ENGINE_PIN;
+  tp::HostCore host(options);
+
+  tp::ui::Display display;
+  display.d = ImGui_ImplWin32_GetDpiScaleForHwnd(hwnd);
+  display.unitsArePixels = true;
+  display.platform = "windows";
+  display.touch = false;
+  tp::ui::init(display);
+
+  ImGui_ImplWin32_Init(hwnd);
+  ImGui_ImplDX11_Init(g_device, g_context);
+
+  tp::ui::Ui ui(host);
+  ui.start();
+
+  const float clear[4] = {0.078f, 0.086f, 0.102f, 1.0f};
+  bool done = false;
+  while (!done) {
+    MSG msg;
+    while (PeekMessage(&msg, nullptr, 0, 0, PM_REMOVE)) {
+      TranslateMessage(&msg);
+      DispatchMessage(&msg);
+      if (msg.message == WM_QUIT) done = true;
+    }
+    if (done) break;
+
+    if (g_swapChainOccluded && g_swapChain->Present(0, DXGI_PRESENT_TEST) == DXGI_STATUS_OCCLUDED) {
+      Sleep(10);
+      continue;
+    }
+    g_swapChainOccluded = false;
+
+    if (g_resizeWidth && g_resizeHeight) {
+      if (g_target) { g_target->Release(); g_target = nullptr; }
+      g_swapChain->ResizeBuffers(0, g_resizeWidth, g_resizeHeight, DXGI_FORMAT_UNKNOWN, 0);
+      g_resizeWidth = g_resizeHeight = 0;
+      ID3D11Texture2D* back = nullptr;
+      g_swapChain->GetBuffer(0, IID_PPV_ARGS(&back));
+      if (back) {
+        g_device->CreateRenderTargetView(back, nullptr, &g_target);
+        back->Release();
+      }
+    }
+
+    ImGui_ImplDX11_NewFrame();
+    ImGui_ImplWin32_NewFrame();
+    ImGui::NewFrame();
+    ui.frame();
+    ImGui::Render();
+
+    g_context->OMSetRenderTargets(1, &g_target, nullptr);
+    g_context->ClearRenderTargetView(g_target, clear);
+    ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
+    g_swapChainOccluded = g_swapChain->Present(1, 0) == DXGI_STATUS_OCCLUDED;
+  }
+
+  host.stop();
+  ImGui_ImplDX11_Shutdown();
+  ImGui_ImplWin32_Shutdown();
+  tp::ui::shutdown();
+  destroyDevice();
+  DestroyWindow(hwnd);
+  UnregisterClassW(wc.lpszClassName, instance);
+  LocalFree(argv);
+  return 0;
 }

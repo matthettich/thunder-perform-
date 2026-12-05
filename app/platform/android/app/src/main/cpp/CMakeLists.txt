@@ -17,17 +17,32 @@ set(THUNDER_WITH_PUMP OFF CACHE BOOL "" FORCE)
 set(THUNDER_MODFX_MODS OFF CACHE BOOL "" FORCE)
 add_subdirectory("${REPO}/thunder-plus/native/core" "${CMAKE_BINARY_DIR}/engine")
 
-add_library(thunderperform SHARED jni_bridge.cpp
+# Dear ImGui, the UI toolkit (MIT), pinned in cmake/imgui.cmake.
+include("${REPO}/cmake/imgui.cmake")
+
+# One shared library: the NativeActivity entry point, the UI, the host, the engine, and ImGui with its two backends.
+# There is no Java in this app (the manifest is hasCode=false) and no page: everything is native.
+add_library(thunderperform SHARED
+  main_android.cpp
+  "${REPO}/app/ui/ui.cpp"
   "${REPO}/app/host/host.cpp"
-  "${REPO}/app/host/audio.cpp")
+  "${REPO}/app/host/audio.cpp"
+  "${imgui_SOURCE_DIR}/backends/imgui_impl_android.cpp"
+  "${imgui_SOURCE_DIR}/backends/imgui_impl_opengl3.cpp"
+  "${ANDROID_NDK}/sources/android/native_app_glue/android_native_app_glue.c")
+
 target_include_directories(thunderperform PRIVATE
   "${REPO}/app/host"
+  "${REPO}/app/ui"
   "${REPO}/thunder-plus/io/vendor/miniaudio"
-  "${REPO}/thunder-plus/native/core/include")
+  "${REPO}/thunder-plus/native/core/include"
+  "${ANDROID_NDK}/sources/android/native_app_glue")
+
 target_compile_features(thunderperform PRIVATE cxx_std_17)
 target_compile_options(thunderperform PRIVATE -Wall -Wextra)
+target_compile_definitions(thunderperform PRIVATE IMGUI_IMPL_OPENGL_ES3)
 
-# The engine commit this build ships (the page shows it), as the desktop builds do.
+# The engine commit this build ships (the UI shows it), as the desktop builds do.
 set(TP_ENGINE_PIN "native")
 find_package(Git QUIET)
 if(GIT_FOUND)
@@ -39,4 +54,10 @@ if(GIT_FOUND)
 endif()
 target_compile_definitions(thunderperform PRIVATE TP_ENGINE_PIN="${TP_ENGINE_PIN}")
 
-target_link_libraries(thunderperform PRIVATE thunder_core log android dl aaudio)
+# native_app_glue's entry point is only reachable from the framework by name: keep it explicitly.
+set_target_properties(thunderperform PROPERTIES LINK_FLAGS "-u ANativeActivity_onCreate")
+
+target_link_libraries(thunderperform PRIVATE
+  tp_imgui
+  thunder_core
+  log android EGL GLESv3 dl aaudio)
