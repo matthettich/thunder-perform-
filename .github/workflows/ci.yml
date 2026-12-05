@@ -106,7 +106,11 @@ jobs:
         shell: pwsh
         run: |
           cmake --build build --config Release -j 4 *>&1 | Tee-Object -FilePath build.log
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ($LASTEXITCODE -ne 0) {
+            # The first errors become annotations on the run: they can be read without opening the (login-only) log.
+            (Get-Content build.log | Select-String -Pattern 'error C[0-9]+|error:|fatal error|LNK[0-9]+' | Select-Object -First 12) | ForEach-Object { Write-Output "::error::$($_.Line)" }
+            exit $LASTEXITCODE
+          }
       - name: Tests
         run: ctest --test-dir build -C Release --output-on-failure
       - uses: actions/upload-artifact@v4
@@ -147,7 +151,11 @@ jobs:
       - name: Build
         run: |
           set -o pipefail
-          cmake --build build -j 3 2>&1 | tee build.log
+          if ! cmake --build build -j 3 2>&1 | tee build.log; then
+            # The first errors become annotations on the run: they can be read without opening the (login-only) log.
+            grep -m 12 -E 'error:|error C[0-9]+|fatal error|undefined symbol|ld: ' build.log | sed 's/^/::error::/' || true
+            exit 1
+          fi
       - name: Tests
         run: ctest --test-dir build --output-on-failure
       - uses: actions/upload-artifact@v4
