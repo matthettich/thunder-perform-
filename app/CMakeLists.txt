@@ -15,6 +15,13 @@ endif()
 target_include_directories(tp_host PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../../thunder-plus/io/vendor/miniaudio")
 find_package(Threads REQUIRED)
 target_link_libraries(tp_host PUBLIC Threads::Threads)
+# miniaudio's CoreAudio and WASAPI backends need their platform libraries; PUBLIC so the shells and the tests (which
+# link the host) get them too.
+if(APPLE)
+  target_link_libraries(tp_host PUBLIC "-framework CoreFoundation" "-framework CoreAudio" "-framework AudioToolbox")
+elseif(WIN32)
+  target_link_libraries(tp_host PUBLIC winmm avrt ole32 oleaut32 uuid)
+endif()
 
 # The version the host reports (the page shows it) and the engine commit it was built from (docs/ARCHITECTURE.md).
 set(TP_ENGINE_PIN "unknown")
@@ -53,7 +60,7 @@ if(WIN32 AND THUNDER_BUILD_SHELLS)
   target_include_directories(ThunderPerform PRIVATE "${THUNDER_WEBVIEW2_DIR}/build/native/include")
   target_link_libraries(ThunderPerform PRIVATE tp_host
     "${THUNDER_WEBVIEW2_DIR}/build/native/${WV2_ARCH}/WebView2Loader.dll.lib"
-    user32 ole32 shell32 shlwapi advapi32 oleaut32)
+    user32 ole32 shell32 shlwapi advapi32 oleaut32 runtimeobject)
   target_compile_definitions(ThunderPerform PRIVATE TP_APP_VERSION="0.1.0" UNICODE _UNICODE)
   target_compile_options(ThunderPerform PRIVATE /EHsc /utf-8 /W3)
   # The page travels with the exe (web/ next to it), as Thunder Plus's shells bundle their page.

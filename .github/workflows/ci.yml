@@ -100,10 +100,21 @@ jobs:
       - name: Configure
         shell: pwsh
         run: cmake -S . -B build -A x64 -DCMAKE_CONFIGURATION_TYPES=Release -DTHUNDER_BUILD_SHELLS=ON "-DTHUNDER_WEBVIEW2_DIR=$env:WEBVIEW2_DIR"
+      # The log is kept (and uploaded on failure) so a build break can be read from the run's artifacts without
+      # needing the Actions log: the pipeline's exit code is the build's own.
       - name: Build
-        run: cmake --build build --config Release -j 4
+        shell: pwsh
+        run: |
+          cmake --build build --config Release -j 4 *>&1 | Tee-Object -FilePath build.log
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Tests
         run: ctest --test-dir build -C Release --output-on-failure
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-build-log
+          path: build.log
+          retention-days: 7
       - name: "The phase 0 gate, in the app itself (null audio: the runner has no sound card)"
         shell: pwsh
         run: |
@@ -134,9 +145,17 @@ jobs:
       - name: Configure
         run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DTHUNDER_BUILD_SHELLS=ON
       - name: Build
-        run: cmake --build build -j 3
+        run: |
+          set -o pipefail
+          cmake --build build -j 3 2>&1 | tee build.log
       - name: Tests
         run: ctest --test-dir build --output-on-failure
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: macos-build-log
+          path: build.log
+          retention-days: 7
       - name: "The phase 0 gate, in the app itself (null audio: the runner has no sound card)"
         run: |
           set -eo pipefail

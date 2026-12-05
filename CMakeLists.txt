@@ -3,18 +3,19 @@ cmake_minimum_required(VERSION 3.22)
 #
 # One engine, no fork: `thunder-plus/` is a git submodule pinned to a commit on Thunder Plus's `native`
 # branch, and this build compiles that engine's `native/core` library unchanged (see docs/ARCHITECTURE.md).
+
+# The oldest macOS the Mac app runs on. It must be set before project(): the toolchain reads it when it loads.
+# 13.3, like Thunder Plus's native Mac app (the engine's jsmath.cpp uses std::to_chars for doubles, macOS 13.3).
+if(APPLE)
+  set(CMAKE_OSX_DEPLOYMENT_TARGET "13.3" CACHE STRING "Minimum macOS version")
+endif()
+
 project(thunder_perform LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
-
-if(APPLE)
-  # The oldest macOS the Mac app runs on (must precede project(), so it is repeated here for the whole tree;
-  # Thunder Plus's own CMakeLists sets the same value before its project()).
-  set(CMAKE_OSX_DEPLOYMENT_TARGET "13.3" CACHE STRING "Minimum macOS version")
-endif()
 
 option(TP_BUILD_TESTS "Build the app's tests (ctest)" ON)
 option(THUNDER_BUILD_SHELLS "Build the GUI shells (WebView2 / WKWebView)" OFF)
