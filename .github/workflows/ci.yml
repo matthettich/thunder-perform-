@@ -65,7 +65,13 @@ jobs:
           yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;35.0.0" "ndk;27.0.12077973" "cmake;3.22.1" > /dev/null
       - name: Assemble the debug APK
-        run: gradle -p app/platform/android :app:assembleDebug -PbuildNumber=${{ github.run_number }} --no-daemon --stacktrace
+        run: |
+          set -o pipefail
+          if ! gradle -p app/platform/android :app:assembleDebug -PbuildNumber=${{ github.run_number }} --no-daemon --stacktrace 2>&1 | tee gradle.log; then
+            grep -m 20 -E 'error:|CMake Error|What went wrong|Caused by:|FAILURE:' gradle.log | sed 's/^/::error::/' || true
+            tail -n 40 gradle.log | sed 's/^/::error::/' || true
+            exit 1
+          fi
       - name: Name the APK and list what is in it
         run: |
           set -eo pipefail
@@ -156,6 +162,7 @@ jobs:
             # Errors become annotations on the run: they can be read without opening the (login-only) log. The tail
             # carries the linker's list of undefined symbols, which has no "error" in it.
             grep -m 12 -E 'error:|error C[0-9]+|fatal error|undefined symbol|ld: ' build.log | sed 's/^/::error::/' || true
+            grep -m 1 -A 25 'Undefined symbols' build.log | sed 's/^/::error::/' || true
             tail -n 30 build.log | sed 's/^/::error::/' || true
             exit 1
           fi
