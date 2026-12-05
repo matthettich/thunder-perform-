@@ -1,0 +1,11 @@
+# The app's own tests, next to the code they cover (plan section 0). Each is a small program; ctest runs them.
+find_package(Threads REQUIRED)
+
+function(tp_test name)
+  add_executable(${name} ${name}.cpp)
+  target_link_libraries(${name} PRIVATE tp_host Threads::Threads)   # TP_ENGINE_PIN comes from tp_host
+  add_test(NAME ${name} COMMAND ${name})
+endfunction()
+
+tp_test(test_tone)     # the phase 0 gate: the engine's tone through the host's audio path, then silence
+tp_test(test_bridge)   # the UI <-> host commands, replies and events
