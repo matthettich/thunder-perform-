@@ -11,8 +11,9 @@ plan.
 
 **Why a workflow.** The agent doing this work can push branches (its git credential is scoped to branch pushes) but
 cannot push tags, open pull requests or comment: those need a token it is not given. `.github/workflows/one-shot-archive-tag.yml`
-creates the tag once with the workflow's own token, idempotently, and can be deleted afterwards. Everything else the
-plan asks for (PRs, `@coderabbitai review`) is left to Matt or his reviewer: the branches are pushed and ready, and
+created the tag with the workflow's own token (it ran on the reset commit and succeeded; the tag is on the remote),
+and it is removed in `phase0/ci` since its one job is done. Everything else the plan asks for (PRs,
+`@coderabbitai review`) is left to Matt or his reviewer: the branches are pushed and ready, and
 `docs/REVIEW-PHASE-0.md` names each one and what it contains.
 
 ## 2. The engine is the whole Thunder Plus repo as a submodule, built from `native/core`
@@ -126,9 +127,10 @@ Matt in `docs/REVIEW-PHASE-0.md` as the one settings change this phase cannot ma
 ## 13. Phase 0 lands as three stacked branches
 
 **Decision.** `phase0/engine-submodule` (the submodule, `docs/DECISIONS.md`, `docs/IF-SOLD.md`), then
-`phase0/app-skeleton` (host, page, Linux harness, tests, `docs/ARCHITECTURE.md`), then `phase0/ci` (the three
-platform shells, `.github/workflows/ci.yml`, `docs/REVIEW-PHASE-0.md`). Each is one item of the plan's section 1 and
-mergeable into `dev` in that order.
+`phase0/app-skeleton` (the host, page, the three platform shells, the Linux harness, tests,
+`docs/ARCHITECTURE.md`), then `phase0/ci` (`.github/workflows/ci.yml`, `docs/REVIEW-PHASE-0.md`, the progress
+update, and the one-shot tag workflow removed). Each is one item of the plan's section 1 and mergeable into `dev` in
+that order.
 
 **Why.** The plan asks for one item per branch and PR. They are stacked rather than independent because the app needs
 the engine to build and the CI needs something to build; the review order is the merge order. The agent cannot open

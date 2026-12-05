@@ -1,0 +1,210 @@
+# Thunder Perform CI: the tests, the Android APK, the Mac app and the Windows exe. Every job builds the shared
+# engine from the thunder-plus submodule unchanged (docs/ARCHITECTURE.md), so a red run here is a real break in one
+# of the three targets, not just the phone's.
+name: CI
+
+on:
+  push:
+    branches: ['**']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # The WebView2 SDK (NuGet Microsoft.Web.WebView2: headers + WebView2Loader.dll). Same pin as Thunder Plus's shells.
+  WEBVIEW2_VERSION: 1.0.2739.15
+
+jobs:
+  # ---- the tests, and the phase 0 gate on Linux -------------------------------------------------------------------
+  tests:
+    name: Tests (Linux, null audio)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Configure
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+      - name: Build
+        run: cmake --build build -j 4
+      - name: Tests (the engine's test tone through the host's audio path, then silence; the UI <-> host contract)
+        run: ctest --test-dir build --output-on-failure
+      - name: The phase 0 gate, as a command (same check, readable output)
+        run: ./build/app/thunder_perform_dev --selftest --report tone.json && cat tone.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tone-selftest-linux
+          path: tone.json
+          retention-days: 7
+
+  # ---- Android: the debug APK, sideloaded on the Fold -------------------------------------------------------------
+  android:
+    name: Android APK (arm64-v8a)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.10.2'
+      # The runner's SDK, plus the pieces the build names (the same set Thunder Plus's Android job installs).
+      - name: Android SDK pieces (pinned)
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;35.0.0" "ndk;27.0.12077973" "cmake;3.22.1" > /dev/null
+      - name: Assemble the debug APK
+        run: gradle -p app/platform/android :app:assembleDebug -PbuildNumber=${{ github.run_number }} --no-daemon --stacktrace
+      - name: Name the APK and list what is in it
+        run: |
+          set -eo pipefail
+          mkdir -p out
+          cp app/platform/android/app/build/outputs/apk/debug/app-debug.apk "out/thunder-perform-phase0-android-${{ github.run_number }}.apk"
+          (cd out && sha256sum *.apk | tee SHA256.txt)
+          unzip -l out/*.apk | grep -E 'lib/|assets/web/index.html|classes.*dex' | head -20
+          "$ANDROID_HOME/build-tools/35.0.0/aapt2" dump badging out/*.apk | grep -E 'package:|sdkVersion|native-code' || true
+      - uses: actions/upload-artifact@v4
+        with:
+          name: apk-android
+          path: out/
+          retention-days: 30
+
+  # ---- Windows: WebView2 + WASAPI ---------------------------------------------------------------------------------
+  windows:
+    name: Windows x64 (WebView2)
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: WebView2 SDK (pinned NuGet package)
+        shell: pwsh
+        run: |
+          nuget install Microsoft.Web.WebView2 -Version $env:WEBVIEW2_VERSION -OutputDirectory "$env:RUNNER_TEMP\wv2" -NonInteractive
+          $dir = Join-Path $env:RUNNER_TEMP "wv2\Microsoft.Web.WebView2.$env:WEBVIEW2_VERSION"
+          if (-not (Test-Path "$dir\build\native\include\WebView2.h")) { throw "WebView2.h not found in $dir" }
+          "WEBVIEW2_DIR=$dir" | Out-File -FilePath $env:GITHUB_ENV -Append
+      - name: Configure
+        shell: pwsh
+        run: cmake -S . -B build -A x64 -DCMAKE_CONFIGURATION_TYPES=Release -DTHUNDER_BUILD_SHELLS=ON "-DTHUNDER_WEBVIEW2_DIR=$env:WEBVIEW2_DIR"
+      - name: Build
+        run: cmake --build build --config Release -j 4
+      - name: Tests
+        run: ctest --test-dir build -C Release --output-on-failure
+      - name: The phase 0 gate, in the app itself (null audio: the runner has no sound card)
+        shell: pwsh
+        run: |
+          $exe = "build\app\Release\ThunderPerform.exe"
+          if (-not (Test-Path $exe)) { throw "the exe was not built" }
+          $p = Start-Process -FilePath $exe -ArgumentList "--selftest","--report","selftest.json" -PassThru -Wait
+          Get-Content selftest.json
+          if ($p.ExitCode -ne 0) { throw "the app's selftest failed (exit $($p.ExitCode))" }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-x64
+          path: |
+            build/app/Release/ThunderPerform.exe
+            build/app/Release/web/**
+            build/app/Release/WebView2Loader.dll
+            selftest.json
+          retention-days: 30
+
+  # ---- Mac: WKWebView + CoreAudio ---------------------------------------------------------------------------------
+  macos:
+    name: macOS (WKWebView)
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Configure
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DTHUNDER_BUILD_SHELLS=ON
+      - name: Build
+        run: cmake --build build -j 3
+      - name: Tests
+        run: ctest --test-dir build --output-on-failure
+      - name: The phase 0 gate, in the app itself (null audio: the runner has no sound card)
+        run: |
+          set -eo pipefail
+          "./build/app/Thunder Perform.app/Contents/MacOS/Thunder Perform" --selftest --null-audio --report selftest.json
+          cat selftest.json
+      - name: Zip the app
+        run: ditto -c -k --sequesterRsrc --keepParent "build/app/Thunder Perform.app" "ThunderPerform-mac.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos
+          path: |
+            ThunderPerform-mac.zip
+            selftest.json
+          retention-days: 30
+
+  # ---- the rolling test build the phone installs ------------------------------------------------------------------
+  # ONE fixed URL that always serves the newest APK, as Thunder Plus's own Android test link does:
+  #   https://github.com/matthettich/thunder-perform-/releases/download/android-test/thunder-perform-test.apk
+  # Only pushes to main / dev publish it (a pull request never writes a release).
+  android-test-link:
+    name: Rolling test APK link
+    needs: android
+    if: ${{ github.event_name == 'push' && (github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/main') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    concurrency:
+      group: android-test-link
+      cancel-in-progress: false
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: apk-android
+          path: out
+      - name: Publish the rolling pre-release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: android-test
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          APK=$(ls out/thunder-perform-phase0-android-*.apk | head -n1)
+          mkdir -p pub
+          cp "$APK" pub/thunder-perform-test.apk
+          {
+            echo "THUNDER PERFORM TEST BUILD (rolling): phase 0, Android arm64"
+            echo "head sha: ${{ github.sha }}"
+            echo "run: ${{ github.run_id }} $RUN_URL"
+            echo "built (UTC): $(date -u '+%Y-%m-%d %H:%M:%S')"
+            echo "apk: $(basename "$APK")"
+            echo "sha256: $(sha256sum pub/thunder-perform-test.apk | cut -d' ' -f1)"
+          } > pub/BUILD.txt
+          cat pub/BUILD.txt
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            gh release upload "$TAG" pub/thunder-perform-test.apk pub/BUILD.txt --clobber --repo "$GITHUB_REPOSITORY"
+            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --prerelease --latest=false --notes-file pub/BUILD.txt
+          else
+            gh release create "$TAG" pub/thunder-perform-test.apk pub/BUILD.txt --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+              --prerelease --latest=false --title "THUNDER PERFORM TEST BUILD (rolling)" --notes-file pub/BUILD.txt
+          fi
+          URL="https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG/thunder-perform-test.apk"
+          {
+            echo "### Test APK (tap on the phone to install)"
+            echo
+            echo "$URL"
+            echo
+            echo '```'
+            cat pub/BUILD.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
