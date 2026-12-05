@@ -1,0 +1,135 @@
+# Decisions
+
+Where the plan left something open, this is what was chosen and why. Newest last. Each entry is written when the
+decision is made, so a later phase can see what was known at the time.
+
+## 1. The archive is a real branch and a real tag; the tag is created by a one-shot workflow
+
+**Decision.** The old browser app is the branch `archive/web-perform` (pushed from the last web commit,
+`3b3da3b`) and the annotated tag `archive-web-perform-2026-12-05`. `main` starts again from a fresh README + the
+plan.
+
+**Why a workflow.** The agent doing this work can push branches (its git credential is scoped to branch pushes) but
+cannot push tags, open pull requests or comment: those need a token it is not given. `.github/workflows/one-shot-archive-tag.yml`
+creates the tag once with the workflow's own token, idempotently, and can be deleted afterwards. Everything else the
+plan asks for (PRs, `@coderabbitai review`) is left to Matt or his reviewer: the branches are pushed and ready, and
+`docs/REVIEW-PHASE-0.md` names each one and what it contains.
+
+## 2. The engine is the whole Thunder Plus repo as a submodule, built from `native/core`
+
+**Decision.** `thunder-plus/` is a git submodule on branch `native`, pinned to `6b9dc96` (the tip when Phase 0
+started). The build adds `thunder-plus/native/core` unchanged. Not a subtree, not a vendored copy, not a fork.
+
+**Why.** The plan says "do not fork the engine" and "any engine change goes upstream as a PR into `native`". A
+submodule at a pinned commit makes that structural: this repo cannot silently drift, and moving the pin is one
+reviewable commit. Taking the whole repo (rather than a `core`-only mirror) keeps the engine's own third-party pins,
+its headers and its build files exactly as Thunder Plus tests them.
+
+## 3. The host framework is the native port's own: platform web view + thin C++ host
+
+**Decision.** Windows: Win32 + WebView2. macOS: Cocoa + WKWebView. Android: one Activity + Android WebView. In every
+case a C++ host (`tp::HostCore`) owns the engine and the audio device, and the page is plain HTML/CSS/JS. No JUCE,
+no Qt, no second UI toolkit, no native widget code for the grid or the mixer.
+
+**Why.** The plan says to use the same UI and host framework as the native port. Thunder Plus's native port is
+exactly this shape (`docs/NATIVE-PORT-STRATEGY.md` section 4), and it is the only shape that keeps one UI: the clip
+grid, the editor and the mixer are written once, in HTML, and every platform renders it with the web view it already
+ships. It also keeps the host thin, which is the rule the port is built on.
+
+## 4. Audio I/O is miniaudio, as the native port already uses
+
+**Decision.** `app/host/audio.cpp` wraps miniaudio (already vendored by the submodule at `io/vendor/miniaudio`):
+AAudio on Android, WASAPI on Windows, CoreAudio on the Mac. A paced null output is the third implementation, for CI.
+
+**Why.** Permissive (MIT-0 / public domain), already pinned by Thunder Plus, and already used by its desktop host —
+so the device behaviour is the one Thunder Plus has tested. AAudio through miniaudio is the same path its Android
+app uses. ASIO is not compiled (GPL/proprietary); it is not needed for phase 0 and is a later, optional module.
+
+## 5. The LXR drum module is off in every build of this repo
+
+**Decision.** `THUNDER_WITH_LXR=OFF` in the top-level CMake, `app/CMakeLists.txt`'s shell also never sets it, and the
+Android CMake sets it off explicitly.
+
+**Why.** LXR is GPL-3.0-only, and the brief allows GPL only for Ableton Link. Thunder Plus keeps LXR because its
+owner's builds are not sold; Thunder Perform must be sellable, so the module is never configured, compiled or linked
+here. `docs/IF-SOLD.md` records the whole licensing position.
+
+## 6. Phase 0 builds the engine without its fetched DSP / effects / …pump
+
+**Decision.** `THUNDER_ENGINE_FULL=OFF` by default: `THUNDER_WITH_DSP`, `THUNDER_WITH_PUMP`, `THUNDER_MODFX_MODS`
+are off. One flag (`-DTHUNDER_ENGINE_FULL=ON`) turns all of them on.
+
+**Why.** Phase 0's test tone is the engine's own click pattern; it needs no effects. The fetched upstreams cost
+minutes of configure + build on four CI jobs, they need git + network at configure time, and on macOS they need GNU
+sed installed (Thunder Plus's own CI installs `gsed` for them). A red phase 0 CI should mean "the app or the engine
+broke", not "one upstream fetch flaked". Phase 3 (FX, sends, returns) is the natural point to turn them on, and that
+PR will add the `gsed` step to the Mac job and the pinned-fetch caching to the others.
+
+## 7. Phase 0's test tone is the engine's own N0 pattern, through `thunder/core.h`
+
+**Decision.** The tone is `{"t":"play","bpm":120}` on the engine's minimal API: a 16-step click pattern (1.8 kHz
+decaying sine) that the engine already contains to keep its test host audible. The host forwards the UI's command
+and measures the audio.
+
+**Why.** The plan's gate is "an empty app plays a test tone through the shared engine's audio output". Using the
+engine's own generator means the gate tests the real path — device → callback → `thunder_process` → device — and
+nothing local to the app. A page-side oscillator would prove nothing about the engine. The real song API
+(`thunder/live.h`: publish a song, play, tempo) is what phase 1's clock and grid drive; adding it now would mean
+inventing the set file before its schema lands.
+
+## 8. Linux is a test harness, not a target
+
+**Decision.** Linux builds the engine, the host and the tests, plus `thunder_perform_dev` (`--selftest`, `--demo`),
+and always uses the null output (no ALSA backend compiled).
+
+**Why.** The brief's targets are Android, Mac and Windows. A Linux build with no audio backend is still enormously
+useful: it is the fastest place to run the engine and the host in CI, and it can prove the tone numerically (RMS and
+peak) which no GUI CI run can. Not compiling ALSA keeps the build free of a system dev-dependency.
+
+## 9. The bridge is line-delimited JSON with a `t` in every message
+
+**Decision.** Commands and events are single-line JSON objects; the host replies to a command with a message of its
+own (and to a bad command with `error`). Binary data (rendered waveforms, pads) will not go through this channel:
+phase 1+ will fetch it through the shell (`app://perform/buffer/<id>`-style URLs) as the native port does.
+
+**Why.** It is the same convention as the engine's own events (`thunder_poll` writes `{"t":"clock",…}`) and as
+Thunder Plus's core bridge, so the page's code and the engine's events share one shape. Line delimiting means one
+`evaluateJavaScript` can carry many events, which matters at 30–60 messages a second.
+
+## 10. Tests are host-level and device-free
+
+**Decision.** `tests/test_tone.cpp` (the engine's tone through the host's audio path, then silence) and
+`tests/test_bridge.cpp` (every command has a defined answer, `hello` once, engine events reach the page). Both run on
+every platform's CI job via `ctest`, using the null output.
+
+**Why.** Quantisation timing, the stretch engine and the set format get their tests in the phases that build them
+(1, 2, 1) — as the plan requires, "next to the code they cover". Phase 0's job is to prove the audio path, and that is
+what these two do, on all three build targets rather than only where a sound card exists.
+
+## 11. macOS minimum is 13.3; Android is minSdk 29, arm64 only
+
+**Decision.** macOS deployment target 13.3 (the same as Thunder Plus's native Mac app, and the floor of the engine's
+`std::to_chars` use). Android: minSdk 29 (AAudio low-latency), `arm64-v8a` only in phase 0. Windows x64.
+
+**Why.** Matching Thunder Plus means one known-good toolchain set and no surprise platform differences to debug
+twice. The Fold is arm64 and API 29+; other ABIs can be added with the release work, when there is a reason.
+
+## 12. The old GitHub Pages site is left to 404
+
+**Decision.** `main` no longer contains `index.html` (or `.nojekyll`), so if Pages is still enabled for this repo its
+site now 404s. Turning Pages off is a repository setting the agent has no access to.
+
+**Why.** Keeping a stub page that points at the archive would be a second thing to maintain; a 404 is honest. If
+Pages should serve something, the simplest is to disable it in Settings → Pages, or to publish the README. Noted to
+Matt in `docs/REVIEW-PHASE-0.md` as the one settings change this phase cannot make itself.
+
+## 13. Phase 0 lands as three stacked branches
+
+**Decision.** `phase0/engine-submodule` (the submodule, `docs/DECISIONS.md`, `docs/IF-SOLD.md`), then
+`phase0/app-skeleton` (host, page, Linux harness, tests, `docs/ARCHITECTURE.md`), then `phase0/ci` (the three
+platform shells, `.github/workflows/ci.yml`, `docs/REVIEW-PHASE-0.md`). Each is one item of the plan's section 1 and
+mergeable into `dev` in that order.
+
+**Why.** The plan asks for one item per branch and PR. They are stacked rather than independent because the app needs
+the engine to build and the CI needs something to build; the review order is the merge order. The agent cannot open
+the PRs itself (see decision 1), so each branch is pushed with its description in `docs/REVIEW-PHASE-0.md`.
