@@ -124,8 +124,9 @@ subset (full table and versioning in `docs/CORE-BRIDGE.md`):
 | Lifecycle | The window is the app | The window is the app; quitting closes it | The surface can go away (`TERM_WINDOW`): GL and the ImGui context are rebuilt, the host and the engine are not. Pausing stops the audio (no foreground service yet). |
 | `--selftest` | The engine's test tone, no window, exit 0/1 | Same | n/a (APK only) |
 
-`libthunderperform.so` on Android is the whole app: entry point, UI, host, engine, ImGui and its two backends. The
-manifest is `android:hasCode="false"` — there is no Java in the APK at all.
+`libthunderperform.so` on Android is the whole app: entry point, UI, host, engine, ImGui and its two backends. There
+is no Java or Kotlin source and no assets directory; the manifest is `android:hasCode="false"`. The whole APK is the
+library, the manifest, a 568-byte resource table and a 1 KB `classes.dex` holding only the generated `R` class.
 
 ## Linux
 

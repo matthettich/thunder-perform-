@@ -161,7 +161,7 @@ else in the repository's release list.
 **Decision.** Thunder Perform's interface is native C++ (`app/ui/ui.cpp`) drawn with Dear ImGui, pinned to the
 v1.91.9b release commit in `cmake/imgui.cmake` (MIT). Each shell owns only a window, a GPU context and an event loop:
 Win32 + Direct3D 11, Cocoa + Metal, `android.app.NativeActivity` + OpenGL ES 3. There is no HTML, no JavaScript, no
-web view and — on Android — no Java at all (`hasCode="false"`, one `.so`).
+web view and — on Android — no Java or Kotlin source (`hasCode="false"`, one `.so`, nothing in `assets`).
 
 **Why.** The app is meant to be a native instrument, not a web app in a frame, and the owner said so plainly. The plan
 (section 1) also asks for "the same UI and host framework ... as the native port"; the native port's shells are web

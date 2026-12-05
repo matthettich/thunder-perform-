@@ -48,7 +48,9 @@ bridge and its Kotlin activity) and replaced by:
   and the event log. One file, all three targets, system fonts at the display's density.
 - `cmake/imgui.cmake`: Dear ImGui (MIT) pinned to the v1.91.9b commit, fetched at configure.
 - Windows: Win32 + Direct3D 11 (`main_win.cpp`); macOS: Cocoa + Metal (`main_mac.mm`); Android:
-  `android.app.NativeActivity` + OpenGL ES 3 (`main_android.cpp`) — no Kotlin, no Java, no assets, `hasCode=false`.
+  `android.app.NativeActivity` + OpenGL ES 3 (`main_android.cpp`) — no Kotlin, no Java, no assets, `hasCode=false`
+  (the APK is 2.6 MB and five entries: the library, the manifest, a resource table, build metadata, and a 1 KB
+  `classes.dex` holding only the generated `R` class).
 - `tests/test_ui.cpp`: the window built headlessly and driven like a finger would.
 - `app/dev/render_ui.cpp`: `thunder_perform_shot`, the offscreen renderer that made the picture above.
 
