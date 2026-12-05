@@ -42,7 +42,9 @@ waiting on review** (`docs/REVIEW-PHASE-0.md`).
 - **PRs** cannot be opened by the agent (no token): the three branches are pushed and described in
   `docs/REVIEW-PHASE-0.md`.
 - **GitHub Pages** for the old site should be turned off (repo settings).
-- **The Fold** is the one test nobody here can do: install the APK from the green run's `apk-android` artifact and
+- **The Fold** is the one test nobody here can do: install the rolling APK (it publishes from `phase0/ci` too, so
+  no merge is needed) —
+  `https://github.com/matthettich/thunder-perform-/releases/download/android-test/thunder-perform-test.apk` — and
   follow `docs/REVIEW-PHASE-0.md` ("What to test on the Fold").
 - **CI on the two lower branches**: `ci.yml` arrives with `phase0/ci`, so only it has a run; the branches are stacked
   and the green run covers the same content.

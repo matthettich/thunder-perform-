@@ -97,14 +97,18 @@ from the link lines (CoreAudio's frameworks, `avrt`/`winmm`).
 
 ## Builds
 
-The rolling phone build — updates in place on each push to `dev`/`main` once the workflow is on `dev` (it is not
-published from a phase branch, so it goes live with the merge):
+The rolling phone build — **live now, from this branch**, and it keeps updating in place after the merge. One fixed
+URL, published on each push to `dev`, `main` or a `phase*` branch (the `BUILD.txt` beside it names the branch and
+commit it currently holds):
 
 ```
 https://github.com/matthettich/thunder-perform-/releases/download/android-test/thunder-perform-test.apk
 ```
 
-Until then, the APK and the desktop builds are the artifacts of the green run,
+The first publish was [CI #47569549375](https://github.com/matthettich/thunder-perform-/actions/runs/47569549375) from
+`phase0/ci`: 3 667 532 bytes, SHA-256 `bbaeed86…9c035d` (`BUILD.txt` has the whole value), `application/vnd.android.package-archive`.
+
+The APK and the desktop builds are also artifacts of each green run, e.g.
 [CI #47567887945](https://github.com/matthettich/thunder-perform-/actions/runs/47567887945) → Artifacts:
 
 - `apk-android` — `thunder-perform-test.apk` + its SHA-256, arm64-v8a, debug-signed.

@@ -149,3 +149,9 @@ hand-off, which is what can break. Build logs as artifacts plus annotations exis
 GitHub login: anyone who can see the run sees the first errors straight on the page, and the whole log is in the run's
 artifacts. The three bugs CI found in phase 0 (a YAML parse error, a wrong relative path to `miniaudio.h`, missing
 platform libraries) are exactly the class it is there for.
+
+One more part of that job: the rolling test APK is published from a `phase*` branch as well as from `dev`/`main`, to
+the same tag and asset. A phase has to reach the Fold for review before it is merged, and the whole point of one fixed
+URL is that the phone keeps the same link across merges; gating it on `dev` made the Fold the last place a phase
+could be tried instead of the first. The tag is a pre-release and never `latest`, so it does not disturb anything
+else in the repository's release list.
