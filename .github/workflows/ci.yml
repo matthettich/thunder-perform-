@@ -104,7 +104,7 @@ jobs:
         run: cmake --build build --config Release -j 4
       - name: Tests
         run: ctest --test-dir build -C Release --output-on-failure
-      - name: The phase 0 gate, in the app itself (null audio: the runner has no sound card)
+      - name: "The phase 0 gate, in the app itself (null audio: the runner has no sound card)"
         shell: pwsh
         run: |
           $exe = "build\app\Release\ThunderPerform.exe"
@@ -137,7 +137,7 @@ jobs:
         run: cmake --build build -j 3
       - name: Tests
         run: ctest --test-dir build --output-on-failure
-      - name: The phase 0 gate, in the app itself (null audio: the runner has no sound card)
+      - name: "The phase 0 gate, in the app itself (null audio: the runner has no sound card)"
         run: |
           set -eo pipefail
           "./build/app/Thunder Perform.app/Contents/MacOS/Thunder Perform" --selftest --null-audio --report selftest.json
