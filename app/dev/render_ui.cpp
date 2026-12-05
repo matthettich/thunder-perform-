@@ -1,0 +1,194 @@
+// A developer tool, not part of the app: builds the app's window headlessly and writes it to a PPM image, so the
+// layout and the text can be looked at on a machine with no display (CI, a Linux box, the agent that wrote it).
+//
+//   thunder_perform_shot --out shot.ppm [--playing] [--seconds N]
+//
+// It is a small software rasteriser for ImGui's draw lists (triangles, vertex colours, the font atlas): exactly what
+// the GPU backends do, in a few hundred lines of C++.
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <string>
+#include <thread>
+#include <vector>
+
+#include "host.h"
+#include "imgui.h"
+#include "ui.h"
+
+namespace {
+
+struct Canvas {
+  int w = 0, h = 0;
+  std::vector<unsigned char> rgb;   // 3 bytes per pixel, top-left origin
+};
+
+void clear(Canvas& c, float r, float g, float b) {
+  for (int i = 0; i < c.w * c.h; i++) {
+    c.rgb[(size_t)i * 3 + 0] = (unsigned char)(std::min(1.0f, std::max(0.0f, r)) * 255.0f);
+    c.rgb[(size_t)i * 3 + 1] = (unsigned char)(std::min(1.0f, std::max(0.0f, g)) * 255.0f);
+    c.rgb[(size_t)i * 3 + 2] = (unsigned char)(std::min(1.0f, std::max(0.0f, b)) * 255.0f);
+  }
+}
+
+inline float edge(const ImVec2& a, const ImVec2& b, float px, float py) {
+  return (px - a.x) * (b.y - a.y) - (py - a.y) * (b.x - a.x);
+}
+
+inline void unpack(ImU32 col, float* out) {
+  out[0] = (float)((col >> IM_COL32_R_SHIFT) & 0xFF) / 255.0f;
+  out[1] = (float)((col >> IM_COL32_G_SHIFT) & 0xFF) / 255.0f;
+  out[2] = (float)((col >> IM_COL32_B_SHIFT) & 0xFF) / 255.0f;
+  out[3] = (float)((col >> IM_COL32_A_SHIFT) & 0xFF) / 255.0f;
+}
+
+void blend(Canvas& c, int x, int y, const float* rgb, float alpha) {
+  if (x < 0 || y < 0 || x >= c.w || y >= c.h || alpha <= 0.0f) return;
+  unsigned char* p = &c.rgb[((size_t)y * c.w + x) * 3];
+  for (int k = 0; k < 3; k++) p[k] = (unsigned char)(rgb[k] * alpha * 255.0f + p[k] * (1.0f - alpha));
+}
+
+void triangle(Canvas& c, const ImDrawVert& v0, const ImDrawVert& v1, const ImDrawVert& v2, const unsigned char* atlas,
+              int aw, int ah, bool textured, const ImVec4& clip) {
+  const float area = edge(v0.pos, v1.pos, v2.pos.x, v2.pos.y);
+  if (std::fabs(area) < 1e-6f) return;
+
+  const float minXf = std::max(std::min(v0.pos.x, std::min(v1.pos.x, v2.pos.x)), clip.x);
+  const float maxXf = std::min(std::max(v0.pos.x, std::max(v1.pos.x, v2.pos.x)), clip.z);
+  const float minYf = std::max(std::min(v0.pos.y, std::min(v1.pos.y, v2.pos.y)), clip.y);
+  const float maxYf = std::min(std::max(v0.pos.y, std::max(v1.pos.y, v2.pos.y)), clip.w);
+  const int minX = std::max(0, (int)std::floor(minXf)), maxX = std::min(c.w - 1, (int)std::ceil(maxXf));
+  const int minY = std::max(0, (int)std::floor(minYf)), maxY = std::min(c.h - 1, (int)std::ceil(maxYf));
+
+  float c0[4], c1[4], c2[4];
+  unpack(v0.col, c0);
+  unpack(v1.col, c1);
+  unpack(v2.col, c2);
+
+  for (int y = minY; y <= maxY; y++) {
+    for (int x = minX; x <= maxX; x++) {
+      const float px = (float)x + 0.5f, py = (float)y + 0.5f;
+      const float w0 = edge(v1.pos, v2.pos, px, py) / area;
+      const float w1 = edge(v2.pos, v0.pos, px, py) / area;
+      const float w2 = edge(v0.pos, v1.pos, px, py) / area;
+      // The weights are normalised by the signed area, so a pixel inside is positive whichever way the triangle winds.
+      if (w0 < 0.0f || w1 < 0.0f || w2 < 0.0f) continue;
+
+      float rgb[3] = {c0[0] * w0 + c1[0] * w1 + c2[0] * w2, c0[1] * w0 + c1[1] * w1 + c2[1] * w2,
+                      c0[2] * w0 + c1[2] * w1 + c2[2] * w2};
+      float a = c0[3] * w0 + c1[3] * w1 + c2[3] * w2;
+      if (textured) {
+        const float u = (v0.uv.x * w0 + v1.uv.x * w1 + v2.uv.x * w2) * (float)aw;
+        const float v = (v0.uv.y * w0 + v1.uv.y * w1 + v2.uv.y * w2) * (float)ah;
+        const int ix = std::min(aw - 1, std::max(0, (int)u));
+        const int iy = std::min(ah - 1, std::max(0, (int)v));
+        a *= (float)atlas[(size_t)iy * aw + ix] / 255.0f;
+      }
+      blend(c, x, y, rgb, a);
+    }
+  }
+}
+
+void rasterise(Canvas& c, ImDrawData* data) {
+  clear(c, 0.078f, 0.086f, 0.102f);
+  if (!data) return;
+  ImGuiIO& io = ImGui::GetIO();
+  unsigned char* atlas = nullptr;
+  int aw = 0, ah = 0;
+  io.Fonts->GetTexDataAsAlpha8(&atlas, &aw, &ah);
+
+  for (int n = 0; n < data->CmdListsCount; n++) {
+    const ImDrawList* list = data->CmdLists[n];
+    for (const ImDrawCmd& cmd : list->CmdBuffer) {
+      if (cmd.UserCallback) continue;
+      const bool textured = cmd.TextureId != 0 && atlas != nullptr;
+      const ImVec4& clip = cmd.ClipRect;
+      for (unsigned i = 0; i + 2 < cmd.ElemCount; i += 3) {
+        const ImDrawVert& v0 = list->VtxBuffer[list->IdxBuffer[cmd.IdxOffset + i + 0]];
+        const ImDrawVert& v1 = list->VtxBuffer[list->IdxBuffer[cmd.IdxOffset + i + 1]];
+        const ImDrawVert& v2 = list->VtxBuffer[list->IdxBuffer[cmd.IdxOffset + i + 2]];
+        triangle(c, v0, v1, v2, atlas, aw, ah, textured, clip);
+      }
+    }
+  }
+}
+
+bool writePpm(const std::string& path, const Canvas& c) {
+  FILE* f = std::fopen(path.c_str(), "wb");
+  if (!f) return false;
+  std::fprintf(f, "P6\n%d %d\n255\n", c.w, c.h);
+  std::fwrite(c.rgb.data(), 1, c.rgb.size(), f);
+  std::fclose(f);
+  return true;
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+  std::string out = "ui.ppm";
+  bool playing = false;
+  double seconds = 0.6;
+  int width = 1280, height = 800;
+  for (int i = 1; i < argc; i++) {
+    const std::string a = argv[i];
+    if (a == "--out" && i + 1 < argc) out = argv[++i];
+    else if (a == "--playing") playing = true;
+    else if (a == "--seconds" && i + 1 < argc) seconds = std::atof(argv[++i]);
+    else if (a == "--size" && i + 2 < argc) { width = std::atoi(argv[++i]); height = std::atoi(argv[++i]); }
+    else if (a == "--help" || a == "-h") {
+      std::printf("usage: %s --out shot.ppm [--playing] [--seconds N] [--size W H]\n", argv[0]);
+      return 0;
+    }
+  }
+
+  tp::HostOptions options;
+  options.nullAudio = true;
+  options.platform = "windows";
+  options.enginePin = "6b9dc963";
+  tp::HostCore host(options);
+
+  tp::ui::Display display;
+  display.d = 1.0f;
+  display.unitsArePixels = true;
+  display.platform = "windows";
+  display.touch = false;
+  tp::ui::init(display);
+
+  ImGuiIO& io = ImGui::GetIO();
+  io.DisplaySize = ImVec2((float)width, (float)height);
+  io.Fonts->Build();
+  io.Fonts->SetTexID((ImTextureID)(intptr_t)1);
+
+  tp::ui::Ui ui(host);
+  ui.start();
+  if (playing) ui.togglePlay();
+
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::duration<double>(seconds);
+  while (std::chrono::steady_clock::now() < deadline) {
+    io.DeltaTime = 1.0f / 60.0f;
+    ImGui::NewFrame();
+    ui.frame();
+    ImGui::Render();
+    std::this_thread::sleep_for(std::chrono::milliseconds(8));
+  }
+
+  io.DeltaTime = 1.0f / 60.0f;
+  ImGui::NewFrame();
+  ui.frame();
+  ImGui::Render();
+
+  Canvas canvas;
+  canvas.w = width;
+  canvas.h = height;
+  canvas.rgb.assign((size_t)width * height * 3, 0);
+  rasterise(canvas, ImGui::GetDrawData());
+
+  const bool ok = writePpm(out, canvas);
+  std::printf("%s %s (%dx%d, %d vertices)\n", ok ? "wrote" : "FAILED to write", out.c_str(), width, height,
+              ImGui::GetDrawData() ? ImGui::GetDrawData()->TotalVtxCount : 0);
+  host.stop();
+  tp::ui::shutdown();
+  return ok ? 0 : 1;
+}

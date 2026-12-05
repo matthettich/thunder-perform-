@@ -155,3 +155,42 @@ the same tag and asset. A phase has to reach the Fold for review before it is me
 URL is that the phone keeps the same link across merges; gating it on `dev` made the Fold the last place a phase
 could be tried instead of the first. The tag is a pre-release and never `latest`, so it does not disturb anything
 else in the repository's release list.
+
+## 15. The app is native: Dear ImGui (MIT) in C++, no web view
+
+**Decision.** Thunder Perform's interface is native C++ (`app/ui/ui.cpp`) drawn with Dear ImGui, pinned to the
+v1.91.9b release commit in `cmake/imgui.cmake` (MIT). Each shell owns only a window, a GPU context and an event loop:
+Win32 + Direct3D 11, Cocoa + Metal, `android.app.NativeActivity` + OpenGL ES 3. There is no HTML, no JavaScript, no
+web view and — on Android — no Java at all (`hasCode="false"`, one `.so`).
+
+**Why.** The app is meant to be a native instrument, not a web app in a frame, and the owner said so plainly. The plan
+(section 1) also asks for "the same UI and host framework ... as the native port"; the native port's shells are web
+views (WebView2 / WKWebView / Android WebView) with an HTML page, so that line and this requirement point in opposite
+directions. The requirement wins, and this decision is the deliberate deviation from that line of the plan.
+
+What it buys, beyond "not a web app":
+
+- **Nothing of the browser ships or has to exist.** Windows needs no WebView2 runtime (which is a separate install on
+  some machines and an Evergreen update outside our control), the Mac carries no WebKit page and no scheme handler,
+  and Android's UI no longer varies with the device's WebView version — the same renderer draws the same pixels
+  everywhere, which is what matters when the primary target is one phone.
+- **One codebase instead of three.** A clip grid, a waveform editor and a mixer are custom-drawn whatever the toolkit;
+  three native toolkits would be three implementations of the same screens for an eight-phase plan with one developer.
+- **The licence fits the policy.** ImGui is MIT; the platform toolkits that would have been the alternative are LGPL
+  (Qt) or GPL/commercial (JUCE), which `docs/IF-SOLD.md` rules out.
+- **Directness.** The UI calls `HostCore` in process; there is no page-to-host marshalling, no message queue, no
+  serialisation per frame, and the meter is an atomic read rather than a 30 Hz message.
+
+**What it costs, honestly.** ImGui draws its widgets itself, so accessibility (screen readers, platform focus rings)
+and text input are weaker than platform controls. Phase 0 has no text entry; phase 1 (clip names, the browser's search
+field) must add an IME path on Android — the one place where a native widget would have been free. Touch targets,
+scrolling and the system font are handled by the UI code (`app/ui`), not by the OS.
+
+**Alternatives considered.** Platform-native toolkits per OS (Win32/Direct2D, AppKit, Jetpack Compose): the most
+"native" of all, and three separate UIs for every phase. Qt: LGPL, and a large dependency to ship. JUCE: GPL or a
+commercial licence. A WebView plus a heavier framework: what the native port does, and what this decision rules out.
+
+**How the UI was checked without a display.** `thunder_perform_shot` (a developer tool, Linux only) builds a real frame
+and rasterises ImGui's draw lists with a small software rasteriser to a PPM/PNG, so the layout could be looked at on
+the machine that wrote it; `tests/test_ui` builds the window headlessly and drives it like a finger would. On the
+device itself, the Fold is the judge.

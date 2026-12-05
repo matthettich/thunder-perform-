@@ -1,13 +1,13 @@
 # Progress
 
-Updated after every PR (plan, section 0). **Phase 0: repo reset, engine submodule, architecture, CI — work complete,
+Updated after every PR (plan, section 0). **Phase 0: repo reset, engine submodule, architecture, native UI, CI — work complete,
 waiting on review** (`docs/REVIEW-PHASE-0.md`).
 
 ## Now
 
 | Phase | Content | Percent complete | State |
 |---|---|---|---|
-| 0 | Repo reset, submodule, architecture doc, CI, test tone on 3 platforms | **100%** (review pending) | Reset, submodule, app + shells, tests and CI are pushed and CI is green on Linux/Windows/macOS; the tone is measured on Linux, the Windows and Mac apps pass their own self-test in CI, the phone needs the Fold |
+| 0 | Repo reset, submodule, architecture doc, native UI, CI, test tone on 3 platforms | **100%** (review pending) | Reset, submodule, native app (Dear ImGui, no web view), tests and CI are pushed and CI is green on Linux/Windows/macOS; the tone is measured on Linux, the Windows and Mac apps pass their own self-test in CI, the phone needs the Fold |
 | 1 | Grid, scenes, launch quantization, mixer, crossfader, audio clips | 0% | Starts after the phase 0 review |
 | 2 | Stretch, tempo detection, warp markers, clip editor | 0% | — |
 | 3 | DJ EQ/filter, sends/returns, FX, cue output | 0% | — |
@@ -26,10 +26,12 @@ waiting on review** (`docs/REVIEW-PHASE-0.md`).
 - **`phase0/app-skeleton`.** `tp::HostCore` (engine + miniaudio audio + bridge), the phase 0 page, the Linux harness,
   `tests/test_tone` + `tests/test_bridge`, `docs/ARCHITECTURE.md`, `docs/CORE-BRIDGE.md`.
   Measured on Linux: the engine's tone at 48 kHz, RMS 0.0411, peak 0.7724, silence after stop 0.000000000.
-- **`phase0/ci`.** Windows (WebView2), macOS (WKWebView) and Android (WebView + JNI) shells; `.github/workflows/ci.yml`
-  building all three and running the tests and each desktop app's `--selftest`; the rolling Android test link.
-  **CI green:** [run 47567887945](https://github.com/matthettich/thunder-perform-/actions/runs/47567887945) — tests,
-  APK, Windows and macOS all pass, the last two including the app's own `--selftest`.
+- **`phase0/ci`.** The three shells, `.github/workflows/ci.yml` building all three and running the tests and each
+  desktop app's `--selftest`; the rolling Android test link (published from `dev`, `main` and `phase*` branches).
+- **`phase0/native-ui`.** The web layer deleted and replaced by the native interface: `app/ui/ui.cpp` drawn with Dear
+  ImGui (MIT, pinned) on Win32/Direct3D 11, Cocoa/Metal and NativeActivity/OpenGL ES 3; Android has no Kotlin, no Java
+  and no assets any more. `tests/test_ui` drives the window headlessly, `thunder_perform_shot` renders it to an image
+  (`docs/images/ui-phase0-native.png`).
 
 ## Next
 
@@ -42,9 +44,12 @@ waiting on review** (`docs/REVIEW-PHASE-0.md`).
 - **PRs** cannot be opened by the agent (no token): the three branches are pushed and described in
   `docs/REVIEW-PHASE-0.md`.
 - **GitHub Pages** for the old site should be turned off (repo settings).
-- **The Fold** is the one test nobody here can do: install the rolling APK (it publishes from `phase0/ci` too, so
-  no merge is needed) —
+- **The Fold** is the one test nobody here can do: install the rolling APK (it publishes from a `phase*` branch too,
+  so no merge is needed) —
   `https://github.com/matthettich/thunder-perform-/releases/download/android-test/thunder-perform-test.apk` — and
   follow `docs/REVIEW-PHASE-0.md` ("What to test on the Fold").
-- **CI on the two lower branches**: `ci.yml` arrives with `phase0/ci`, so only it has a run; the branches are stacked
-  and the green run covers the same content.
+- **CI on the lower branches**: `ci.yml` arrives with `phase0/ci`, so only the branches from there have a run; they
+  are stacked and the green run covers the same content.
+- **Review of the UI choice**: the app is native (Dear ImGui) rather than web views like the native port
+  (`docs/DECISIONS.md` item 15). If the reviewer wants platform-native widgets instead, that is a phase 0 decision to
+  reopen, not a phase 1 detail.

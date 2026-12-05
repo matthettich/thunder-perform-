@@ -49,11 +49,16 @@ else()
   target_compile_options(tp_ui PRIVATE -Wall -Wextra)
 endif()
 
-# ---- Linux: the headless harness (CI's test tone, and a console demo) -------------------------------------------
+# ---- Linux: the headless harness (CI's test tone, a console demo, and the UI's offscreen renderer) --------------
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   add_executable(thunder_perform_dev dev/main_linux.cpp)
   target_link_libraries(thunder_perform_dev PRIVATE tp_host)
   target_compile_definitions(thunder_perform_dev PRIVATE TP_APP_VERSION="0.1.0")
+
+  # A developer tool: renders the window to a PPM with a tiny software rasteriser, so the UI can be looked at on a
+  # machine with no display (docs/DECISIONS.md, "the app is native").
+  add_executable(thunder_perform_shot dev/render_ui.cpp)
+  target_link_libraries(thunder_perform_shot PRIVATE tp_ui)
 endif()
 
 # ---- Windows: Win32 + Direct3D 11 ------------------------------------------------------------------------------

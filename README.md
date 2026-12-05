@@ -4,7 +4,12 @@ A native clip launcher for **Android (Galaxy Z Fold first), Mac and Windows**. C
 crossfader and a mixer, laid out like a DJ setup and Ableton's Session View, running on the ...Thunder Plus
 native engine (the same C++ engine as the Thunder Plus native apps — one engine, no fork).
 
-**Status:** Phase 0 — repo reset, engine submodule, architecture and CI. See [docs/PROGRESS.md](docs/PROGRESS.md).
+**Native, not a web app.** The interface is C++ drawn with Dear ImGui (MIT) — Win32/Direct3D 11 on Windows,
+Cocoa/Metal on the Mac, NativeActivity/OpenGL ES 3 on Android. There is no web view, no HTML and, on Android, no Java.
+See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+
+**Status:** Phase 0 — repo reset, engine submodule, architecture, native UI and CI. See
+[docs/PROGRESS.md](docs/PROGRESS.md).
 
 ## Documents
 
@@ -12,10 +17,11 @@ native engine (the same C++ engine as the Thunder Plus native apps — one engin
 |---|---|
 | [docs/CLIP-LAUNCHER-PLAN.md](docs/CLIP-LAUNCHER-PLAN.md) | The plan for the whole app, phase by phase |
 | [docs/PROGRESS.md](docs/PROGRESS.md) | Done, next, blocked, percent complete per phase |
-
-Arriving with the rest of phase 0: `docs/ARCHITECTURE.md` (threads, the audio graph, how clips and engine
-instances fit, how the engine is shared), `docs/DECISIONS.md` (decisions taken where the plan was open),
-`docs/IF-SOLD.md` (what may be shipped in a closed build) and `docs/REVIEW-PHASE-N.md` at each phase end.
+| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Threads, the audio graph, the native UI, how clips and engine instances fit |
+| [docs/CORE-BRIDGE.md](docs/CORE-BRIDGE.md) | The host's command language |
+| [docs/DECISIONS.md](docs/DECISIONS.md) | Decisions taken where the plan was open (starting with "the app is native") |
+| [docs/IF-SOLD.md](docs/IF-SOLD.md) | What may be shipped in a closed build |
+| [docs/REVIEW-PHASE-0.md](docs/REVIEW-PHASE-0.md) | What changed in a phase, what to test, known issues |
 
 ## The old app
 
@@ -25,9 +31,19 @@ tag `archive-web-perform-2026-12-05`. It is kept as history, not developed.
 
 ## Building
 
-Nothing to run yet. The Android APK, Mac and Windows builds come from
-[`.github/workflows/ci.yml`](.github/workflows/ci.yml) once Phase 0's app skeleton lands; the workflow's
-artifacts are the test builds.
+The Android APK, Mac and Windows builds come from [`.github/workflows/ci.yml`](.github/workflows/ci.yml) (the
+workflow's artifacts are the test builds), and the phone gets one rolling link that always serves the newest APK:
+`https://github.com/matthettich/thunder-perform-/releases/download/android-test/thunder-perform-test.apk`.
+
+Locally, on any machine with CMake and the submodule checked out:
+
+```
+git clone --recursive https://github.com/matthettich/thunder-perform- && cd thunder-perform-
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release && cmake --build build -j
+ctest --test-dir build                       # the tone, the host's commands, the UI headless
+cmake -S . -B build -DTHUNDER_BUILD_SHELLS=ON && cmake --build build   # Windows / macOS: the real window
+./build/app/thunder_perform_shot --out ui.ppm --playing                 # Linux: the window as an image
+```
 
 ## Licensing
 

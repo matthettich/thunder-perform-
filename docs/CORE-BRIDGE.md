@@ -1,13 +1,15 @@
-# The core bridge (page ↔ host)
+# The host's command language (UI ↔ host)
 
 `BRIDGE_V = 0` (phase 0). Phase 1 grows this table with the song, the transport and the meters; the version goes up
-with the first breaking change and both hosts move together.
+with the first breaking change and the app, the harness and the tests move together.
 
-Every message is one JSON object per line, with a `t` naming it. The page sends commands through its platform's
-channel; the host answers with a message of its own (`ack`, `audio`, `stats`, `pong`, `hello`) or with `error`, and
-forwards the engine's own events untouched.
+The app's interface is native C++ (`app/ui`) and calls the host in process, so nothing is serialised between the UI and
+the engine. This language is still the one way in: the UI sends exactly these commands through `HostCore::handle`, the
+headless harness (`thunder_perform_dev`) sends them as text, and the tests assert their answers. The host replies with
+a message of its own (`ack`, `audio`, `stats`, `pong`, `hello`) or with `error`, and forwards the engine's own events
+untouched. The window's event log shows the same lines, which is how a problem on a phone is read without a debugger.
 
-## Page → host
+## UI → host
 
 | Message | Fields | Answer | Meaning |
 |---|---|---|---|
@@ -23,7 +25,7 @@ forwards the engine's own events untouched.
 A command that needs the engine before `audio.start` is answered with `error` naming `audio.start`; an unknown `t`
 with `error` naming it; a message with no `t` with `error`. Nothing is ever dropped in silence.
 
-## Host → page
+## Host → UI
 
 | Message | Fields | When |
 |---|---|---|
@@ -38,23 +40,17 @@ with `error` naming it; a message with no `t` with `error`. Nothing is ever drop
 | `song` | `rev`, `f` | The audio thread adopted a song snapshot (phase 1). |
 | `echo` | `n`, `f` | The engine's timing probe. |
 
-## Transport per platform
+## Transport
 
-| | Page → host | Host → page |
-|---|---|---|
-| Windows (WebView2) | `window.chrome.webview.postMessage(text)` | `PostWebMessageAsString`, which the page reads as a `message` event |
-| macOS (WKWebView) | `window.webkit.messageHandlers.tp.postMessage(text)` | `window.__tpReceive("<line>")` per line |
-| Android (WebView) | `window.TP.postMessage(text)` (`addJavascriptInterface`) | `window.__tpReceive("<line>")` per line, from the 50 ms UI-thread timer |
-
-The page's `app/web/index.html` detects which of the three it is inside and does the right thing; the host is the
-same C++ file everywhere (`app/host/host.cpp`).
+In process, on the UI thread: `HostCore::handle` for commands, `HostCore::drain` for events, `HostCore::takePeak` for
+the meter. The headless harness and the tests call the same three functions. The host is the same C++ file everywhere
+(`app/host/host.cpp`).
 
 ## Guarantees
 
-- **One producer / one consumer.** The page posts commands from whatever thread its channel uses (Android's is the
-  web view's JavaScript thread); the host's `handle` is serialised there. `drain` runs on one thread (the UI timer).
-  The engine's rings require exactly this.
+- **One producer / one consumer.** The UI thread is the only producer of commands and the only consumer of events.
+  `drain` runs on the same thread. The engine's rings require exactly this.
 - **Order.** Commands take effect in the order sent; engine events come out in the order the audio thread produced
   them.
-- **No binary.** Small messages only. Waveforms, pads and stem buffers will be fetched by URL through the shell in
-  later phases, never pushed as base64 through this channel.
+- **No binary.** Small messages only. Waveforms, pads and stem buffers will be handed over as buffers owned by the
+  host (or loaded from disk by it) in later phases, never pushed as base64 through this channel.
