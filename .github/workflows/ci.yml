@@ -182,11 +182,13 @@ jobs:
   # ---- the rolling test build the phone installs ------------------------------------------------------------------
   # ONE fixed URL that always serves the newest APK, as Thunder Plus's own Android test link does:
   #   https://github.com/matthettich/thunder-perform-/releases/download/android-test/thunder-perform-test.apk
-  # Only pushes to main / dev publish it (a pull request never writes a release).
+  # Published on push to dev and main, and also from a phase branch (refs/heads/phase...) so a phase can be tried on
+  # the Fold before it is merged; the URL never changes, and BUILD.txt beside it names the branch and commit it holds.
+  # A pull request never writes a release.
   android-test-link:
     name: Rolling test APK link
     needs: android
-    if: ${{ github.event_name == 'push' && (github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/main') }}
+    if: ${{ github.event_name == 'push' && (github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/phase')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -211,6 +213,7 @@ jobs:
           cp "$APK" pub/thunder-perform-test.apk
           {
             echo "THUNDER PERFORM TEST BUILD (rolling): phase 0, Android arm64"
+            echo "branch: ${GITHUB_REF_NAME}"
             echo "head sha: ${{ github.sha }}"
             echo "run: ${{ github.run_id }} $RUN_URL"
             echo "built (UTC): $(date -u '+%Y-%m-%d %H:%M:%S')"
