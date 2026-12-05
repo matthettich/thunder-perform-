@@ -12,7 +12,7 @@ else()
   target_compile_options(tp_host PRIVATE -Wall -Wextra)
 endif()
 # miniaudio's header, vendored by the engine submodule (the same copy Thunder Plus's native hosts use).
-target_include_directories(tp_host PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../../thunder-plus/io/vendor/miniaudio")
+target_include_directories(tp_host PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../thunder-plus/io/vendor/miniaudio")
 find_package(Threads REQUIRED)
 target_link_libraries(tp_host PUBLIC Threads::Threads)
 # miniaudio's CoreAudio and WASAPI backends need their platform libraries; PUBLIC so the shells and the tests (which
@@ -26,8 +26,8 @@ endif()
 # The version the host reports (the page shows it) and the engine commit it was built from (docs/ARCHITECTURE.md).
 set(TP_ENGINE_PIN "unknown")
 find_package(Git QUIET)
-if(GIT_FOUND AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../../thunder-plus/native/core")
-  execute_process(COMMAND "${GIT_EXECUTABLE}" -C "${CMAKE_CURRENT_SOURCE_DIR}/../../thunder-plus" rev-parse --short=8 HEAD
+if(GIT_FOUND AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../thunder-plus/native/core")
+  execute_process(COMMAND "${GIT_EXECUTABLE}" -C "${CMAKE_CURRENT_SOURCE_DIR}/../thunder-plus" rev-parse --short=8 HEAD
                   OUTPUT_VARIABLE TP_ENGINE_PIN OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET RESULT_VARIABLE TP_GIT_RC)
   if(NOT TP_GIT_RC EQUAL 0)
     set(TP_ENGINE_PIN "unknown")
