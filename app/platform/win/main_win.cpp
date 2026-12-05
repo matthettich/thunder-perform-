@@ -27,6 +27,10 @@
 #define TP_ENGINE_PIN "unknown"
 #endif
 
+// The Win32 backend's message handler, declared at global scope exactly as imgui_impl_win32.cpp defines it (a
+// declaration inside an anonymous namespace would be a different function and would not link).
+extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND, UINT, WPARAM, LPARAM);
+
 namespace {
 
 ID3D11Device* g_device = nullptr;
@@ -128,8 +132,6 @@ void destroyDevice() {
   if (g_context) { g_context->Release(); g_context = nullptr; }
   if (g_device) { g_device->Release(); g_device = nullptr; }
 }
-
-extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND, UINT, WPARAM, LPARAM);
 
 LRESULT WINAPI wndProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
   if (ImGui_ImplWin32_WndProcHandler(hwnd, msg, wparam, lparam)) return true;

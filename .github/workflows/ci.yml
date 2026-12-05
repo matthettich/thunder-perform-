@@ -91,7 +91,12 @@ jobs:
           submodules: recursive
       - name: Configure
         shell: pwsh
-        run: cmake -S . -B build -A x64 -DCMAKE_CONFIGURATION_TYPES=Release -DTHUNDER_BUILD_SHELLS=ON
+        run: |
+          cmake -S . -B build -A x64 -DCMAKE_CONFIGURATION_TYPES=Release -DTHUNDER_BUILD_SHELLS=ON *>&1 | Tee-Object -FilePath configure.log
+          if ($LASTEXITCODE -ne 0) {
+            Get-Content configure.log -Tail 30 | ForEach-Object { Write-Output "::error::$_" }
+            exit $LASTEXITCODE
+          }
       # The log is kept (and uploaded on failure) so a build break can be read from the run's artifacts without
       # needing the Actions log: the pipeline's exit code is the build's own.
       - name: Build
@@ -138,7 +143,12 @@ jobs:
         with:
           submodules: recursive
       - name: Configure
-        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DTHUNDER_BUILD_SHELLS=ON
+        run: |
+          set -o pipefail
+          if ! cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DTHUNDER_BUILD_SHELLS=ON 2>&1 | tee configure.log; then
+            tail -n 30 configure.log | sed 's/^/::error::/'
+            exit 1
+          fi
       - name: Build
         run: |
           set -o pipefail
