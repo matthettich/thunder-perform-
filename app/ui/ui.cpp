@@ -7,7 +7,6 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
-#include <cstring>
 
 #include "host.h"
 #include "imgui.h"
@@ -255,11 +254,9 @@ void Ui::frame() {
 
   // ---- header
   {
-    const float bigFs = gBig->FontSize * io.FontGlobalScale;
     ImGui::PushFont(gBig);
     ImGui::TextUnformatted("THUNDER PERFORM");
     ImGui::PopFont();
-    (void)bigFs;
     const std::string sub = std::string("a native clip launcher  ·  phase 0  ·  ") + gDisplay.platform +
                             "  ·  engine " + host_.options().enginePin;
     ImGui::TextDisabled("%s", sub.c_str());

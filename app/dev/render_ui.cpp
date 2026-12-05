@@ -18,6 +18,15 @@
 #include "imgui.h"
 #include "ui.h"
 
+// Both come from the build, as they do for the shells: the platform from CMake (app/CMakeLists.txt) and the engine
+// commit from tp_host, which looks it up in the submodule. No copy of either is written here.
+#ifndef TP_APP_PLATFORM
+#define TP_APP_PLATFORM "unknown"
+#endif
+#ifndef TP_ENGINE_PIN
+#define TP_ENGINE_PIN "unknown"
+#endif
+
 namespace {
 
 struct Canvas {
@@ -145,14 +154,14 @@ int main(int argc, char** argv) {
 
   tp::HostOptions options;
   options.nullAudio = true;
-  options.platform = "windows";
-  options.enginePin = "6b9dc963";
+  options.platform = TP_APP_PLATFORM;
+  options.enginePin = TP_ENGINE_PIN;
   tp::HostCore host(options);
 
   tp::ui::Display display;
   display.d = 1.0f;
   display.unitsArePixels = true;
-  display.platform = "windows";
+  display.platform = TP_APP_PLATFORM;
   display.touch = false;
   tp::ui::init(display);
 

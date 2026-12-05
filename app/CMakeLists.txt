@@ -56,9 +56,12 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   target_compile_definitions(thunder_perform_dev PRIVATE TP_APP_VERSION="0.1.0")
 
   # A developer tool: renders the window to a PPM with a tiny software rasteriser, so the UI can be looked at on a
-  # machine with no display (docs/DECISIONS.md, "the app is native").
+  # machine with no display (docs/DECISIONS.md, "the app is native"). It reports the platform it was built for from
+  # the build, not from a string in the tool; the engine commit comes from tp_host like it does for every shell.
   add_executable(thunder_perform_shot dev/render_ui.cpp)
   target_link_libraries(thunder_perform_shot PRIVATE tp_ui)
+  string(TOLOWER "${CMAKE_SYSTEM_NAME}" TP_SHOT_PLATFORM)
+  target_compile_definitions(thunder_perform_shot PRIVATE TP_APP_PLATFORM="${TP_SHOT_PLATFORM}")
 endif()
 
 # ---- Windows: Win32 + Direct3D 11 ------------------------------------------------------------------------------
