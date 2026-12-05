@@ -79,8 +79,9 @@ if(APPLE AND THUNDER_BUILD_SHELLS)
     platform/mac/main_mac.mm
     "${imgui_SOURCE_DIR}/backends/imgui_impl_osx.mm"
     "${imgui_SOURCE_DIR}/backends/imgui_impl_metal.mm")
+  # GameController: imgui_impl_osx lights up gamepad navigation through GCController.
   target_link_libraries(ThunderPerform PRIVATE tp_ui
-    "-framework Cocoa" "-framework Metal" "-framework MetalKit" "-framework QuartzCore")
+    "-framework Cocoa" "-framework Metal" "-framework MetalKit" "-framework QuartzCore" "-framework GameController")
   target_compile_definitions(ThunderPerform PRIVATE TP_APP_VERSION="0.1.0")
   target_compile_options(ThunderPerform PRIVATE -fobjc-arc -Wno-deprecated-declarations)
   set_target_properties(ThunderPerform PROPERTIES
