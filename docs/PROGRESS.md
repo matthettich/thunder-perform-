@@ -7,7 +7,7 @@ waiting on review** (`docs/REVIEW-PHASE-0.md`).
 
 | Phase | Content | Percent complete | State |
 |---|---|---|---|
-| 0 | Repo reset, submodule, architecture doc, CI, test tone on 3 platforms | **100%** (review pending) | Reset, submodule, app + shells, tests and CI are pushed; the tone is measured on Linux, the desktop shells are CI-tested, the phone needs the Fold |
+| 0 | Repo reset, submodule, architecture doc, CI, test tone on 3 platforms | **100%** (review pending) | Reset, submodule, app + shells, tests and CI are pushed and CI is green on Linux/Windows/macOS; the tone is measured on Linux, the Windows and Mac apps pass their own self-test in CI, the phone needs the Fold |
 | 1 | Grid, scenes, launch quantization, mixer, crossfader, audio clips | 0% | Starts after the phase 0 review |
 | 2 | Stretch, tempo detection, warp markers, clip editor | 0% | — |
 | 3 | DJ EQ/filter, sends/returns, FX, cue output | 0% | — |
@@ -25,9 +25,11 @@ waiting on review** (`docs/REVIEW-PHASE-0.md`).
   `docs/IF-SOLD.md`.
 - **`phase0/app-skeleton`.** `tp::HostCore` (engine + miniaudio audio + bridge), the phase 0 page, the Linux harness,
   `tests/test_tone` + `tests/test_bridge`, `docs/ARCHITECTURE.md`, `docs/CORE-BRIDGE.md`.
-  Measured on Linux: the engine's tone at 48 kHz, RMS 0.047, peak 0.77, silence after stop 0.000000000.
+  Measured on Linux: the engine's tone at 48 kHz, RMS 0.0411, peak 0.7724, silence after stop 0.000000000.
 - **`phase0/ci`.** Windows (WebView2), macOS (WKWebView) and Android (WebView + JNI) shells; `.github/workflows/ci.yml`
   building all three and running the tests and each desktop app's `--selftest`; the rolling Android test link.
+  **CI green:** [run 47567887945](https://github.com/matthettich/thunder-perform-/actions/runs/47567887945) — tests,
+  APK, Windows and macOS all pass, the last two including the app's own `--selftest`.
 
 ## Next
 
@@ -39,8 +41,8 @@ waiting on review** (`docs/REVIEW-PHASE-0.md`).
 
 - **PRs** cannot be opened by the agent (no token): the three branches are pushed and described in
   `docs/REVIEW-PHASE-0.md`.
-- **The archive tag** is created by a one-shot workflow; if workflow permissions are read-only it needs one
-  `git push origin archive-web-perform-2026-12-05` from a clone with a tag-pushing credential.
 - **GitHub Pages** for the old site should be turned off (repo settings).
-- **Windows / macOS / Android runs**: the Windows and Mac shells are compiled and self-tested by CI, but nobody has
-  watched a run yet; the APK's audio needs the Fold.
+- **The Fold** is the one test nobody here can do: install the APK from the green run's `apk-android` artifact and
+  follow `docs/REVIEW-PHASE-0.md` ("What to test on the Fold").
+- **CI on the two lower branches**: `ci.yml` arrives with `phase0/ci`, so only it has a run; the branches are stacked
+  and the green run covers the same content.

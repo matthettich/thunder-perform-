@@ -135,3 +135,17 @@ that order.
 **Why.** The plan asks for one item per branch and PR. They are stacked rather than independent because the app needs
 the engine to build and the CI needs something to build; the review order is the merge order. The agent cannot open
 the PRs itself (see decision 1), so each branch is pushed with its description in `docs/REVIEW-PHASE-0.md`.
+
+## 14. CI proves the tone with the null output, and keeps its build logs
+
+**Decision.** Each desktop job runs `ctest` and then the app itself with `--selftest`, which uses the null output on
+a runner with no sound card (the same audio callback, pacing and engine path; only the device is absent). The build
+log is uploaded as an artifact on every run, and the first compiler/linker errors are echoed as `::error::`
+annotations on the job.
+
+**Why.** No hosted runner has an audio device, so a device-bound test would either be skipped (proving nothing) or
+flaky. The null output still runs `thunder_process` at the real block size and sample rate through the same buffer
+hand-off, which is what can break. Build logs as artifacts plus annotations exist because the Actions log needs a
+GitHub login: anyone who can see the run sees the first errors straight on the page, and the whole log is in the run's
+artifacts. The three bugs CI found in phase 0 (a YAML parse error, a wrong relative path to `miniaudio.h`, missing
+platform libraries) are exactly the class it is there for.

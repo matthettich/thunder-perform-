@@ -1,8 +1,9 @@
 # Phase 0 review
 
-**Status:** work complete and pushed; **waiting on review**. Phase 1 does not start until Matt's reviewer has been
-through this. What could not be done from the agent's side is listed under Known issues (the one that matters: it
-cannot open PRs, comment or push tags, so the tag comes from a one-shot workflow and the PRs are Matt's to open).
+**Status:** work complete, pushed and **CI green on all three platforms**; **waiting on review**. Phase 1 does not
+start until Matt's reviewer has been through this. What could not be done from the agent's side is listed under Known
+issues (the one that matters: it cannot open PRs, comment or push tags, so the tag came from a one-shot workflow and
+the PRs are Matt's to open).
 
 ## What changed
 
@@ -37,14 +38,20 @@ cannot open PRs, comment or push tags, so the tag comes from a one-shot workflow
 
 | Platform | How it is proven | State |
 |---|---|---|
-| Linux (CI + this box) | `ctest` + `thunder_perform_dev --selftest`: the engine's pattern through the host's audio path, then silence. **Run here: RMS 0.047, peak 0.77, silence 0.000000000, 48 kHz.** | **Green, measured** |
-| Windows | CI builds the exe and runs `ThunderPerform.exe --selftest` (null audio: runners have no sound card) | Build + selftest wired; **not yet run** (see Known issues) |
-| macOS | CI builds the .app and runs it with `--selftest` (null audio) | Build + selftest wired; **not yet run** |
-| Android | CI builds the debug APK | Builds; **audio must be tried on the Fold** — no emulator here |
+| Linux (CI + this box) | `ctest` + `thunder_perform_dev --selftest`: the engine's pattern through the host's audio path, then silence. **Run here: RMS 0.0411, peak 0.7724, silence 0.000000000, 47 872 frames at 48 kHz.** | **Green, measured** |
+| Windows | CI builds the exe, runs `ctest` and then `ThunderPerform.exe --selftest` (null audio: runners have no sound card) | **Green** — [run 47567887945](https://github.com/matthettich/thunder-perform-/actions/runs/47567887945) |
+| macOS | CI builds the .app, runs `ctest` and then the app with `--selftest` (null audio) | **Green** — same run |
+| Android | CI builds the debug APK (1.19 MB, arm64-v8a) | **Builds**; **audio must be tried on the Fold** — no emulator here |
 
-The honest summary: the audio path is measured on Linux, the two desktop shells are compiled and self-tested by CI
-once it runs, and the phone is the one that needs real ears. Android's audio path is the same code as the desktop's
-(miniaudio + the same `thunder_process` callback), with AAudio in place of WASAPI/CoreAudio.
+The honest summary: the same tone is measured through the real engine on Linux, and the Windows and macOS apps build
+and pass the same self-test inside CI (null audio, the exact audio callback the device uses, with WASAPI/CoreAudio in
+place of the null sink). The phone builds and is the one that needs real ears: Android runs the same code as the
+desktop (miniaudio + the same `thunder_process` callback) with AAudio underneath, and nothing here can hear it.
+
+What CI caught before the Fold did — all fixed on this branch: a YAML step name with a colon (the workflow would not
+even parse), `miniaudio.h` and the engine's commit lookup resolving one directory too high in the app's CMake (the
+Linux build never includes miniaudio, so only the desktop shells failed), and miniaudio's platform libraries missing
+from the link lines (CoreAudio's frameworks, `avrt`/`winmm`).
 
 ## What to test on the Fold
 
@@ -67,8 +74,10 @@ once it runs, and the phone is the one that needs real ears. Android's audio pat
 1. **PRs are not open yet.** The work is on three pushed branches; the agent that did it cannot open PRs, comment or
    merge (no token). Order: `phase0/engine-submodule` → `phase0/app-skeleton` → `phase0/ci`, all into `dev`.
    `@coderabbitai review` needs to be commented by Matt or the reviewer.
-2. **CI results are unknown as of this note.** The workflow was pushed with the branch; nobody has watched a run yet.
-   The Linux numbers above were measured locally, not by CI.
+2. **CI is green on `phase0/ci`** (`CI` #47567887945: tests, Android APK, Windows, macOS), but only that branch runs
+   CI: `ci.yml` arrives with it, so the two branches under it (`phase0/engine-submodule`, `phase0/app-skeleton`) have
+   no run of their own. They are stacked, so the green run covers their content unchanged. PRs into `dev` will run CI
+   as usual.
 3. **The archive tag was created by a one-shot workflow** (`.github/workflows/one-shot-archive-tag.yml`) because
    branch pushes are all the agent's credential allows. It ran successfully and the tag
    `archive-web-perform-2026-12-05` is on the remote; this branch removes the workflow, its one job done.
@@ -82,20 +91,27 @@ once it runs, and the phone is the one that needs real ears. Android's audio pat
    Nothing in phase 0 uses them; phase 3 will, and that PR will add the macOS `gsed` step Thunder Plus's Mac CI has.
 9. **GitHub Pages** still points at the old site, whose `index.html` is gone, so it 404s. Disabling Pages is a repo
    setting the agent cannot change.
-10. **Not tested by the agent:** the Windows and Mac GUIs (only compiled by CI), Android audio (needs the Fold), and
-    the page's look on a real screen. The Linux build was run and measured; nothing was clicked through in a browser.
+10. **Not tested by the agent:** the Windows and Mac GUIs (compiled and self-tested by CI, never opened), Android audio
+    (needs the Fold), and the page's look on a real screen. The Linux build was run and measured; nothing was clicked
+    through in a browser.
 
 ## Builds
 
-The rolling phone build (updates in place on each push to `dev`/`main`, once CI has run):
+The rolling phone build — updates in place on each push to `dev`/`main` once the workflow is on `dev` (it is not
+published from a phase branch, so it goes live with the merge):
 
 ```
 https://github.com/matthettich/thunder-perform-/releases/download/android-test/thunder-perform-test.apk
 ```
 
-Per-run artifacts on the Actions page (`CI` → the run → Artifacts): `apk-android` (the APK + SHA-256), `windows-x64`
-(the exe, `web\`, `WebView2Loader.dll`, `selftest.json`), `macos` (the zipped .app + `selftest.json`),
-`tone-selftest-linux` (the tone measurement).
+Until then, the APK and the desktop builds are the artifacts of the green run,
+[CI #47567887945](https://github.com/matthettich/thunder-perform-/actions/runs/47567887945) → Artifacts:
+
+- `apk-android` — `thunder-perform-test.apk` + its SHA-256, arm64-v8a, debug-signed.
+- `windows-x64` — `ThunderPerform.exe`, `web\`, `WebView2Loader.dll`, `selftest.json`.
+- `macos` — the zipped `ThunderPerform.app` + `selftest.json`.
+- `tone-selftest-linux` — the tone measurement.
+- `windows-build-log`, `macos-build-log` — the build output, uploaded so a break can be read without the Actions log.
 
 ## Next (phase 1, after review)
 
