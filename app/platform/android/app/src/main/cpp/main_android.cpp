@@ -22,6 +22,9 @@
 #ifndef TP_ENGINE_PIN
 #define TP_ENGINE_PIN "unknown"
 #endif
+#ifndef TP_APP_PLATFORM
+#define TP_APP_PLATFORM "unknown"
+#endif
 
 namespace {
 
@@ -79,7 +82,7 @@ void initGraphics(android_app* app) {
   tp::ui::Display display;
   display.d = windowDensity(app);
   display.unitsArePixels = true;
-  display.platform = "android";
+  display.platform = TP_APP_PLATFORM;
   display.touch = true;
   tp::ui::init(display);
 
@@ -123,7 +126,7 @@ void drawFrame() {
   ImGui::Render();
 
   glViewport(0, 0, (int)io.DisplaySize.x, (int)io.DisplaySize.y);
-  glClearColor(0.078f, 0.086f, 0.102f, 1.0f);
+  glClearColor(tp::ui::kBackground[0], tp::ui::kBackground[1], tp::ui::kBackground[2], 1.0f);
   glClear(GL_COLOR_BUFFER_BIT);
   ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
   eglSwapBuffers(gDisplay, gSurface);
@@ -159,7 +162,7 @@ void android_main(android_app* app) {
   app->onInputEvent = handleInput;
 
   tp::HostOptions options;
-  options.platform = "android";
+  options.platform = TP_APP_PLATFORM;
   options.enginePin = TP_ENGINE_PIN;
   gHost.reset(new tp::HostCore(options));
 

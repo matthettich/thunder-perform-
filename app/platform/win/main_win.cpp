@@ -23,6 +23,9 @@
 #ifndef TP_ENGINE_PIN
 #define TP_ENGINE_PIN "unknown"
 #endif
+#ifndef TP_APP_PLATFORM
+#define TP_APP_PLATFORM "unknown"
+#endif
 
 // The Win32 backend's message handler, declared at global scope exactly as imgui_impl_win32.cpp defines it (a
 // declaration inside an anonymous namespace would be a different function and would not link).
@@ -177,14 +180,14 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
   UpdateWindow(hwnd);
 
   tp::HostOptions options;
-  options.platform = "windows";
+  options.platform = TP_APP_PLATFORM;
   options.enginePin = TP_ENGINE_PIN;
   tp::HostCore host(options);
 
   tp::ui::Display display;
   display.d = ImGui_ImplWin32_GetDpiScaleForHwnd(hwnd);
   display.unitsArePixels = true;
-  display.platform = "windows";
+  display.platform = TP_APP_PLATFORM;
   display.touch = false;
   tp::ui::init(display);
 
@@ -194,7 +197,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
   tp::ui::Ui ui(host);
   ui.start();
 
-  const float clear[4] = {0.078f, 0.086f, 0.102f, 1.0f};
+  const float clear[4] = {tp::ui::kBackground[0], tp::ui::kBackground[1], tp::ui::kBackground[2], 1.0f};
   bool done = false;
   while (!done) {
     MSG msg;

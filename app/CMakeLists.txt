@@ -36,6 +36,15 @@ if(GIT_FOUND AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../thunder-plus/native/core
 endif()
 target_compile_definitions(tp_host PUBLIC TP_ENGINE_PIN="${TP_ENGINE_PIN}")
 
+# The platform the host and the UI report, from the build rather than a string in each shell: CMake's system name in
+# lower case, with macOS's "Darwin" spelled the way the app's strings are. PUBLIC from tp_host, so the shells, the
+# Linux harness and the shot tool all read the one value.
+string(TOLOWER "${CMAKE_SYSTEM_NAME}" TP_APP_PLATFORM_NAME)
+if(TP_APP_PLATFORM_NAME STREQUAL "darwin")
+  set(TP_APP_PLATFORM_NAME "mac")
+endif()
+target_compile_definitions(tp_host PUBLIC TP_APP_PLATFORM="${TP_APP_PLATFORM_NAME}")
+
 # ---- The interface: Dear ImGui (MIT) and one UI file for all three targets ---------------------------------------
 include("${CMAKE_CURRENT_SOURCE_DIR}/../cmake/imgui.cmake")
 
@@ -56,12 +65,10 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   target_compile_definitions(thunder_perform_dev PRIVATE TP_APP_VERSION="0.1.0")
 
   # A developer tool: renders the window to a PPM with a tiny software rasteriser, so the UI can be looked at on a
-  # machine with no display (docs/DECISIONS.md, "the app is native"). It reports the platform it was built for from
-  # the build, not from a string in the tool; the engine commit comes from tp_host like it does for every shell.
+  # machine with no display (docs/DECISIONS.md, "the app is native"). It reports the platform it was built for and
+  # the engine commit from tp_host, like every shell, not from strings in the tool.
   add_executable(thunder_perform_shot dev/render_ui.cpp)
   target_link_libraries(thunder_perform_shot PRIVATE tp_ui)
-  string(TOLOWER "${CMAKE_SYSTEM_NAME}" TP_SHOT_PLATFORM)
-  target_compile_definitions(thunder_perform_shot PRIVATE TP_APP_PLATFORM="${TP_SHOT_PLATFORM}")
 endif()
 
 # ---- Windows: Win32 + Direct3D 11 ------------------------------------------------------------------------------

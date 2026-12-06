@@ -54,6 +54,11 @@ if(GIT_FOUND)
 endif()
 target_compile_definitions(thunderperform PRIVATE TP_ENGINE_PIN="${TP_ENGINE_PIN}")
 
+# The platform the host and the UI report, from the build as the desktop shells get it (this build's system name is
+# "Android"). There is no separate app/CMakeLists.txt here: this file is the whole build for the one library.
+string(TOLOWER "${CMAKE_SYSTEM_NAME}" TP_APP_PLATFORM_NAME)
+target_compile_definitions(thunderperform PRIVATE TP_APP_PLATFORM="${TP_APP_PLATFORM_NAME}")
+
 # native_app_glue's entry point is only reachable from the framework by name: keep it explicitly.
 set_target_properties(thunderperform PROPERTIES LINK_FLAGS "-u ANativeActivity_onCreate")
 

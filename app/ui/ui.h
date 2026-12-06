@@ -17,6 +17,10 @@ class HostCore;
 
 namespace ui {
 
+// The window's background, #14161A: the style's window colour, and the colour every shell clears its framebuffer to
+// before ImGui draws. One value for the whole app, not a copy of three floats in each renderer.
+inline constexpr float kBackground[3] = {0.078f, 0.086f, 0.102f};
+
 // The display the UI is drawn on: `d` is device pixels per point (Windows DPI scale, Android density, macOS
 // backing scale). `unitsArePixels` says what the window's coordinates are: device pixels on Windows and Android,
 // points on macOS (where the framebuffer is `d` times the window and the backend applies that itself).

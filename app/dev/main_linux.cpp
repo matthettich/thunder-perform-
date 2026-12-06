@@ -19,6 +19,9 @@
 #ifndef TP_ENGINE_PIN
 #define TP_ENGINE_PIN "unknown"
 #endif
+#ifndef TP_APP_PLATFORM
+#define TP_APP_PLATFORM "unknown"
+#endif
 
 namespace {
 
@@ -66,7 +69,7 @@ int main(int argc, char** argv) {
 
   tp::HostOptions o;
   o.nullAudio = true;   // no ALSA backend is compiled into the Linux build
-  o.platform = "linux";
+  o.platform = TP_APP_PLATFORM;
   o.enginePin = TP_ENGINE_PIN;
   tp::HostCore host(o);
   std::string err;

@@ -101,7 +101,7 @@ void triangle(Canvas& c, const ImDrawVert& v0, const ImDrawVert& v1, const ImDra
 }
 
 void rasterise(Canvas& c, ImDrawData* data) {
-  clear(c, 0.078f, 0.086f, 0.102f);
+  clear(c, tp::ui::kBackground[0], tp::ui::kBackground[1], tp::ui::kBackground[2]);
   if (!data) return;
   ImGuiIO& io = ImGui::GetIO();
   unsigned char* atlas = nullptr;

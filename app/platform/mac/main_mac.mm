@@ -22,6 +22,9 @@
 #ifndef TP_ENGINE_PIN
 #define TP_ENGINE_PIN "unknown"
 #endif
+#ifndef TP_APP_PLATFORM
+#define TP_APP_PLATFORM "unknown"
+#endif
 
 namespace {
 
@@ -89,14 +92,14 @@ int runHeadless(int argc, char** argv) {
   }
 
   tp::HostOptions options;
-  options.platform = "mac";
+  options.platform = TP_APP_PLATFORM;
   options.enginePin = TP_ENGINE_PIN;
   _host.reset(new tp::HostCore(options));
 
   tp::ui::Display display;
   display.d = (float)(NSScreen.mainScreen.backingScaleFactor > 0 ? NSScreen.mainScreen.backingScaleFactor : 2.0);
   display.unitsArePixels = false;   // the view's coordinates are points
-  display.platform = "mac";
+  display.platform = TP_APP_PLATFORM;
   display.touch = false;
   tp::ui::init(display);
 
@@ -140,7 +143,8 @@ int runHeadless(int argc, char** argv) {
   _ui->frame();
   ImGui::Render();
 
-  pass.colorAttachments[0].clearColor = MTLClearColorMake(0.078, 0.086, 0.102, 1.0);
+  pass.colorAttachments[0].clearColor =
+      MTLClearColorMake(tp::ui::kBackground[0], tp::ui::kBackground[1], tp::ui::kBackground[2], 1.0);
   id<MTLRenderCommandEncoder> encoder = [buffer renderCommandEncoderWithDescriptor:pass];
   ImGui_ImplMetal_RenderDrawData(ImGui::GetDrawData(), buffer, encoder);
   [encoder endEncoding];

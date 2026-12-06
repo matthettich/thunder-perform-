@@ -84,7 +84,7 @@ void applyStyle() {
   s.WindowPadding = ImVec2(S(20), S(18));
 
   ImVec4* c = s.Colors;
-  c[ImGuiCol_WindowBg] = ImVec4(0.078f, 0.086f, 0.102f, 1.00f);   // #14161A
+  c[ImGuiCol_WindowBg] = ImVec4(kBackground[0], kBackground[1], kBackground[2], 1.00f);   // #14161A
   c[ImGuiCol_Text] = ImVec4(0.906f, 0.914f, 0.933f, 1.00f);       // #E7E9EE
   c[ImGuiCol_TextDisabled] = ImVec4(0.478f, 0.510f, 0.565f, 1.00f);  // #7A8290
   c[ImGuiCol_Separator] = ImVec4(0.149f, 0.165f, 0.196f, 1.00f);
