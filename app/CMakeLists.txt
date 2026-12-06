@@ -62,6 +62,14 @@ target_link_libraries(tp_ui PUBLIC tp_host tp_imgui)
 target_compile_features(tp_ui PUBLIC cxx_std_17)
 tp_warnings(tp_ui)
 
+# The Android input spike (docs/SPIKE-INPUT.md): a throwaway screen for the Fold, built only on the spike branch.
+# Off everywhere else, so the shipping app never contains it.
+option(TP_INPUT_SPIKE "Build the input spike screen instead of the app UI (Fold testing)" OFF)
+if(TP_INPUT_SPIKE)
+  target_sources(tp_ui PRIVATE ui/spike.cpp)
+  target_compile_definitions(tp_ui PUBLIC TP_INPUT_SPIKE=1)
+endif()
+
 # ---- Linux: the headless harness (CI's test tone, a console demo, and the UI's offscreen renderer) --------------
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   add_executable(thunder_perform_dev dev/main_linux.cpp)

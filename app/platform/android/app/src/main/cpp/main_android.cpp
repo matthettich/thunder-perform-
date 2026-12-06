@@ -17,6 +17,7 @@
 #include "imgui.h"
 #include "imgui_impl_android.h"
 #include "imgui_impl_opengl3.h"
+#include "spike.h"
 #include "ui.h"
 
 #ifndef TP_ENGINE_PIN
@@ -37,6 +38,16 @@ bool gInitialized = false;
 
 std::unique_ptr<tp::HostCore> gHost;
 std::unique_ptr<tp::ui::Ui> gUi;
+
+#if defined(TP_INPUT_SPIKE)
+// The spike's keyboard request needs the activity; the shipping app deliberately keeps no android_app around.
+android_app* gSpikeApp = nullptr;
+
+void probeKeyboard() {
+  __android_log_print(ANDROID_LOG_INFO, kTag, "spike: asking for the soft keyboard");
+  if (gSpikeApp) ANativeActivity_showSoftInput(gSpikeApp->activity, ANATIVEACTIVITY_SHOW_SOFT_INPUT_IMPLICIT);
+}
+#endif
 
 // The display's density, so the UI is finger-sized on a phone and not tiny on a tablet.
 float windowDensity(android_app* app) {
@@ -83,6 +94,9 @@ void initGraphics(android_app* app) {
   display.platform = TP_APP_PLATFORM;
   display.touch = true;
   tp::ui::init(display);
+#if defined(TP_INPUT_SPIKE)
+  tp::spike::setKeyboardProbe(&probeKeyboard);
+#endif
 
   ImGui_ImplAndroid_Init(app->window);
   ImGui_ImplOpenGL3_Init("#version 300 es");
@@ -120,7 +134,11 @@ void drawFrame() {
   ImGui_ImplOpenGL3_NewFrame();
   ImGui_ImplAndroid_NewFrame();
   ImGui::NewFrame();
+#if defined(TP_INPUT_SPIKE)
+  tp::spike::frame(*gHost);
+#else
   gUi->frame();
+#endif
   ImGui::Render();
 
   glViewport(0, 0, (int)io.DisplaySize.x, (int)io.DisplaySize.y);
@@ -151,13 +169,30 @@ void handleCommand(android_app* app, int32_t command) {
   }
 }
 
-int32_t handleInput(android_app*, AInputEvent* event) { return ImGui_ImplAndroid_HandleInputEvent(event); }
+int32_t handleInput(android_app*, AInputEvent* event) {
+#if defined(TP_INPUT_SPIKE)
+  // Record what Android delivered before ImGui folds it into its one pointer: that difference is the evidence.
+  if (AInputEvent_getType(event) == AINPUT_EVENT_TYPE_MOTION) {
+    const int32_t raw = AMotionEvent_getAction(event);
+    const int index =
+        (int)((raw & AMOTION_EVENT_ACTION_POINTER_INDEX_MASK) >> AMOTION_EVENT_ACTION_POINTER_INDEX_SHIFT);
+    const int count = std::min(16, (int)AMotionEvent_getPointerCount(event));
+    int64_t ids[16] = {0};
+    for (int i = 0; i < count; i++) ids[i] = AMotionEvent_getPointerId(event, i);
+    tp::spike::touchEvent((int)(raw & AMOTION_EVENT_ACTION_MASK), index, count, ids);
+  }
+#endif
+  return ImGui_ImplAndroid_HandleInputEvent(event);
+}
 
 }  // namespace
 
 void android_main(android_app* app) {
   app->onAppCmd = handleCommand;
   app->onInputEvent = handleInput;
+#if defined(TP_INPUT_SPIKE)
+  gSpikeApp = app;
+#endif
 
   tp::HostOptions options;
   options.platform = TP_APP_PLATFORM;

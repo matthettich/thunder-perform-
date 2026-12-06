@@ -16,6 +16,9 @@
 
 #include "host.h"
 #include "imgui.h"
+#if defined(TP_INPUT_SPIKE)
+#include "spike.h"
+#endif
 #include "ui.h"
 
 // Both come from the build, as they do for the shells: the platform from CMake (app/CMakeLists.txt) and the engine
@@ -178,14 +181,22 @@ int main(int argc, char** argv) {
   while (std::chrono::steady_clock::now() < deadline) {
     io.DeltaTime = 1.0f / 60.0f;
     ImGui::NewFrame();
+#if defined(TP_INPUT_SPIKE)
+    tp::spike::frame(host);   // the spike branch renders its own screen, so it can be looked at offscreen too
+#else
     ui.frame();
+#endif
     ImGui::Render();
     std::this_thread::sleep_for(std::chrono::milliseconds(8));
   }
 
   io.DeltaTime = 1.0f / 60.0f;
   ImGui::NewFrame();
+#if defined(TP_INPUT_SPIKE)
+  tp::spike::frame(host);
+#else
   ui.frame();
+#endif
   ImGui::Render();
 
   Canvas canvas;

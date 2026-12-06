@@ -21,6 +21,7 @@ include("${REPO}/cmake/imgui.cmake")
 add_library(thunderperform SHARED
   main_android.cpp
   "${REPO}/app/ui/ui.cpp"
+  "${REPO}/app/ui/spike.cpp"
   "${REPO}/app/host/host.cpp"
   "${REPO}/app/host/audio.cpp"
   "${imgui_SOURCE_DIR}/backends/imgui_impl_android.cpp"
@@ -37,6 +38,8 @@ target_include_directories(thunderperform PRIVATE
 target_compile_features(thunderperform PRIVATE cxx_std_17)
 target_compile_options(thunderperform PRIVATE -Wall -Wextra)
 target_compile_definitions(thunderperform PRIVATE IMGUI_IMPL_OPENGL_ES3)
+# The spike branch: the APK opens the input spike instead of the phase 0 UI (docs/SPIKE-INPUT.md).
+target_compile_definitions(thunderperform PRIVATE TP_INPUT_SPIKE=1)
 
 # The engine commit this build ships (the UI shows it), as the desktop builds do.
 tp_engine_pin("${REPO}" TP_ENGINE_PIN "native")
