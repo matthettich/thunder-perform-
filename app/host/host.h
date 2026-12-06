@@ -97,5 +97,10 @@ class HostCore {
   std::vector<std::string> pending_;   // lines waiting for drain()
 };
 
+// The `--selftest` report: the tone's result as the one line of JSON every desktop shell prints, and the write to
+// `--report FILE`. Defined once here, in host.cpp, so Linux, Windows and Mac produce the same report.
+std::string toneJson(const HostCore::ToneResult& result);
+void writeReport(const std::string& path, const std::string& text);
+
 }  // namespace tp
 #endif

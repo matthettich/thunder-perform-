@@ -25,22 +25,6 @@
 
 namespace {
 
-void writeReport(const std::string& path, const std::string& text) {
-  FILE* f = std::fopen(path.c_str(), "wb");
-  if (f) {
-    std::fwrite(text.data(), 1, text.size(), f);
-    std::fclose(f);
-  }
-}
-
-std::string toneJson(const tp::HostCore::ToneResult& r) {
-  char b[512];
-  std::snprintf(b, sizeof b,
-                "{\"ok\":%s,\"rms\":%.6f,\"peak\":%.6f,\"silenceRms\":%.9f,\"frames\":%lld,\"sr\":%d,\"error\":\"%s\"}",
-                r.ok ? "true" : "false", r.rms, r.peak, r.silenceRms, (long long)r.frames, r.sampleRate, r.error.c_str());
-  return b;
-}
-
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -61,9 +45,9 @@ int main(int argc, char** argv) {
 
   if (selftest || !demo) {
     const tp::HostCore::ToneResult r = tp::HostCore::selfTest(seconds);
-    const std::string json = toneJson(r);
+    const std::string json = tp::toneJson(r);
     std::printf("SELFTEST %s\n%s\n", r.ok ? "PASS" : "FAIL", json.c_str());
-    if (!report.empty()) writeReport(report, json + "\n");
+    if (!report.empty()) tp::writeReport(report, json + "\n");
     return r.ok ? 0 : 1;
   }
 

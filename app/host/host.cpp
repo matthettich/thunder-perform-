@@ -309,4 +309,22 @@ HostCore::ToneResult HostCore::selfTest(double seconds) {
   return r;
 }
 
+// ---- the report the desktop shells print (and write to `--report FILE`) -------------------------------------------
+std::string toneJson(const HostCore::ToneResult& r) {
+  char b[512];
+  std::snprintf(b, sizeof b,
+                "{\"ok\":%s,\"rms\":%.6f,\"peak\":%.6f,\"silenceRms\":%.9f,\"frames\":%lld,\"sr\":%d,\"error\":\"%s\"}",
+                r.ok ? "true" : "false", r.rms, r.peak, r.silenceRms, (long long)r.frames, r.sampleRate,
+                r.error.c_str());
+  return b;
+}
+
+void writeReport(const std::string& path, const std::string& text) {
+  if (path.empty()) return;
+  FILE* f = std::fopen(path.c_str(), "wb");
+  if (!f) return;
+  std::fwrite(text.data(), 1, text.size(), f);
+  std::fclose(f);
+}
+
 }  // namespace tp

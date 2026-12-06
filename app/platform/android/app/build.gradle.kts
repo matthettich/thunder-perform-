@@ -2,6 +2,10 @@ plugins {
     id("com.android.application")
 }
 
+// The app's version, typed once: app/VERSION, the same file the desktop builds read (app/CMakeLists.txt). The build
+// number is appended so each rolling APK is a distinct version on the device.
+val appVersion = file("../../../VERSION").readText().trim()
+
 android {
     namespace = "app.thunderperform"
     compileSdk = 35
@@ -11,7 +15,7 @@ android {
         minSdk = 29                 // AAudio's low-latency path and the Fold
         targetSdk = 35
         versionCode = ((project.findProperty("buildNumber") as String?) ?: "1").toIntOrNull() ?: 1
-        versionName = "0.1.$versionCode"
+        versionName = "$appVersion.$versionCode"
         resValue("string", "app_name", "Thunder Perform")
         ndk { abiFilters += "arm64-v8a" }   // the phone (Galaxy Z Fold); other ABIs come with the release work
         externalNativeBuild {

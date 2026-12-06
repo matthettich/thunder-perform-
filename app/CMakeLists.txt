@@ -2,6 +2,11 @@
 # window and a GPU context and draws that UI. No web view anywhere: the interface is C++ (app/ui), compiled into every
 # shell. Nothing about clips, tracks or the mixer lives here yet: that is phase 1 onward, in the UI and (for the
 # clock and the audio) in the engine.
+# The app's version, typed once: app/VERSION. The Android build reads the same file
+# (app/platform/android/app/build.gradle.kts); here it becomes the desktop targets' TP_APP_VERSION and the Mac
+# bundle's version strings.
+file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/VERSION" TP_APP_VERSION_STRING LIMIT_COUNT 1)
+
 add_library(tp_host STATIC host/host.cpp host/audio.cpp)
 target_include_directories(tp_host PUBLIC host)
 target_link_libraries(tp_host PUBLIC thunder_core)
@@ -62,7 +67,7 @@ endif()
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   add_executable(thunder_perform_dev dev/main_linux.cpp)
   target_link_libraries(thunder_perform_dev PRIVATE tp_host)
-  target_compile_definitions(thunder_perform_dev PRIVATE TP_APP_VERSION="0.1.0")
+  target_compile_definitions(thunder_perform_dev PRIVATE TP_APP_VERSION="${TP_APP_VERSION_STRING}")
 
   # A developer tool: renders the window to a PPM with a tiny software rasteriser, so the UI can be looked at on a
   # machine with no display (docs/DECISIONS.md, "the app is native"). It reports the platform it was built for and
@@ -78,7 +83,7 @@ if(WIN32 AND THUNDER_BUILD_SHELLS)
     "${imgui_SOURCE_DIR}/backends/imgui_impl_win32.cpp"
     "${imgui_SOURCE_DIR}/backends/imgui_impl_dx11.cpp")
   target_link_libraries(ThunderPerform PRIVATE tp_ui d3d11 dxgi user32 shell32 ole32 oleaut32)
-  target_compile_definitions(ThunderPerform PRIVATE TP_APP_VERSION="0.1.0" UNICODE _UNICODE)
+  target_compile_definitions(ThunderPerform PRIVATE TP_APP_VERSION="${TP_APP_VERSION_STRING}" UNICODE _UNICODE)
   target_compile_options(ThunderPerform PRIVATE /EHsc /utf-8 /W3)
 endif()
 
@@ -92,13 +97,13 @@ if(APPLE AND THUNDER_BUILD_SHELLS)
   # GameController: imgui_impl_osx lights up gamepad navigation through GCController.
   target_link_libraries(ThunderPerform PRIVATE tp_ui
     "-framework Cocoa" "-framework Metal" "-framework MetalKit" "-framework QuartzCore" "-framework GameController")
-  target_compile_definitions(ThunderPerform PRIVATE TP_APP_VERSION="0.1.0")
+  target_compile_definitions(ThunderPerform PRIVATE TP_APP_VERSION="${TP_APP_VERSION_STRING}")
   target_compile_options(ThunderPerform PRIVATE -fobjc-arc -Wno-deprecated-declarations)
   set_target_properties(ThunderPerform PROPERTIES
     OUTPUT_NAME "Thunder Perform"
     MACOSX_BUNDLE_BUNDLE_NAME "Thunder Perform"
     MACOSX_BUNDLE_GUI_IDENTIFIER "com.matthettich.thunderperform"
-    MACOSX_BUNDLE_SHORT_VERSION_STRING "0.1.0"
-    MACOSX_BUNDLE_BUNDLE_VERSION "0.1.0"
+    MACOSX_BUNDLE_SHORT_VERSION_STRING "${TP_APP_VERSION_STRING}"
+    MACOSX_BUNDLE_BUNDLE_VERSION "${TP_APP_VERSION_STRING}"
     MACOSX_BUNDLE_INFO_STRING "Thunder Perform (phase 0 shell, unsigned)")
 endif()
