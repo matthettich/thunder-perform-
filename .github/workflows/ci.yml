@@ -3,10 +3,20 @@
 # of the three targets, not just the phone's.
 name: CI
 
+# Documentation cannot break a build, so a push whose only changes are docs or Markdown does not queue the matrix
+# at all: no five-job run to wait behind for a typo in docs/PROGRESS.md. A push that touches anything else runs
+# everything, as before. (If these checks ever become required on a branch, a docs-only PR would then never report
+# them and would need a gate job instead of this filter.)
 on:
   push:
     branches: ['**']
+    paths-ignore:
+      - 'docs/**'
+      - '**.md'
   pull_request:
+    paths-ignore:
+      - 'docs/**'
+      - '**.md'
   workflow_dispatch:
 
 permissions:
