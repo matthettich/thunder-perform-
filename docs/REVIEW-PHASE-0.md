@@ -105,11 +105,14 @@ an artifact).
 
 ## Known issues
 
-1. **PRs are not open yet.** The work is on five pushed branches; the agent that did it cannot open PRs, comment or
+1. **PRs are not open yet.** The work is on four pushed branches; the agent that did it cannot open PRs, comment or
    merge (no token). Order: `phase0/engine-submodule` → `phase0/app-skeleton` → `phase0/ci` → `phase0/native-ui`, all
    into `dev`. `@coderabbitai review` needs to be commented by Matt or the reviewer.
-2. **CI only runs on the last branch that has the workflow.** `ci.yml` arrives with `phase0/ci`; the branches under it
-   are stacked and the green run covers their content unchanged.
+2. **CI only runs on the branches that carry the workflow.** `ci.yml` arrives with `phase0/ci`, so the two PRs under it
+   (`phase0/engine-submodule`, `phase0/app-skeleton`) will show **no checks at all**: GitHub reads `pull_request`
+   workflows from the base branch (`dev`), which has none, and those branches do not contain the file. That is
+   expected, not a failure — the branches are stacked, and the green run on `phase0/ci` builds the same host, audio
+   and test code.
 3. **The archive tag was created by a one-shot workflow** (branch pushes are all the agent's credential allows). It ran
    successfully and the tag `archive-web-perform-2026-12-05` is on the remote; the workflow is gone.
 4. **The phone has no foreground service or audio focus yet.** Pausing stops the audio (deliberately: no service, so no

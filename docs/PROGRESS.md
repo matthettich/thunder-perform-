@@ -41,15 +41,16 @@ waiting on review** (`docs/REVIEW-PHASE-0.md`).
 
 ## Blocked / needs Matt
 
-- **PRs** cannot be opened by the agent (no token): the three branches are pushed and described in
+- **PRs** cannot be opened by the agent (no token): the four branches are pushed and described in
   `docs/REVIEW-PHASE-0.md`.
 - **GitHub Pages** for the old site should be turned off (repo settings).
 - **The Fold** is the one test nobody here can do: install the rolling APK (it publishes from a `phase*` branch too,
   so no merge is needed) —
   `https://github.com/matthettich/thunder-perform-/releases/download/android-test/thunder-perform-test.apk` — and
   follow `docs/REVIEW-PHASE-0.md` ("What to test on the Fold").
-- **CI on the lower branches**: `ci.yml` arrives with `phase0/ci`, so only the branches from there have a run; they
-  are stacked and the green run covers the same content.
+- **CI on the lower branches**: `ci.yml` arrives with `phase0/ci`, so the two PRs under it will show no checks at all
+  (no workflow in their trees, and `dev` has none for `pull_request`); they are stacked and the green run on
+  `phase0/ci` builds the same host, audio and test code. Expected, not a failure.
 - **Review of the UI choice**: the app is native (Dear ImGui) rather than web views like the native port
   (`docs/DECISIONS.md` item 15). If the reviewer wants platform-native widgets instead, that is a phase 0 decision to
   reopen, not a phase 1 detail.
