@@ -1,0 +1,294 @@
+#include "launcher.h"
+
+#include <algorithm>
+#include <cmath>
+
+namespace tp {
+namespace session {
+namespace {
+
+constexpr double kEps = 1e-9;
+
+double framesPerBeat(const TimePoint& t) {
+  const double nudge = t.nudge > 0.0 ? t.nudge : 1.0;
+  if (!(t.bpm > 0.0) || t.sampleRate <= 0) return 1.0;
+  return (double)t.sampleRate * 60.0 / (t.bpm * nudge);
+}
+
+// The first grid line at or after `beat`. A press exactly on a line lands at once (the ceil of an exact multiple is
+// that multiple); a press just after it (the usual case, a callback's worth of frames) waits for the next.
+double nextBoundary(double beat, double grid) {
+  if (!(grid > 0.0)) return beat;
+  double n = std::ceil(beat / grid - kEps);
+  if (n < 0.0) n = 0.0;
+  return n * grid;
+}
+
+int eventOrder(Launcher::EventKind k) {
+  switch (k) {
+    case Launcher::EventKind::Stop: return 0;
+    case Launcher::EventKind::Retrigger: return 1;
+    case Launcher::EventKind::Launch: return 2;
+  }
+  return 2;
+}
+
+}  // namespace
+
+Launcher::Launcher() {
+  set_.reset();
+  reset();
+}
+
+Launcher::Launcher(const Set& set) : set_(set) { reset(); }
+
+void Launcher::setSet(const Set& set) {
+  set_ = set;
+  reset();
+}
+
+void Launcher::reset() {
+  pending_.assign((size_t)set_.trackCount(), Pending());
+  playing_.assign((size_t)set_.trackCount(), Playing());
+  held_.assign((size_t)set_.trackCount(), false);
+  last_ = TimePoint();
+}
+
+bool Launcher::trackOk(int track) const { return track >= 0 && track < set_.trackCount(); }
+
+double Launcher::gridFor(int clip) const { return quantizeBeats(set_.effectiveQuantize(clip)); }
+
+double Launcher::boundaryFor(int clip, double beat) const { return nextBoundary(beat, gridFor(clip)); }
+
+int64_t Launcher::frameFor(const TimePoint& now, double beat) const {
+  return now.frame + (int64_t)std::llround((beat - now.beat) * framesPerBeat(now));
+}
+
+int64_t Launcher::queueClip(int track, int index, const TimePoint& now, bool allowToggle, std::string* error) {
+  if (error) error->clear();
+  const Clip* clip = set_.clip(index);
+  if (!trackOk(track) || !clip) {
+    if (error) *error = "the slot is empty (nothing to launch)";
+    return -1;
+  }
+  last_ = now;
+
+  // Toggle: the same press that started it stops it. The stop is queued on the set's grid, so the off lands on a
+  // line like the on did. A scene launch does not toggle: it starts every clip in its row (allowToggle false).
+  if (allowToggle && clip->mode == LaunchMode::Toggle && playing_[(size_t)track].active &&
+      playing_[(size_t)track].clip == index &&
+      !(pending_[(size_t)track].active && !pending_[(size_t)track].stop && pending_[(size_t)track].clip == index)) {
+    const double at = nextBoundary(now.beat, quantizeBeats(set_.quantize));
+    const int64_t frame = frameFor(now, at);
+    pending_[(size_t)track] = Pending{true, true, at, frame, -1};
+    return frame;
+  }
+
+  if (clip->mode == LaunchMode::Gate || clip->mode == LaunchMode::Repeat) held_[(size_t)track] = true;
+
+  const double at = boundaryFor(index, now.beat);
+  const int64_t frame = frameFor(now, at);
+  pending_[(size_t)track] = Pending{true, false, at, frame, index};
+  return frame;
+}
+
+int64_t Launcher::requestLaunch(int track, int scene, const TimePoint& now, std::string* error) {
+  if (error) error->clear();
+  if (!trackOk(track) || !set_.inGrid(track, scene)) {
+    if (error) *error = "the slot is outside the grid";
+    return -1;
+  }
+  return queueClip(track, set_.clipAt(track, scene), now, true, error);
+}
+
+int64_t Launcher::requestStop(int track, const TimePoint& now) {
+  if (!trackOk(track)) return -1;
+  last_ = now;
+  const double at = nextBoundary(now.beat, quantizeBeats(set_.quantize));
+  const int64_t frame = frameFor(now, at);
+  pending_[(size_t)track] = Pending{true, true, at, frame, -1};
+  held_[(size_t)track] = false;
+  return frame;
+}
+
+void Launcher::requestScene(int scene, const TimePoint& now, std::vector<int64_t>* frames) {
+  if (scene < 0 || scene >= set_.sceneCount()) return;
+  if (frames) frames->assign((size_t)set_.trackCount(), -1);
+  for (int t = 0; t < set_.trackCount(); t++) {
+    const Cell& c = set_.cell(t, scene);
+    int64_t at = -1;
+    if (c.kind == CellKind::Clip) at = queueClip(t, c.clip, now, false, nullptr);
+    else if (c.kind == CellKind::Stop) at = requestStop(t, now);
+    if (frames) (*frames)[(size_t)t] = at;
+  }
+}
+
+void Launcher::release(int track, const TimePoint& now) {
+  if (!trackOk(track)) return;
+  held_[track] = false;
+  last_ = now;
+
+  const int index = (pending_[track].active && !pending_[track].stop) ? pending_[track].clip
+                                                                     : (playing_[track].active ? playing_[track].clip : -1);
+  const Clip* clip = set_.clip(index);
+  if (!clip) return;
+
+  if (clip->mode == LaunchMode::Gate) {
+    // A gate released before its launch landed never starts at all.
+    if (pending_[track].active && !pending_[track].stop) {
+      pending_[track] = Pending();
+      return;
+    }
+    if (playing_[track].active) {
+      const double at = nextBoundary(now.beat, quantizeBeats(set_.quantize));
+      pending_[track] = Pending{true, true, at, frameFor(now, at), -1};
+    }
+    return;
+  }
+  if (clip->mode == LaunchMode::Repeat) {
+    if (playing_[track].active) {
+      const double at = nextBoundary(now.beat, quantizeBeats(set_.quantize));
+      pending_[track] = Pending{true, true, at, frameFor(now, at), -1};
+    }
+    return;
+  }
+  // Trigger and Toggle have no release behaviour: one press is one launch, one stop.
+}
+
+std::vector<Launcher::Event> Launcher::advance(const TimePoint& blockStart, int frames) {
+  std::vector<Event> out;
+  if (frames <= 0) return out;
+
+  // A transport that restarted (or seeked backwards) has a new musical grid; presses queued for the old one are
+  // not carried into it.
+  if (blockStart.beat + kEps < last_.beat) {
+    for (Pending& p : pending_) p = Pending();
+  }
+
+  // A tempo change retimes every queued launch from its beat. Inside one tempo a launch is a fixed frame, so the
+  // sample it lands on does not depend on how the blocks happen to fall.
+  const bool retime = blockStart.bpm != last_.bpm || blockStart.nudge != last_.nudge ||
+                      blockStart.sampleRate != last_.sampleRate;
+  last_ = blockStart;
+  if (retime) {
+    for (Pending& p : pending_)
+      if (p.active) p.atFrame = frameFor(blockStart, p.atBeat);
+  }
+  if (!blockStart.playing) return out;
+  const std::vector<Playing> was = playing_;
+
+  // 1. Everything queued, at the exact frame its beat falls on inside this block.
+  for (int t = 0; t < set_.trackCount(); t++) {
+    Pending& p = pending_[(size_t)t];
+    // A repeat can owe more than one re-trigger in a long block; loop until the block's end.
+    while (p.active) {
+      int64_t offset = -1;
+      if (p.atFrame <= blockStart.frame) {
+        offset = 0;
+      } else {
+        const int64_t d = p.atFrame - blockStart.frame;
+        if (d < frames) offset = d;
+      }
+      if (offset < 0) break;
+      if (offset >= frames) offset = frames - 1;
+      const int64_t at = blockStart.frame + offset;
+
+      if (p.stop) {
+        Event e;
+        e.kind = EventKind::Stop;
+        e.track = t;
+        e.frame = at;
+        out.push_back(e);
+        playing_[(size_t)t] = Playing();
+        p = Pending();
+        break;
+      }
+
+      const Clip* clip = set_.clip(p.clip);
+      if (!clip) {
+        p = Pending();
+        break;
+      }
+      const int64_t length = clip->lengthFrames(blockStart.sampleRate);
+      int64_t startOffset = 0;
+      if (clip->legato && playing_[(size_t)t].active && length > 0) {
+        int64_t played = at - playing_[(size_t)t].startFrame;
+        if (played < 0) played = 0;
+        startOffset = played % length;
+      }
+
+      Event e;
+      e.kind = EventKind::Launch;
+      e.track = t;
+      e.clip = p.clip;
+      e.frame = at;
+      e.offset = startOffset;
+      out.push_back(e);
+
+      playing_[(size_t)t].active = true;
+      playing_[(size_t)t].clip = p.clip;
+      playing_[(size_t)t].startFrame = at;
+      playing_[(size_t)t].endFrame = length > 0 ? at + (length - startOffset) : 0;
+
+      // Repeat: held down, re-trigger on the next grid line of the clip's own quantize.
+      const double grid = gridFor(p.clip);
+      if (clip->mode == LaunchMode::Repeat && held_[(size_t)t] && grid > 0.0) {
+        p.atBeat = p.atBeat + grid;
+        p.atFrame = frameFor(blockStart, p.atBeat);
+        continue;
+      }
+      p = Pending();
+      break;
+    }
+  }
+
+  // 2. A one-shot clip that reached its end inside this block. A launch at or before the end already replaced it,
+  // so that end is not reported (the new clip owns the track from the same frame).
+  for (int t = 0; t < set_.trackCount(); t++) {
+    const Playing& old = was[(size_t)t];
+    if (!old.active || old.endFrame <= 0) continue;
+    const int64_t end = old.endFrame;
+    if (end < blockStart.frame || end >= blockStart.frame + frames) continue;
+    const Playing& now = playing_[(size_t)t];
+    if (!now.active) continue;                                            // a stop in this block covers it
+    if (now.startFrame != old.startFrame && now.startFrame <= end) continue;   // replaced at or before the end
+    Event e;
+    e.kind = EventKind::Stop;
+    e.track = t;
+    e.frame = end;
+    out.push_back(e);
+    // Keep a clip that started after this end (the stop was the old clip's); clear when nothing replaced it.
+    if (now.startFrame == old.startFrame) playing_[(size_t)t] = Playing();
+  }
+
+  std::stable_sort(out.begin(), out.end(), [](const Event& a, const Event& b) {
+    if (a.frame != b.frame) return a.frame < b.frame;
+    return eventOrder(a.kind) < eventOrder(b.kind);
+  });
+  return out;
+}
+
+bool Launcher::playing(int track) const { return trackOk(track) && playing_[(size_t)track].active; }
+
+int Launcher::playingClip(int track) const {
+  return playing(track) ? playing_[(size_t)track].clip : -1;
+}
+
+int64_t Launcher::playingSince(int track) const {
+  return playing(track) ? playing_[(size_t)track].startFrame : -1;
+}
+
+bool Launcher::queued(int track) const { return trackOk(track) && pending_[(size_t)track].active; }
+
+int Launcher::queuedClip(int track) const {
+  if (!queued(track) || pending_[(size_t)track].stop) return -1;
+  return pending_[(size_t)track].clip;
+}
+
+int64_t Launcher::queuedFrame(int track) const {
+  if (!queued(track)) return -1;
+  return pending_[(size_t)track].atFrame;
+}
+
+}  // namespace session
+}  // namespace tp

@@ -196,3 +196,64 @@ commercial licence. A WebView plus a heavier framework: what the native port doe
 and rasterises ImGui's draw lists with a small software rasteriser to a PPM/PNG, so the layout could be looked at on
 the machine that wrote it; `tests/test_ui` builds the window headlessly and drives it like a finger would. On the
 device itself, the Fold is the judge.
+
+## 16. Phase 1 starts with the session core, stacked on `phase0/native-ui`
+
+**Decision.** The first phase 1 branch is `phase1/session-core`, branched from `phase0/native-ui` (its tip after the
+docs fixes, `65a8cee`), not from `dev` and not from the input spike. It adds `app/session/`: the set model and its
+`.tpset` file, the transport, and the launch scheduler, with `tests/test_session`, `test_transport` and
+`test_launcher`. It adds no grid input, no engine publication and no new UI.
+
+**Why.** Phase 0 is still unmerged, and every phase so far has stacked on the one below it; branching from `dev`
+would duplicate the engine, host and UI in this diff. The spike is an experiment and must never be a base. The
+model, the file and the timing are the parts of phase 1 that do not depend on the Fold's input answer, so they can
+be built and tested now; the grid's touch handling waits for the Fold results, and the engine mapping is the next
+slice (decision 19).
+
+## 17. A set is one JSON file, `.tpset` version 1
+
+**Decision.** `{"format":"thunder-perform-set","version":1,...}` holds the set's name, tempo, launch quantization,
+crossfader and curve, 1–32 tracks, 1–256 scenes, the clips, and the grid. A new set is 8 tracks × 8 scenes. A grid
+cell is `null` (empty), a clip index, or `"stop"`; one row per track, one column per scene. Unknown fields are
+ignored on load, a `version` above 1 is refused, and a cell that names a missing clip is an error rather than being
+silently emptied. Save and load live in `app/session/session.cpp`; `.tpsetz` (a zipped set and its media) is later.
+
+**Why.** The plan says JSON next to a media folder, and one file that a person can read and diff is the smallest
+shape that meets it. Clip indices in the grid, rather than an inline clip per cell, keep a clip's settings in one
+place when it is moved, and make the stop slot a cell kind instead of a reserved clip. Refusing an unknown major
+version protects a newer file from being saved back without the fields this build did not understand.
+
+## 18. A launch is resolved to one frame; quantize is in 4/4 quarter notes
+
+**Decision.** A queued launch stores its musical boundary (a beat) and the frame that boundary resolves to when the
+press is handled. The frame is what the audio side fires on; a tempo or nudge change retimes queued launches from
+their beat before the next block. The quantize grid is in quarter notes (1/16 = 0.25 beats, a bar = 4); the boundary
+is the first grid line at or after the press, so a press exactly on the line is immediate. A one-shot (`trigger`)
+stops at its clip's length (a rate conversion, never a tempo change), `gate` cancels a launch released before its
+line and stops at the next line when released while playing, `toggle` makes the second press a queued stop, and
+`repeat` re-triggers on the clip's own grid while held. Legato reports the offset into the new clip (the position the
+old one had reached); a scene launch starts every clip in its row and does not toggle a playing clip off.
+
+**Why.** The plan's one hard promise is sample-accurate launches. Recomputing a boundary from the beat on every block
+is one rounding away from landing a frame early or late at tempos that do not divide the sample rate; resolving once
+and retiming only on a tempo change means the launch's frame is fixed when it is queued, and `tests/test_launcher`
+asserts the exact frame at 120, 131 and 137 BPM (137 deliberately does not divide 48 kHz). Beats are the right unit
+for the boundary because the plan's quantize values are musical; frames are the right unit for the event because the
+engine's `at` is a host frame. 4/4 is the plan's assumption for phase 1; time signatures are roadmap.
+
+## 19. Phase 1's audible half needs one small engine addition: a pad start at a host frame
+
+**Decision.** The next slice asks `thunder-plus/native` for one small API addition: a way to start a pad at a given
+host frame (`at`), matching the timing rules the transport, mixer and effects commands already use. The launcher's
+`Launch` event carries that frame and the legato offset; the host will pass both through. Until that PR lands, the
+launcher is proven offline only — no clip is audible yet.
+
+**Why.** `thunder/live.h` is sample-accurate for transport, `mix_set`, `stop_track` and effects, but it deliberately
+has no host note or pad trigger ("note.on / note.off from the host" is listed as not in the API). The alternatives
+inside the current API are worse: `song_publish` is adopted at a quantum (up to 127 frames early) and parsing a song
+per launch is control-thread work on every press; `mix_set` mute/unmute is sample-accurate but position-blind, so a
+clip would fade in wherever its continuously running loop happened to be, which is wrong for a one-shot and only
+accidentally right for a loop. A scheduled pad start is one command and one test upstream, keeps the engine the
+only thing that renders audio, and is the smallest change that makes the plan's launch promise true. If upstream
+refuses it, the fallback is one engine track per clip with sample-accurate mix gates, accepting that one-shots enter
+at their loop point; that is a worse instrument, so it is not the plan.

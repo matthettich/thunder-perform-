@@ -55,6 +55,29 @@ in the engine (`native/core/src/mix`, `master`, `fx`); the host will give it a s
 graph becomes per-track → mix → master, entirely inside the engine. No per-track audio code belongs in the app:
 the UI drives the engine, it does not process audio.
 
+## The session (phase 1)
+
+`app/session` is the app's own model, in its own library (`tp_session`) above the host and with no engine, device or
+window in it:
+
+- **`Set`** (`session.h`): the performance — tempo, launch quantization, tracks and their mixer values, scenes,
+  clips, and the grid that binds them. A `.tpset` is this object as JSON, written and read by the app's small parser
+  (`app/session/json.cpp`; no third-party library). Phase 1 clips are audio without warping: a clip keeps its file's
+  frames and rate, and `lengthFrames()` is a rate conversion, not a tempo change.
+- **`Transport`**: the (frame, beat) position the launcher quantizes against. The beat is derived from the frames
+  since the last tempo change rather than accumulated per block, so a long set cannot drift; tempo, nudge and tap
+  tempo live here.
+- **`Launcher`**: the launch state machine and the exact frames it fires on. A press is resolved to one device frame
+  the moment it is queued (a tempo change retimes the queued launches from their beat), and `advance(blockStart,
+  frames)` returns the launches and stops due inside one audio block, each with its frame and, for legato, the offset
+  into the new clip. Modes are trigger, gate, toggle and repeat; scene launches and stop slots are in the same
+  scheduler.
+
+The split is what lets the grid and the engine arrive separately: the grid (touch on the Fold, the mouse on the
+desktop) will only turn a press into `requestLaunch()`; the audio side will call `advance()` and hand each event's
+frame and offset to the host as the engine command's `at`. `tests/test_session`, `test_transport` and `test_launcher`
+cover all three with no device, and `test_launcher` asserts the exact launch frame at 120, 131 and 137 BPM.
+
 ## Clips, tracks and engine instances
 
 The plan's concepts (section 2) map onto the engine like this:

@@ -1,7 +1,7 @@
-# The app: a shared host library (engine + audio), the shared native UI, and per platform a thin shell that owns a
-# window and a GPU context and draws that UI. No web view anywhere: the interface is C++ (app/ui), compiled into every
-# shell. Nothing about clips, tracks or the mixer lives here yet: that is phase 1 onward, in the UI and (for the
-# clock and the audio) in the engine.
+# The app: a shared host library (engine + audio), the phase 1 session (set model, transport, launcher), the shared
+# native UI, and per platform a thin shell that owns a window and a GPU context and draws that UI. No web view
+# anywhere: the interface is C++ (app/ui), compiled into every shell. The session is input- and engine-free; the grid
+# and the engine's song publication are layered on top of it in later phase 1 slices.
 # The app's version, typed once: app/VERSION. The Android build reads the same file
 # (app/platform/android/app/build.gradle.kts); here it becomes the desktop targets' TP_APP_VERSION and the Mac
 # bundle's version strings.
@@ -53,12 +53,24 @@ if(TP_APP_PLATFORM_NAME STREQUAL "darwin")
 endif()
 target_compile_definitions(tp_host PUBLIC TP_APP_PLATFORM="${TP_APP_PLATFORM_NAME}")
 
+# ---- The phase 1 session: the set file, the transport and the launch scheduler ----------------------------------
+# No engine and no UI: it is the part the grid and the host both drive, and tests/test_session, test_transport and
+# test_launcher exercise it with no audio device at all.
+add_library(tp_session STATIC
+  session/json.cpp
+  session/session.cpp
+  session/transport.cpp
+  session/launcher.cpp)
+target_include_directories(tp_session PUBLIC session)
+target_compile_features(tp_session PUBLIC cxx_std_17)
+tp_warnings(tp_session)
+
 # ---- The interface: Dear ImGui (MIT) and one UI file for all three targets ---------------------------------------
 include("${CMAKE_CURRENT_SOURCE_DIR}/../cmake/imgui.cmake")
 
 add_library(tp_ui STATIC ui/ui.cpp)
 target_include_directories(tp_ui PUBLIC ui)
-target_link_libraries(tp_ui PUBLIC tp_host tp_imgui)
+target_link_libraries(tp_ui PUBLIC tp_host tp_session tp_imgui)
 target_compile_features(tp_ui PUBLIC cxx_std_17)
 tp_warnings(tp_ui)
 

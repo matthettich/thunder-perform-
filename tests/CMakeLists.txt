@@ -7,7 +7,15 @@ function(tp_test name)
   add_test(NAME ${name} COMMAND ${name})
 endfunction()
 
-tp_test(test_tone)     # the phase 0 gate: the engine's tone through the host's audio path, then silence
-tp_test(test_bridge)   # the host's commands, replies and events
-tp_test(test_ui)       # the native window, built headlessly and driven like a finger would
+tp_test(test_tone)        # the phase 0 gate: the engine's tone through the host's audio path, then silence
+tp_test(test_bridge)      # the host's commands, replies and events
+tp_test(test_ui)          # the native window, built headlessly and driven like a finger would
 target_link_libraries(test_ui PRIVATE tp_ui)   # only the UI test needs Dear ImGui
+
+# Phase 1: the session, with no host, device or window at all.
+tp_test(test_session)
+tp_test(test_transport)
+tp_test(test_launcher)
+target_link_libraries(test_session PRIVATE tp_session)
+target_link_libraries(test_transport PRIVATE tp_session)
+target_link_libraries(test_launcher PRIVATE tp_session)

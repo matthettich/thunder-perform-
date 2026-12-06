@@ -1,0 +1,387 @@
+// The phase 1 launch scheduler, driven the way the audio callback will drive it: a TimePoint in, the exact frames
+// the launches and stops land on out. No engine, no window, no finger — the grid's presses and the engine's `at`
+// frames both sit on either side of this code.
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <string>
+#include <vector>
+
+#include "launcher.h"
+#include "session.h"
+#include "transport.h"
+
+namespace {
+
+int failures = 0;
+
+void check(bool ok, const std::string& what) {
+  std::printf("%s  %s\n", ok ? "ok  " : "FAIL", what.c_str());
+  if (!ok) failures++;
+}
+
+bool near(double a, double b, double eps = 1e-9) { return std::fabs(a - b) <= eps; }
+
+using EventKind = tp::session::Launcher::EventKind;
+using tp::session::Launcher;
+using tp::session::LaunchMode;
+using tp::session::Quantize;
+using tp::session::Set;
+using tp::session::TimePoint;
+
+struct Rig {
+  Set set;
+  Launcher launcher;
+  TimePoint t;
+
+  Rig() {
+    set.reset();
+    set.bpm = 120.0;
+    set.quantize = Quantize::Bar1;
+    t.sampleRate = 48000;
+    t.bpm = 120.0;
+    t.nudge = 1.0;
+    t.playing = true;
+    t.frame = 0;
+    t.beat = 0.0;
+  }
+
+  void ready() { launcher.setSet(set); }
+
+  // One callback's worth: ask the launcher, then move the clock like the audio thread would.
+  std::vector<Launcher::Event> block(int frames = 128) {
+    std::vector<Launcher::Event> events = launcher.advance(t, frames);
+    t.frame += frames;
+    t.beat += (double)frames / (t.sampleRate * 60.0 / (t.bpm * t.nudge));
+    return events;
+  }
+
+  // Run to `frames` (exclusive), one callback at a time.
+  std::vector<Launcher::Event> runTo(int64_t frames, int blockFrames = 128) {
+    std::vector<Launcher::Event> all;
+    while (t.frame < frames) {
+      const int n = (int)std::min<int64_t>(blockFrames, frames - t.frame);
+      for (auto& e : block(n)) all.push_back(e);
+    }
+    return all;
+  }
+
+  void seek(int64_t frame) {
+    t.frame = frame;
+    t.beat = (double)frame / (t.sampleRate * 60.0 / (t.bpm * t.nudge));
+  }
+};
+
+bool anyAt(const std::vector<Launcher::Event>& events, int64_t frame, EventKind kind, int track, int clip) {
+  for (const auto& e : events)
+    if (e.frame == frame && e.kind == kind && e.track == track && (clip < 0 || e.clip == clip)) return true;
+  return false;
+}
+
+}  // namespace
+
+int main() {
+  Set base;
+  base.reset();
+  base.bpm = 120.0;
+  base.quantize = Quantize::Bar1;
+
+  tp::session::Clip a;
+  a.name = "A";
+  a.frames = 96000;   // 2 s at 48 kHz
+  a.rate = 48000;
+  const int ca = base.addClip(0, 0, a);
+
+  tp::session::Clip b;
+  b.name = "B";
+  b.frames = 72000;
+  b.rate = 48000;
+  b.legato = true;
+  const int cb = base.addClip(0, 1, b);
+
+  tp::session::Clip c;
+  c.name = "C";
+  c.frames = 48000;
+  const int cc = base.addClip(1, 0, c);
+
+  tp::session::Clip d;
+  d.name = "D";
+  d.frames = 192000;
+  d.mode = LaunchMode::Toggle;
+  const int cd = base.addClip(2, 0, d);
+
+  tp::session::Clip e;
+  e.name = "E";
+  e.frames = 96000;
+  e.mode = LaunchMode::Gate;
+  const int ce = base.addClip(3, 0, e);
+
+  tp::session::Clip f;
+  f.name = "F";
+  f.frames = 96000;
+  f.mode = LaunchMode::Repeat;
+  f.quantize = Quantize::Quarter;
+  const int cf = base.addClip(4, 0, f);
+
+  tp::session::Clip g;
+  g.name = "G";
+  g.frames = 48000;
+  g.quantize = Quantize::None;
+  const int cg = base.addClip(5, 0, g);
+
+  base.setStopCell(6, 0);
+  base.setStopCell(1, 1);
+
+  // ---- a press exactly on the line lands now
+  {
+    Rig r;
+    r.set = base;
+    r.ready();
+    const int64_t at = r.launcher.requestLaunch(0, 0, r.t);
+    check(at == 0, "a press on the bar line is due at once");
+    const auto events = r.block(128);
+    check(events.size() == 1 && events[0].kind == EventKind::Launch && events[0].frame == 0 &&
+              events[0].clip == ca,
+          "the launch is reported at frame 0");
+    check(r.launcher.playing(0) && r.launcher.playingClip(0) == ca, "the track plays the clip");
+  }
+
+  // ---- half a beat into the bar waits for the next bar, to the frame
+  {
+    Rig r;
+    r.set = base;
+    r.ready();
+    r.seek(12000);   // beat 0.5 at 120 BPM
+    const int64_t at = r.launcher.requestLaunch(0, 1, r.t);
+    check(at == 96000, "a press at beat 0.5 is due on the next bar: frame 96000");
+    const auto events = r.runTo(12000 + 84000);   // stop exactly at the boundary
+    check(events.empty(), "nothing lands before the boundary");
+    check(r.launcher.queued(0), "the launch is still queued");
+    const auto after = r.block(128);
+    check(after.size() == 1 && after[0].frame == 96000 && after[0].clip == cb, "it lands exactly on frame 96000");
+    check(r.launcher.playingClip(0) == cb, "the track now plays B");
+  }
+
+  // ---- a per-clip override (1/4) and the tight grid at a tempo that does not divide
+  {
+    Rig r;
+    r.set = base;
+    r.ready();
+    r.seek(12000);
+    // G is on track 5, scene 0; its quantize is none, so it is due at once.
+    check(r.launcher.requestLaunch(5, 0, r.t) == 12000, "quantize none is due at the current frame");
+    const auto ev = r.block(128);
+    check(ev.size() == 1 && ev[0].frame == 12000, "and it is reported there");
+  }
+  {
+    Rig r;
+    r.set = base;
+    r.set.bpm = 131.0;
+    r.t.bpm = 131.0;
+    tp::session::Clip h;
+    h.name = "H";
+    h.frames = 48000;
+    h.quantize = Quantize::Sixteenth;
+    const int ch = r.set.addClip(7, 7, h);
+    r.ready();
+    const double fpb = 48000.0 * 60.0 / 131.0;
+    r.t.beat = 0.1;
+    r.t.frame = (int64_t)std::llround(0.1 * fpb);
+    const int64_t at = r.launcher.requestLaunch(7, 7, r.t);
+    check(at == r.t.frame + (int64_t)std::llround(0.15 * fpb), "a 1/16 at 131 BPM is due on the 0.25 beat line");
+    const auto ev = r.runTo(at + 256);
+    check(!ev.empty() && ev[0].clip == ch && ev[0].frame == at, "the 1/16 lands on exactly the frame it was due");
+  }
+
+  // ---- a bar line at a tempo that does not divide the sample rate, in small blocks
+  {
+    Rig r;
+    r.set = base;
+    r.set.bpm = 137.0;
+    r.t.bpm = 137.0;
+    r.ready();
+    const double fpb = 48000.0 * 60.0 / 137.0;
+    r.t.beat = 3.0 + 1.0 / 3.0;   // a third of a beat into bar 1
+    r.t.frame = (int64_t)std::llround((3.0 + 1.0 / 3.0) * fpb);
+    const int64_t at = r.launcher.requestLaunch(0, 0, r.t);
+    check(at == (int64_t)std::llround(4.0 * fpb), "a bar at 137 BPM is due on the frame of beat 4");
+    const auto ev = r.runTo(at + 512);
+    check(ev.size() == 1 && ev[0].frame == at, "and it lands on that exact frame");
+  }
+
+  // ---- a trigger clip stops itself at its end
+  {
+    Rig r;
+    r.set = base;
+    r.ready();
+    r.launcher.requestLaunch(0, 0, r.t);
+    const auto ev = r.runTo(96000 + 128);
+    check(anyAt(ev, 0, EventKind::Launch, 0, ca), "the trigger launched at 0");
+    check(anyAt(ev, 96000, EventKind::Stop, 0, -1), "the trigger stopped at its 2 s end");
+    check(!r.launcher.playing(0), "the track is silent after the one-shot");
+  }
+
+  // ---- the stop button lands on the boundary
+  {
+    Rig r;
+    r.set = base;
+    r.ready();
+    r.launcher.requestLaunch(0, 0, r.t);
+    r.runTo(48000);   // beat 2
+    const int64_t at = r.launcher.requestStop(0, r.t);
+    check(at == 96000, "a stop at beat 2 is due on bar 2");
+    const auto ev = r.runTo(96000 + 128);
+    int stops = 0;
+    for (const auto& x : ev)
+      if (x.kind == EventKind::Stop && x.track == 0) stops++;
+    check(stops == 1 && anyAt(ev, 96000, EventKind::Stop, 0, -1), "exactly one stop, at 96000");
+  }
+
+  // ---- a scene launches its row, including a stop slot
+  {
+    Rig r;
+    r.set = base;
+    r.ready();
+    std::vector<int64_t> frames;
+    r.launcher.requestScene(0, r.t, &frames);
+    const auto ev = r.block(128);
+    check(anyAt(ev, 0, EventKind::Launch, 0, ca) && anyAt(ev, 0, EventKind::Launch, 1, cc),
+          "the scene launched tracks 0 and 1 at once");
+    check(anyAt(ev, 0, EventKind::Stop, 6, -1), "the scene's stop slot stopped track 6");
+    check(frames.size() == 8 && frames[0] == 0 && frames[6] == 0, "the estimates cover every track");
+  }
+
+  // ---- legato takes over the position
+  {
+    Rig r;
+    r.set = base;
+    r.ready();
+    r.launcher.requestLaunch(0, 0, r.t);
+    r.runTo(48000);   // A has played 48000 frames (beat 2)
+    const int64_t at = r.launcher.requestLaunch(0, 1, r.t);
+    check(at == 96000, "B is queued for the next bar");
+    const auto ev = r.runTo(96000 + 128);
+    check(anyAt(ev, 96000, EventKind::Launch, 0, cb), "B launched on the bar");
+    bool offsetOk = false;
+    for (const auto& x : ev)
+      if (x.kind == EventKind::Launch && x.clip == cb && x.frame == 96000) offsetOk = x.offset == 24000;
+    check(offsetOk, "legato starts B 24000 frames in (the position A had reached)");
+    check(r.launcher.playingSince(0) == 96000, "the playing track's start is the launch frame");
+  }
+
+  // ---- toggle: the second press is the stop
+  {
+    Rig r;
+    r.set = base;
+    r.ready();
+    r.launcher.requestLaunch(2, 0, r.t);
+    r.runTo(48000);
+    const int64_t at = r.launcher.requestLaunch(2, 0, r.t);
+    check(at == 96000, "the second toggle press queues a stop on the bar");
+    const auto ev = r.runTo(96000 + 128);
+    check(anyAt(ev, 96000, EventKind::Stop, 2, -1), "the toggle stopped on the bar");
+    check(!r.launcher.playing(2), "the track is silent");
+  }
+
+  // ---- gate: a release before the line cancels the launch
+  {
+    Rig r;
+    r.set = base;
+    r.ready();
+    r.seek(12000);   // beat 0.5; the gate's launch is due at bar 2
+    check(r.launcher.requestLaunch(3, 0, r.t) == 96000, "the gate is queued for the bar");
+    r.runTo(24000);   // beat 1
+    r.launcher.release(3, r.t);
+    check(!r.launcher.queued(3), "the release cancelled the queued gate");
+    const auto ev = r.runTo(100000);
+    check(ev.empty(), "a cancelled gate never sounds");
+  }
+
+  // ---- gate: a release while it plays stops it on the next boundary
+  {
+    Rig r;
+    r.set = base;
+    r.ready();
+    r.launcher.requestLaunch(3, 0, r.t);
+    r.runTo(48000);   // beat 2
+    r.launcher.release(3, r.t);
+    const auto ev = r.runTo(96000 + 128);
+    check(anyAt(ev, 96000, EventKind::Stop, 3, -1), "the released gate stopped on the bar");
+    check(!r.launcher.playing(3), "the gate's track is silent");
+  }
+
+  // ---- repeat: re-triggers on its grid while held, and the release stops it
+  {
+    Rig r;
+    r.set = base;
+    r.ready();
+    r.launcher.requestLaunch(4, 0, r.t);
+    const auto ev = r.runTo(72000 + 128);
+    int repeats = 0;
+    for (const auto& x : ev)
+      if (x.kind == EventKind::Launch && x.track == 4) repeats++;
+    check(repeats == 4 && anyAt(ev, 0, EventKind::Launch, 4, cf) && anyAt(ev, 24000, EventKind::Launch, 4, cf) &&
+              anyAt(ev, 48000, EventKind::Launch, 4, cf) && anyAt(ev, 72000, EventKind::Launch, 4, cf),
+          "repeat re-triggers every beat while held");
+    r.launcher.release(4, r.t);   // just past beat 3
+    const auto stopped = r.runTo(96000 + 128);
+    check(anyAt(stopped, 96000, EventKind::Stop, 4, -1), "the release stopped it on the next bar");
+    check(!anyAt(stopped, 96000, EventKind::Launch, 4, cf), "no re-trigger after the release");
+  }
+
+  // ---- a tempo change moves the frame, not the musical boundary
+  {
+    Rig r;
+    r.set = base;
+    r.ready();
+    r.seek(12000);   // beat 0.5
+    check(r.launcher.requestLaunch(0, 1, r.t) == 96000, "queued for bar 2 at 120 BPM");
+    r.t.bpm = 60.0;   // half the tempo before the boundary
+    const auto ev = r.runTo(200000);
+    check(anyAt(ev, 180000, EventKind::Launch, 0, cb), "at 60 BPM the same bar line is frame 180000");
+  }
+
+  // ---- queued presses: the latest press wins the track
+  {
+    Rig r;
+    r.set = base;
+    r.ready();
+    r.seek(12000);
+    r.launcher.requestLaunch(0, 0, r.t);
+    r.seek(24000);
+    r.launcher.requestLaunch(0, 1, r.t);
+    const auto ev = r.runTo(96000 + 128);
+    int launches = 0;
+    for (const auto& x : ev)
+      if (x.kind == EventKind::Launch && x.track == 0) launches++;
+    check(launches == 1 && anyAt(ev, 96000, EventKind::Launch, 0, cb), "only the later press launched");
+  }
+
+  // ---- a restart is a new musical grid: old presses do not leak into it
+  {
+    Rig r;
+    r.set = base;
+    r.ready();
+    r.seek(12000);
+    r.launcher.requestLaunch(0, 1, r.t);
+    check(r.launcher.queued(0), "a press is queued on the old grid");
+    r.t.frame += 48000;
+    r.t.beat = 0.0;   // the transport restarted
+    const auto ev = r.block(128);
+    check(ev.empty() && !r.launcher.queued(0), "a restart drops the old grid's queued press");
+  }
+
+  // ---- an empty slot is an error, not a silent no-op
+  {
+    Rig r;
+    r.set = base;
+    r.ready();
+    std::string error;
+    check(r.launcher.requestLaunch(7, 7, r.t, &error) == -1 && !error.empty(), "an empty slot returns an error");
+    check(r.launcher.requestLaunch(99, 0, r.t, &error) == -1, "a track outside the set returns an error");
+  }
+
+  std::printf("\n%s (%d failures)\n", failures ? "FAILED" : "PASS", failures);
+  return failures ? 1 : 0;
+}
