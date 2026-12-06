@@ -36,7 +36,7 @@ waiting on review** (`docs/REVIEW-PHASE-0.md`).
 ## Next
 
 1. Review phase 0 (branches above, into `dev` in that order).
-2. Phase 1: the grid and the clock — `thunder/live.h` in the host, a song model and `.tpset` in the page, launch
+2. Phase 1: the grid and the clock — `thunder/live.h` in the host, a song model and `.tpset` in the app, launch
    quantization with its tests.
 
 ## Blocked / needs Matt

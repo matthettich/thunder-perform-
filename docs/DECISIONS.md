@@ -124,17 +124,19 @@ site now 404s. Turning Pages off is a repository setting the agent has no access
 Pages should serve something, the simplest is to disable it in Settings → Pages, or to publish the README. Noted to
 Matt in `docs/REVIEW-PHASE-0.md` as the one settings change this phase cannot make itself.
 
-## 13. Phase 0 lands as three stacked branches
+## 13. Phase 0 lands as four stacked branches
 
 **Decision.** `phase0/engine-submodule` (the submodule, `docs/DECISIONS.md`, `docs/IF-SOLD.md`), then
-`phase0/app-skeleton` (the host, page, the three platform shells, the Linux harness, tests,
+`phase0/app-skeleton` (the host, the first shells and page, the Linux harness, tests,
 `docs/ARCHITECTURE.md`), then `phase0/ci` (`.github/workflows/ci.yml`, `docs/REVIEW-PHASE-0.md`, the progress
-update, and the one-shot tag workflow removed). Each is one item of the plan's section 1 and mergeable into `dev` in
-that order.
+update, and the one-shot tag workflow removed), then `phase0/native-ui` (the native Dear ImGui UI,
+`cmake/imgui.cmake`, `tests/test_ui`, the offscreen renderer, and the web layer deleted; decision 15). Each is one
+item of the plan's section 1 and mergeable into `dev` in that order.
 
 **Why.** The plan asks for one item per branch and PR. They are stacked rather than independent because the app needs
-the engine to build and the CI needs something to build; the review order is the merge order. The agent cannot open
-the PRs itself (see decision 1), so each branch is pushed with its description in `docs/REVIEW-PHASE-0.md`.
+the engine to build, the CI needs something to build, and the native UI replaces what the CI already builds; the
+review order is the merge order. The agent cannot open the PRs itself (see decision 1), so each branch is pushed with
+its description in `docs/PR-PHASE-0.md`.
 
 ## 14. CI proves the tone with the null output, and keeps its build logs
 

@@ -13,13 +13,14 @@ The branches:
 | 1 | `phase0/engine-submodule` | `4512f7f` | `dev` |
 | 2 | `phase0/app-skeleton` | `09c3980` | `phase0/engine-submodule` |
 | 3 | `phase0/ci` | `22eeca5` | `phase0/app-skeleton` |
-| 4 | `phase0/native-ui` | `73a3ede` | `phase0/ci` |
+| 4 | `phase0/native-ui` | `68a3006` | `phase0/ci` |
 
 Merge 1 → 2 → 3 → 4. GitHub retargets each open PR onto `dev` as the one under it merges, so the stack can also be
 opened all at once with the bases above.
 
-Heads are the code heads. `phase0/native-ui` has moved past `73a3ede` with docs-only commits (this file among them),
-which do not start CI; the green run quoted under PR 4 covers all of its code.
+Heads are the branch heads as pushed. `phase0/native-ui`'s code head is still `73a3ede`; `df50586` and `68a3006` on
+top of it are docs-only (this file among them), which do not start CI, so the green run quoted under PR 4 covers all
+of its code.
 
 ## 1. Engine submodule
 
