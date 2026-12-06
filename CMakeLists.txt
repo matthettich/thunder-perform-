@@ -19,22 +19,13 @@ set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 
 option(TP_BUILD_TESTS "Build the app's tests (ctest)" ON)
 option(THUNDER_BUILD_SHELLS "Build the GUI shells (Win32/D3D11, Cocoa/Metal)" OFF)
-option(THUNDER_ENGINE_FULL "Build the engine's optional fetched DSP, effects and …pump (needs git + network at configure)" OFF)
 
 # ---------------------------------------------------------------------------------------------------------------------
-# The engine, from the submodule. These are the engine's own options; the values below are Thunder Perform's policy.
+# The engine, from the submodule, with the app's policy: this build and the Android one both take it from
+# cmake/engine.cmake (THUNDER_ENGINE_FULL is the one knob), so the two cannot drift apart.
 # ---------------------------------------------------------------------------------------------------------------------
-set(THUNDER_BUILD_TESTS OFF CACHE BOOL "" FORCE)             # the engine's tests are Thunder Plus's; our tests cover the app
-set(THUNDER_WITH_LXR OFF CACHE BOOL "" FORCE)                # GPL-3.0-only: never in this app (docs/IF-SOLD.md)
-set(THUNDER_BUILD_DESKTOP_TESTS OFF CACHE BOOL "" FORCE)     # the desktop host library is Thunder Plus's, not ours
-option(THUNDER_WITH_DSP "Build the fetched DSP upstreams (tfx, Plaits/Elements, mods)" ${THUNDER_ENGINE_FULL})
-option(THUNDER_WITH_PUMP "Build the fetched …pump effects and synths" ${THUNDER_ENGINE_FULL})
-option(THUNDER_MODFX_MODS "Register the Marbles / Tides MODFX modules" ${THUNDER_ENGINE_FULL})
-
-if(NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/thunder-plus/native/core/CMakeLists.txt")
-  message(FATAL_ERROR "The engine submodule is missing. Run: git submodule update --init --recursive")
-endif()
-add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/thunder-plus/native/core" "${CMAKE_BINARY_DIR}/engine")
+include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/engine.cmake")
+tp_add_engine("${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_BINARY_DIR}/engine")
 
 add_subdirectory(app)
 

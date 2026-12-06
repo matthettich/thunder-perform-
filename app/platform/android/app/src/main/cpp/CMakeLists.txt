@@ -8,14 +8,10 @@ set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 # cpp -> main -> src -> app(android module) -> android -> platform -> app -> repo root: seven levels up.
 get_filename_component(REPO "${CMAKE_CURRENT_LIST_DIR}/../../../../../../.." ABSOLUTE)
 
-# The engine, from the submodule, with Thunder Perform's policy: no GPL module (LXR), and none of the optional
-# fetched DSP/effects in phase 0 (docs/DECISIONS.md).
-set(THUNDER_BUILD_TESTS OFF CACHE BOOL "" FORCE)
-set(THUNDER_WITH_LXR OFF CACHE BOOL "" FORCE)
-set(THUNDER_WITH_DSP OFF CACHE BOOL "" FORCE)
-set(THUNDER_WITH_PUMP OFF CACHE BOOL "" FORCE)
-set(THUNDER_MODFX_MODS OFF CACHE BOOL "" FORCE)
-add_subdirectory("${REPO}/thunder-plus/native/core" "${CMAKE_BINARY_DIR}/engine")
+# The engine, from the submodule, with the app's policy: the same cmake/engine.cmake the desktop build uses, so
+# the Android build cannot drift from it (no GPL module, no optional DSP unless THUNDER_ENGINE_FULL is on).
+include("${REPO}/cmake/engine.cmake")
+tp_add_engine("${REPO}" "${CMAKE_BINARY_DIR}/engine")
 
 # Dear ImGui, the UI toolkit (MIT), pinned in cmake/imgui.cmake.
 include("${REPO}/cmake/imgui.cmake")
@@ -43,15 +39,7 @@ target_compile_options(thunderperform PRIVATE -Wall -Wextra)
 target_compile_definitions(thunderperform PRIVATE IMGUI_IMPL_OPENGL_ES3)
 
 # The engine commit this build ships (the UI shows it), as the desktop builds do.
-set(TP_ENGINE_PIN "native")
-find_package(Git QUIET)
-if(GIT_FOUND)
-  execute_process(COMMAND "${GIT_EXECUTABLE}" -C "${REPO}/thunder-plus" rev-parse --short=8 HEAD
-                  OUTPUT_VARIABLE TP_ENGINE_PIN OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET RESULT_VARIABLE TP_GIT_RC)
-  if(NOT TP_GIT_RC EQUAL 0)
-    set(TP_ENGINE_PIN "native")
-  endif()
-endif()
+tp_engine_pin("${REPO}" TP_ENGINE_PIN "native")
 target_compile_definitions(thunderperform PRIVATE TP_ENGINE_PIN="${TP_ENGINE_PIN}")
 
 # The platform the host and the UI report, from the build as the desktop shells get it (this build's system name is

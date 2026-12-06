@@ -37,16 +37,11 @@ elseif(WIN32)
   target_link_libraries(tp_host PUBLIC winmm avrt ole32 oleaut32 uuid)
 endif()
 
-# The version the host reports and the engine commit it was built from (the UI shows it, docs/ARCHITECTURE.md).
-set(TP_ENGINE_PIN "unknown")
-find_package(Git QUIET)
-if(GIT_FOUND AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../thunder-plus/native/core")
-  execute_process(COMMAND "${GIT_EXECUTABLE}" -C "${CMAKE_CURRENT_SOURCE_DIR}/../thunder-plus" rev-parse --short=8 HEAD
-                  OUTPUT_VARIABLE TP_ENGINE_PIN OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET RESULT_VARIABLE TP_GIT_RC)
-  if(NOT TP_GIT_RC EQUAL 0)
-    set(TP_ENGINE_PIN "unknown")
-  endif()
-endif()
+# The engine commit the host reports (the UI shows it, docs/ARCHITECTURE.md). The lookup and the engine policy live
+# in cmake/engine.cmake, which the top-level build includes before this file; including it here too keeps this file
+# honest when read on its own (its include guard means it runs once).
+include("${CMAKE_CURRENT_SOURCE_DIR}/../cmake/engine.cmake")
+tp_engine_pin("${CMAKE_CURRENT_SOURCE_DIR}/.." TP_ENGINE_PIN "unknown")
 target_compile_definitions(tp_host PUBLIC TP_ENGINE_PIN="${TP_ENGINE_PIN}")
 
 # The platform the host and the UI report, from the build rather than a string in each shell: CMake's system name in
