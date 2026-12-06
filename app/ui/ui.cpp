@@ -107,6 +107,7 @@ const ImU32 kEdge = IM_COL32(90, 96, 110, 255);
 const ImU32 kMeterBg = IM_COL32(30, 33, 40, 255);
 const ImU32 kMeterFill = IM_COL32(120, 220, 140, 255);
 const ImU32 kMeterHold = IM_COL32(255, 176, 32, 255);
+const ImVec4 kErrorText(1.0f, 0.45f, 0.40f, 1.0f);   // the state line's and the error text's red
 
 }  // namespace
 
@@ -312,7 +313,7 @@ void Ui::frame() {
   // ---- state
   {
     if (!host_.running()) {
-      ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.45f, 0.40f, 1.0f));
+      ImGui::PushStyleColor(ImGuiCol_Text, kErrorText);
       ImGui::TextUnformatted("audio: not running");
       ImGui::PopStyleColor();
     } else {
@@ -320,7 +321,7 @@ void Ui::frame() {
                           (unsigned long long)host_.frames());
     }
     if (!error_.empty()) {
-      ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.45f, 0.40f, 1.0f));
+      ImGui::PushStyleColor(ImGuiCol_Text, kErrorText);
       ImGui::TextWrapped("%s", error_.c_str());
       ImGui::PopStyleColor();
     }

@@ -7,15 +7,23 @@
 # bundle's version strings.
 file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/VERSION" TP_APP_VERSION_STRING LIMIT_COUNT 1)
 
+# Warnings for the app's own code, in one place: every target built here gets them the same way (third-party code
+# sets `-w` for itself in cmake/imgui.cmake).
+function(tp_warnings target)
+  if(MSVC)
+    target_compile_options(${target} PRIVATE /W4 /EHsc /utf-8)
+  else()
+    target_compile_options(${target} PRIVATE -Wall -Wextra)
+  endif()
+endfunction()
+
 add_library(tp_host STATIC host/host.cpp host/audio.cpp)
 target_include_directories(tp_host PUBLIC host)
 target_link_libraries(tp_host PUBLIC thunder_core)
 target_compile_features(tp_host PUBLIC cxx_std_17)
+tp_warnings(tp_host)
 if(MSVC)
-  target_compile_options(tp_host PRIVATE /W4 /EHsc /utf-8)
   target_compile_definitions(tp_host PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
-else()
-  target_compile_options(tp_host PRIVATE -Wall -Wextra)
 endif()
 # miniaudio's header, vendored by the engine submodule (the same copy Thunder Plus's native hosts use).
 target_include_directories(tp_host PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../thunder-plus/io/vendor/miniaudio")
@@ -57,11 +65,7 @@ add_library(tp_ui STATIC ui/ui.cpp)
 target_include_directories(tp_ui PUBLIC ui)
 target_link_libraries(tp_ui PUBLIC tp_host tp_imgui)
 target_compile_features(tp_ui PUBLIC cxx_std_17)
-if(MSVC)
-  target_compile_options(tp_ui PRIVATE /W3 /EHsc /utf-8)
-else()
-  target_compile_options(tp_ui PRIVATE -Wall -Wextra)
-endif()
+tp_warnings(tp_ui)
 
 # ---- Linux: the headless harness (CI's test tone, a console demo, and the UI's offscreen renderer) --------------
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
