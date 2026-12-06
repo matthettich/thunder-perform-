@@ -18,6 +18,9 @@ The branches:
 Merge 1 → 2 → 3 → 4. GitHub retargets each open PR onto `dev` as the one under it merges, so the stack can also be
 opened all at once with the bases above.
 
+Heads are the code heads. `phase0/native-ui` has moved past `73a3ede` with docs-only commits (this file among them),
+which do not start CI; the green run quoted under PR 4 covers all of its code.
+
 ## 1. Engine submodule
 
 **Title:** `Engine: Thunder Plus as a submodule, pinned to native`
