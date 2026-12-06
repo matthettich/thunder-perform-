@@ -54,6 +54,7 @@ int main() {
   // test.play is accepted and its ack names the command.
   const std::string ack = host.handle("{\"t\":\"test.play\",\"bpm\":140}");
   check(has(ack, "\"t\":\"ack\"") && has(ack, "test.play"), "test.play is acknowledged");
+  check(has(host.handle("{\"t\":\"stats\"}"), "\"playing\":true"), "stats says the tone is playing, not just that audio is open");
   std::this_thread::sleep_for(std::chrono::milliseconds(150));
   check(has(host.drain(), "\"t\":\"clock\""), "the engine's clock events reach the page");
   check(has(host.handle("{\"t\":\"test.stop\"}"), "test.stop"), "test.stop is acknowledged");
@@ -63,7 +64,7 @@ int main() {
 
   host.stop();
   check(!host.running(), "stopped");
-  check(host.handle("{\"t\":\"stats\"}").find("\"playing\":false") != std::string::npos, "stats after stop says not playing");
+  check(host.handle("{\"t\":\"stats\"}").find("\"playing\":false") != std::string::npos, "stats after audio.stop says the tone is not playing");
 
   std::printf(failures == 0 ? "PASS\n" : "%d FAILED\n", failures);
   return failures == 0 ? 0 : 1;

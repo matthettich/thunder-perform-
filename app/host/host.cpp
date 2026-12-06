@@ -122,6 +122,7 @@ bool HostCore::start(std::string* error) {
   }
   sampleRate_.store(rate, std::memory_order_release);
   frames_.store(0);
+  playing_.store(false, std::memory_order_relaxed);   // a fresh engine: whatever played before is gone
   resetMeters();
   helloPending_ = true;
   running_.store(true, std::memory_order_release);
@@ -131,6 +132,7 @@ bool HostCore::start(std::string* error) {
 void HostCore::stop() {
   std::lock_guard<std::mutex> lock(mu_);
   running_.store(false, std::memory_order_release);
+  playing_.store(false, std::memory_order_relaxed);
   if (out_) {
     out_->close();   // stops the audio thread: no callback can be in flight after this
     out_.reset();
@@ -223,7 +225,8 @@ std::string HostCore::handle(const std::string& command) {
     const double ss = sumSquares_.exchange(0.0, std::memory_order_relaxed);
     const double rms = rendered > 0 ? std::sqrt(ss / ((double)rendered * 2.0)) : 0.0;
     return "{\"t\":\"stats\",\"sr\":" + std::to_string(sampleRate()) + ",\"frames\":" + std::to_string(rendered) +
-           ",\"peak\":" + num(takePeak()) + ",\"rms\":" + num(rms) + ",\"playing\":" + (running() ? "true" : "false") + "}";
+           ",\"peak\":" + num(takePeak()) + ",\"rms\":" + num(rms) +
+           ",\"playing\":" + (playing_.load(std::memory_order_relaxed) ? "true" : "false") + "}";
   }
   if (type == "test.play" || type == "test.stop" || type == "bpm") {
     if (!running()) return "{\"t\":\"error\",\"message\":\"the engine is not running (send audio.start first)\"}";
@@ -238,6 +241,8 @@ std::string HostCore::handle(const std::string& command) {
     }
     const std::string refused = enginePost(line);
     if (!refused.empty()) return refused;
+    if (type == "test.play") playing_.store(true, std::memory_order_relaxed);
+    else if (type == "test.stop") playing_.store(false, std::memory_order_relaxed);
     return "{\"t\":\"ack\",\"for\":\"" + jsonEscape(type) + "\"}";
   }
   return "{\"t\":\"error\",\"message\":\"unknown command: " + jsonEscape(type) + "\"}";

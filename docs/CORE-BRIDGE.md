@@ -18,7 +18,7 @@ untouched. The window's event log shows the same lines, which is how a problem o
 | `test.play` | `bpm` (optional, 20–400, default 120) | `ack` | Start the engine's test pattern (phase 0's test tone). |
 | `test.stop` | – | `ack` | Stop it. |
 | `bpm` | `bpm` (20–400; clamped) | `ack` | Set the tempo. |
-| `stats` | – | `stats` | Peak and rms since the last call, sample rate, frames rendered. |
+| `stats` | – | `stats` | Peak and rms since the last call, sample rate, frames rendered, whether the tone is playing. |
 | `ping` | – | `pong` | Liveness; reports whether the engine is running. |
 | `engine.post` | `json` (a string: one engine command) | `ack` or the engine's refusal | Escape hatch straight to `thunder_post`. |
 
@@ -32,7 +32,7 @@ with `error` naming it; a message with no `t` with `error`. Nothing is ever drop
 | `hello` | `app`, `phase`, `platform`, `sr`, `block`, `engine`, `enginePin` | Once, first line of the first drain. |
 | `audio` | `ok`, `sr` | After `audio.start` / `audio.stop`. |
 | `ack` | `for` | A command was accepted. |
-| `stats` | `sr`, `frames`, `peak`, `rms`, `playing` | Reply to `stats`. `peak`/`rms` are linear and cover the audio since the previous `stats`. |
+| `stats` | `sr`, `frames`, `peak`, `rms`, `playing` | Reply to `stats`. `playing` is the engine's test tone (set by `test.play`, cleared by `test.stop`, `audio.stop` and a restart) — not the audio output, which `pong`'s `running` reports. `peak`/`rms` are linear and cover the audio since the previous `stats`. |
 | `pong` | `frames`, `running` | Reply to `ping`. |
 | `error` | `message` | A refused command. |
 | `clock` | the engine's: `f`, `wallNs`, `sr`, `outLat`, `under`, `evtDropped`, `lateCmds` | Ten a second, from `thunder_poll`. |

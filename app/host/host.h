@@ -80,6 +80,9 @@ class HostCore {
   std::unique_ptr<AudioOut> out_;
   thunder_core* core_ = nullptr;
   std::atomic<bool> running_{false};
+  // The engine's test tone: set by test.play/test.stop, cleared when the audio stops. This is what `stats` reports
+  // as "playing" — not `running_`, which only says the output is open.
+  std::atomic<bool> playing_{false};
   std::atomic<int> sampleRate_{0};
   int block_ = 256;
 
