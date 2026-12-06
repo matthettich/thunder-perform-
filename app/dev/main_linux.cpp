@@ -6,7 +6,6 @@
 //                                                                   through the host's audio path, then silence
 //   thunder_perform_dev --demo [--seconds N]                       plays the tone and prints the engine's events
 #include <cstdio>
-#include <cstring>
 #include <cstdlib>
 #include <string>
 #include <thread>

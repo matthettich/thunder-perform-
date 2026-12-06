@@ -10,9 +10,8 @@
 #include <android/log.h>
 #include <android_native_app_glue.h>
 
-#include <cmath>
+#include <algorithm>
 #include <memory>
-#include <string>
 
 #include "host.h"
 #include "imgui.h"
@@ -151,7 +150,7 @@ void handleCommand(android_app* app, int32_t command) {
   }
 }
 
-int32_t handleInput(android_app* app, AInputEvent* event) { return ImGui_ImplAndroid_HandleInputEvent(event); }
+int32_t handleInput(android_app*, AInputEvent* event) { return ImGui_ImplAndroid_HandleInputEvent(event); }
 
 }  // namespace
 

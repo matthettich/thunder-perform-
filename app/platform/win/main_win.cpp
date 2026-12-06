@@ -20,9 +20,6 @@
 #include "imgui_impl_win32.h"
 #include "ui.h"
 
-#ifndef TP_APP_VERSION
-#define TP_APP_VERSION "0.0.0"
-#endif
 #ifndef TP_ENGINE_PIN
 #define TP_ENGINE_PIN "unknown"
 #endif
@@ -69,7 +66,6 @@ std::string toneJson(const tp::HostCore::ToneResult& r) {
 // Returns the process exit code when the command line asked for a headless run, -1 to open the window.
 int runHeadless(int argc, wchar_t** argv) {
   bool selftest = false;
-  bool nullAudio = false;
   double seconds = 1.0;
   std::string report;
   for (int i = 1; i < argc; i++) {
@@ -77,7 +73,7 @@ int runHeadless(int argc, wchar_t** argv) {
     if (a == L"--selftest") {
       selftest = true;
     } else if (a == L"--null-audio") {
-      nullAudio = true;
+      continue;   // a windowless run always uses the null output
     } else if (a == L"--seconds" && i + 1 < argc) {
       seconds = _wtof(argv[++i]);
     } else if (a == L"--report" && i + 1 < argc) {
@@ -85,7 +81,6 @@ int runHeadless(int argc, wchar_t** argv) {
     }
   }
   if (!selftest) return -1;
-  (void)nullAudio;   // a windowless run always uses the null output
   const tp::HostCore::ToneResult r = tp::HostCore::selfTest(seconds);
   const std::string json = toneJson(r);
   std::printf("SELFTEST %s\n%s\n", r.ok ? "PASS" : "FAIL", json.c_str());

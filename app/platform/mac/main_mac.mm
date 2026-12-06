@@ -19,9 +19,6 @@
 #include "imgui_impl_osx.h"
 #include "ui.h"
 
-#ifndef TP_APP_VERSION
-#define TP_APP_VERSION "0.0.0"
-#endif
 #ifndef TP_ENGINE_PIN
 #define TP_ENGINE_PIN "unknown"
 #endif
