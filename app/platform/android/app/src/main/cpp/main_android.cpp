@@ -33,7 +33,6 @@ const char* kTag = "ThunderPerform";
 EGLDisplay gDisplay = EGL_NO_DISPLAY;
 EGLSurface gSurface = EGL_NO_SURFACE;
 EGLContext gContext = EGL_NO_CONTEXT;
-android_app* gApp = nullptr;
 bool gInitialized = false;
 
 std::unique_ptr<tp::HostCore> gHost;
@@ -51,7 +50,6 @@ float windowDensity(android_app* app) {
 
 void initGraphics(android_app* app) {
   if (gInitialized) return;
-  gApp = app;
 
   gDisplay = eglGetDisplay(EGL_DEFAULT_DISPLAY);
   if (gDisplay == EGL_NO_DISPLAY || eglInitialize(gDisplay, nullptr, nullptr) != EGL_TRUE) {

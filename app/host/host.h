@@ -54,7 +54,6 @@ class HostCore {
   // UI thread, ~30 Hz: the peak of the audio the engine has produced since the last read (linear).
   float takePeak();
   int64_t frames() const { return frames_.load(std::memory_order_relaxed); }
-  int xruns() const { return 0; }   // Phase 0: an underrun counter arrives with the device-route work (phase 3)
 
   // The headless proof that the engine's audio path works end to end: a null output is opened, the engine's
   // test tone is started, the audio is measured, the engine is stopped, and the silence after it is measured.
@@ -97,10 +96,20 @@ class HostCore {
   std::vector<std::string> pending_;   // lines waiting for drain()
 };
 
+// The value of one string field in a bridge line, "" when the line has no such field (or it is not a string).
+// The bridge's messages are flat objects with a "t", so this is a scan rather than a parser; it is the host's own
+// scanner, shared with the UI so both read a line the same way (spaces after the colon are fine either way).
+std::string jsonString(const std::string& line, const char* key);
+
 // The `--selftest` report: the tone's result as the one line of JSON every desktop shell prints, and the write to
 // `--report FILE`. Defined once here, in host.cpp, so Linux, Windows and Mac produce the same report.
 std::string toneJson(const HostCore::ToneResult& result);
 void writeReport(const std::string& path, const std::string& text);
+
+// The desktop shells' headless run: measure the tone, print and (with `report`) write it, and return the process
+// exit code. `seconds` and `report` are what the shell parsed from its own command line, which stays per-platform
+// (Windows' argv is UTF-16).
+int runSelfTest(double seconds, const std::string& report);
 
 }  // namespace tp
 #endif

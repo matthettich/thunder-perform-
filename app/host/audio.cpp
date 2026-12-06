@@ -58,8 +58,6 @@ class NullAudioOut final : public AudioOut {
     user_ = nullptr;
   }
 
-  int blockFrames() const override { return block_; }
-
  private:
   // The whole point: the engine is called at the device's pace, on one thread, with no allocation in the loop.
   void loop() {
@@ -112,7 +110,6 @@ class DeviceAudioOut final : public AudioOut {
       return false;
     }
     open_ = true;
-    block_ = (int)dev_.playback.internalPeriodSizeInFrames;
     r = ma_device_start(&dev_);
     if (r != MA_SUCCESS) {
       if (error) *error = std::string("ma_device_start failed: ") + ma_result_description(r);
@@ -130,8 +127,6 @@ class DeviceAudioOut final : public AudioOut {
     open_ = false;
   }
 
-  int blockFrames() const override { return block_; }
-
  private:
   // THE AUDIO THREAD: one call into the host (which calls thunder_process and measures the peak).
   static void data(ma_device* d, void* out, const void*, ma_uint32 frames) {
@@ -141,7 +136,6 @@ class DeviceAudioOut final : public AudioOut {
 
   ma_device dev_{};
   bool open_ = false;
-  int block_ = 0;
   Callback cb_ = nullptr;
   void* user_ = nullptr;
 };

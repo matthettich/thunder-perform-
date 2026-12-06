@@ -41,11 +41,7 @@ int runHeadless(int argc, char** argv) {
     else if (a == "--report" && i + 1 < argc) report = argv[++i];
   }
   if (!selftest) return -1;
-  const tp::HostCore::ToneResult r = tp::HostCore::selfTest(seconds);
-  const std::string json = tp::toneJson(r);
-  std::printf("SELFTEST %s\n%s\n", r.ok ? "PASS" : "FAIL", json.c_str());
-  tp::writeReport(report, json + "\n");
-  return r.ok ? 0 : 1;
+  return tp::runSelfTest(seconds, report);
 }
 
 }  // namespace

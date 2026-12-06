@@ -108,19 +108,6 @@ const ImU32 kMeterBg = IM_COL32(30, 33, 40, 255);
 const ImU32 kMeterFill = IM_COL32(120, 220, 140, 255);
 const ImU32 kMeterHold = IM_COL32(255, 176, 32, 255);
 
-// The message's "t" ("" when there is none). The bridge is line-delimited JSON with a "t" in every message, so a
-// small scan is enough here: the UI is not a JSON parser, it only sorts its own log.
-std::string messageType(const std::string& line) {
-  const size_t at = line.find("\"t\":\"");
-  if (at == std::string::npos) return std::string();
-  const size_t from = at + 5;
-  const size_t end = line.find('"', from);
-  if (end == std::string::npos) return std::string();
-  return line.substr(from, end - from);
-}
-
-bool isError(const std::string& reply) { return reply.find("\"t\":\"error\"") != std::string::npos; }
-
 }  // namespace
 
 void init(const Display& display) {
@@ -168,13 +155,13 @@ void Ui::note(const std::string& text) {
 
 void Ui::handleLine(const std::string& line) {
   if (line.empty()) return;
-  const std::string t = messageType(line);
+  const std::string t = jsonString(line, "t");
   // The clock and the sequencer's position come ten times a second; the log is for the commands and the errors.
   if (t == "clock" || t == "pos" || t == "echo") return;
   note(line);
   if (t == "error") {
-    const size_t at = line.find("\"message\":\"");
-    error_ = at == std::string::npos ? line : line.substr(at + 11, line.find('"', at + 11) - (at + 11));
+    const std::string message = jsonString(line, "message");
+    error_ = message.empty() ? line : message;
   }
 }
 
@@ -203,10 +190,10 @@ void Ui::togglePlay() {
   if (!host_.running()) return;
   char b[96];
   if (playing_) {
-    if (!isError(send("{\"t\":\"test.stop\"}"))) playing_ = false;
+    if (jsonString(send("{\"t\":\"test.stop\"}"), "t") != "error") playing_ = false;
   } else {
     std::snprintf(b, sizeof b, "{\"t\":\"test.play\",\"bpm\":%d}", (int)std::lround(bpm_));
-    if (!isError(send(b))) playing_ = true;
+    if (jsonString(send(b), "t") != "error") playing_ = true;
   }
 }
 

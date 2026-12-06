@@ -284,7 +284,7 @@ HostCore::ToneResult HostCore::selfTest(double seconds) {
   r.sampleRate = host.sampleRate();
   host.resetMeters();
   const std::string ack = host.handle("{\"t\":\"test.play\",\"bpm\":120}");
-  if (ack.find("\"t\":\"error\"") != std::string::npos) {
+  if (jsonString(ack, "t") == "error") {
     r.error = ack;
     host.stop();
     return r;
@@ -325,6 +325,19 @@ void writeReport(const std::string& path, const std::string& text) {
   if (!f) return;
   std::fwrite(text.data(), 1, text.size(), f);
   std::fclose(f);
+}
+
+std::string jsonString(const std::string& line, const char* key) {
+  std::string value;
+  return fieldString(line, key, &value) ? value : std::string();
+}
+
+int runSelfTest(double seconds, const std::string& report) {
+  const HostCore::ToneResult result = HostCore::selfTest(seconds);
+  const std::string json = toneJson(result);
+  std::printf("SELFTEST %s\n%s\n", result.ok ? "PASS" : "FAIL", json.c_str());
+  writeReport(report, json + "\n");
+  return result.ok ? 0 : 1;
 }
 
 }  // namespace tp

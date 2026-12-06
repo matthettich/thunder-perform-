@@ -83,7 +83,7 @@ if(WIN32 AND THUNDER_BUILD_SHELLS)
     "${imgui_SOURCE_DIR}/backends/imgui_impl_win32.cpp"
     "${imgui_SOURCE_DIR}/backends/imgui_impl_dx11.cpp")
   target_link_libraries(ThunderPerform PRIVATE tp_ui d3d11 dxgi user32 shell32 ole32 oleaut32)
-  target_compile_definitions(ThunderPerform PRIVATE TP_APP_VERSION="${TP_APP_VERSION_STRING}" UNICODE _UNICODE)
+  target_compile_definitions(ThunderPerform PRIVATE UNICODE _UNICODE)
   target_compile_options(ThunderPerform PRIVATE /EHsc /utf-8 /W3)
 endif()
 
@@ -97,7 +97,6 @@ if(APPLE AND THUNDER_BUILD_SHELLS)
   # GameController: imgui_impl_osx lights up gamepad navigation through GCController.
   target_link_libraries(ThunderPerform PRIVATE tp_ui
     "-framework Cocoa" "-framework Metal" "-framework MetalKit" "-framework QuartzCore" "-framework GameController")
-  target_compile_definitions(ThunderPerform PRIVATE TP_APP_VERSION="${TP_APP_VERSION_STRING}")
   target_compile_options(ThunderPerform PRIVATE -fobjc-arc -Wno-deprecated-declarations)
   set_target_properties(ThunderPerform PROPERTIES
     OUTPUT_NAME "Thunder Perform"

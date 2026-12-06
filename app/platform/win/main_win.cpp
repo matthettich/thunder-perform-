@@ -10,7 +10,6 @@
 
 #include <d3d11.h>
 
-#include <cstdio>
 #include <cstdlib>
 #include <string>
 
@@ -67,11 +66,7 @@ int runHeadless(int argc, wchar_t** argv) {
     }
   }
   if (!selftest) return -1;
-  const tp::HostCore::ToneResult r = tp::HostCore::selfTest(seconds);
-  const std::string json = tp::toneJson(r);
-  std::printf("SELFTEST %s\n%s\n", r.ok ? "PASS" : "FAIL", json.c_str());
-  tp::writeReport(report, json + "\n");
-  return r.ok ? 0 : 1;
+  return tp::runSelfTest(seconds, report);
 }
 
 // ---- Direct3D 11 -----------------------------------------------------------------------------------------------

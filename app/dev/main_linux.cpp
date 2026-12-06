@@ -23,10 +23,6 @@
 #define TP_APP_PLATFORM "unknown"
 #endif
 
-namespace {
-
-}  // namespace
-
 int main(int argc, char** argv) {
   bool selftest = false, demo = false;
   double seconds = 1.0;
@@ -43,13 +39,7 @@ int main(int argc, char** argv) {
     }
   }
 
-  if (selftest || !demo) {
-    const tp::HostCore::ToneResult r = tp::HostCore::selfTest(seconds);
-    const std::string json = tp::toneJson(r);
-    std::printf("SELFTEST %s\n%s\n", r.ok ? "PASS" : "FAIL", json.c_str());
-    if (!report.empty()) tp::writeReport(report, json + "\n");
-    return r.ok ? 0 : 1;
-  }
+  if (selftest || !demo) return tp::runSelfTest(seconds, report);
 
   tp::HostOptions o;
   o.nullAudio = true;   // no ALSA backend is compiled into the Linux build

@@ -18,7 +18,7 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 
 option(TP_BUILD_TESTS "Build the app's tests (ctest)" ON)
-option(THUNDER_BUILD_SHELLS "Build the GUI shells (WebView2 / WKWebView)" OFF)
+option(THUNDER_BUILD_SHELLS "Build the GUI shells (Win32/D3D11, Cocoa/Metal)" OFF)
 option(THUNDER_ENGINE_FULL "Build the engine's optional fetched DSP, effects and …pump (needs git + network at configure)" OFF)
 
 # ---------------------------------------------------------------------------------------------------------------------
