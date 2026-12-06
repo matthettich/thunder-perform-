@@ -1,5 +1,5 @@
 // The host core: one object per app that owns the audio output and the shared engine, and carries the bridge
-// between the UI (a web page in the platform's web view) and the engine.
+// between the UI (the native ImGui window, driven by the platform shell on the UI thread) and the engine.
 //
 // Threads (docs/ARCHITECTURE.md): the audio thread runs the device callback (engine + meters, atomics only);
 // the UI thread posts commands and drains events. Everything a UI sends is one line of JSON with a "t".
@@ -48,7 +48,7 @@ class HostCore {
   std::string handle(const std::string& command);
 
   // UI thread, host -> UI: every event and reply since the last call, one JSON object per line.
-  // Sends the `hello` line first (once), so the page learns the host's platform, rate and version.
+  // Sends the `hello` line first (once), so the UI learns the host's platform, rate and version.
   std::string drain();
 
   // UI thread, ~30 Hz: the peak of the audio the engine has produced since the last read (linear).
