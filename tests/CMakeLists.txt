@@ -7,7 +7,8 @@ function(tp_test name)
   add_test(NAME ${name} COMMAND ${name})
 endfunction()
 
-tp_test(test_tone)     # the phase 0 gate: the engine's tone through the host's audio path, then silence
-tp_test(test_bridge)   # the host's commands, replies and events
+tp_test(test_tone)        # the phase 0 gate: the engine's tone through the host's audio path, then silence
+tp_test(test_bridge)      # the host's commands, replies and events
+tp_test(test_report)      # the --selftest JSON: escaped errors, and a report that could not be written
 tp_test(test_ui)       # the native window, built headlessly and driven like a finger would
 target_link_libraries(test_ui PRIVATE tp_ui)   # only the UI test needs Dear ImGui

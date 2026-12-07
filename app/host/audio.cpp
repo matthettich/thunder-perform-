@@ -38,8 +38,13 @@ class NullAudioOut final : public AudioOut {
  public:
   ~NullAudioOut() override { close(); }
 
-  bool open(int sampleRate, int blockFrames, Callback cb, void* user, int* outRate, std::string*) override {
-    if (running_) return false;
+  bool open(int sampleRate, int blockFrames, Callback cb, void* user, int* outRate, std::string* error) override {
+    if (running_) {
+      // A second open used to return false with no message, so the host reported "this build has no audio backend"
+      // (review finding #15).
+      if (error) *error = "the null audio output is already open";
+      return false;
+    }
     rate_ = sampleRate > 0 ? sampleRate : 48000;
     block_ = blockFrames > 0 ? blockFrames : 256;
     cb_ = cb;
@@ -68,6 +73,9 @@ class NullAudioOut final : public AudioOut {
       if (cb_) cb_(buf_.data(), block_, user_);
       done += block_;
       const auto due = start + std::chrono::nanoseconds((int64_t)((double)done / (double)rate_ * 1e9));
+      // A null clock keeps its own time: if this thread is descheduled for a while it renders the blocks it missed as
+      // fast as it can rather than pretending the gap did not happen (a real device would have dropped them). That is
+      // the honest choice for a backend used by CI and headless tests; it is not a load assumption for the app.
       std::this_thread::sleep_until(due);
     }
   }
