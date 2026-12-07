@@ -5,6 +5,60 @@ waiting on review** (`docs/REVIEW-PHASE-0.md`). **Phase 1: the session core is o
 model, `.tpset`, transport and launch scheduler); the grid input waits for the Fold, and the engine publication is
 the next slice.
 
+**Picking this up in a new session?** Read "Picking up tomorrow" first: it names the branch, the commit, the checks, the
+open review findings and the next slice. The full history is under **Done**.
+
+## Picking up tomorrow (last session: 7 Dec 2026)
+
+**Where the work is.** Branch `phase1/session-core`, pushed, HEAD `25ee4f3`, working tree clean. It is stacked on
+`phase0/native-ui` (`65a8cee`), not on `dev` and not on the input spike (decision 16), so the phase 0 PRs land before
+this one. Nothing is merged, and nothing is merged by the agent: one item per branch, PRs into `dev` only.
+
+**What the last sessions settled** (oldest first, on top of the session core `d84c0f1`):
+
+| Commit | What it settled |
+|---|---|
+| `da9fb38` | `Launcher::advance()` allocates nothing, so the audio callback may call it (`docs/ARCHITECTURE.md`:34) |
+| `ec09372` | A repeat released before its first frame never starts |
+| `5049e0a` | A scene-launched repeat plays once, not forever |
+| `89ba30c` | `saveSet` refuses a set `valid()` rejects (nan / inf) before it opens the file |
+| `984bb29` | A stop cell pressed through `requestLaunch` is refused, naming the cell and pointing at `requestStop()` |
+| `6b20e66` | A held repeat re-triggers with `Retrigger`, not a second `Launch` (decision 20) |
+| `7319399` | Numbers are read off the bytes rather than by `strtod`, and a leading UTF-8 BOM is skipped (decision 21) |
+| `0e95f41` | A set reads back the very doubles it was written from: `toJson` after a load is byte-identical, through `saveSet`/`loadSet` too; the reader is the submodule's vendored `fast_float` (decision 22) |
+| `25ee4f3` | Decisions 20–22, the session paragraph of `ARCHITECTURE.md`, the fast_float row in `IF-SOLD.md` |
+
+**Checks that were green at `25ee4f3`** — run the same before the next push, in this workspace:
+
+```
+export PATH="$HOME/.venv/bin:$PATH"          # ctest needs the venv's python
+cmake --build build -j 6 && ctest --test-dir build --output-on-failure    # 6/6
+localedef -i de_DE -f UTF-8 /tmp/loc/de_DE.UTF-8
+LOCPATH=/tmp/loc ctest --test-dir build      # the comma-locale lines of test_session
+```
+
+`tests/test_session` is 71 checks; neither it nor the others need a network or an audio device. The six targets are
+`test_tone`, `test_bridge`, `test_ui`, `test_session`, `test_transport`, `test_launcher`.
+
+**Open review findings — reported, agreed, not applied.** Each is its own branch and PR:
+
+1. The session tests link `tp_host` and so the whole engine, and need neither.
+2. `app/session/transport.cpp` (`:14`, `:70`): the `kTapResetFrames` conversion re-derives the tap-reset window at the
+   set's rate in a way that reads like a dance; one expression and a comment would say the same.
+3. `Transport::last_` doubles as "the block start" and "the press time" — two meanings, one variable.
+4. `toJson` itself does not guard nan / inf: only `saveSet` validates first, so calling `toJson` directly writes
+   `"bpm":nan`, which is not JSON.
+
+**Known gap for a later slice.** The Android CMake root (`app/platform/android/app/src/main/cpp/CMakeLists.txt`) does
+not compile `app/session` yet, so it carries no `third_party` include path. When the session joins that build it needs
+the same `target_include_directories(... SYSTEM PRIVATE ".../thunder-plus/native/core/third_party")` line that
+`app/CMakeLists.txt` gives `tp_session` for `fast_float`.
+
+**Next slice, in order.** The engine's scheduled pad start as a small PR into `thunder-plus/native` (decision 19) — the
+one thing that makes a clip audible, and it needs a merge the agent cannot do; then the host wiring (pads from the set,
+launcher events applied at their frames); then clip file import; then the mixer and crossfader UI. The grid's touch
+handling still waits on the Fold.
+
 ## Now
 
 | Phase | Content | Percent complete | State |
@@ -37,17 +91,20 @@ the next slice.
 - **`phase1/session-core` (phase 1, partial).** `app/session/`: the set model and its JSON `.tpset` file, the
   transport (tempo, nudge, tap tempo, no per-block drift) and the launch scheduler (quantize, trigger/gate/toggle/
   repeat, legato, stop slots, scenes), with `tests/test_session`, `test_transport` and `test_launcher`; `ctest` 6/6 on
-  Linux. Not yet audible and not yet on the grid: no engine publication, no clip import, no touch input (decisions
-  16–19).
+  Linux and in a comma locale. The file never writes nan or inf, reads numbers and a leading BOM correctly whatever
+  the locale, and reloads to the same bytes it was saved from; a held repeat reports `Retrigger` on every line after
+  its first `Launch` (decisions 16–22). Not yet audible and not yet on the grid: no engine publication, no clip
+  import, no touch input.
 
 ## Next
 
 1. The Fold results for the input spike, then the Android input decision in `docs/DECISIONS.md`; the grid input
    follows that answer.
-2. Phase 1, next slice: the engine's scheduled pad start as a small PR into `thunder-plus/native` (`docs/DECISIONS.md`
+2. The four open review findings of the session core, one branch each (see "Picking up tomorrow").
+3. Phase 1, next slice: the engine's scheduled pad start as a small PR into `thunder-plus/native` (`docs/DECISIONS.md`
    19), then the host wiring (pads from the set, launcher events applied at their frames), clip file import, and the
    mixer/crossfader UI.
-3. Review phase 0 (branches above, into `dev` in that order).
+4. Review phase 0 (branches above, into `dev` in that order).
 
 ## Blocked / needs Matt
 

@@ -8,8 +8,9 @@ native engine (the same C++ engine as the Thunder Plus native apps — one engin
 Cocoa/Metal on the Mac, NativeActivity/OpenGL ES 3 on Android. There is no web view, no HTML and, on Android, no Java.
 See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
-**Status:** Phase 0 — repo reset, engine submodule, architecture, native UI and CI. See
-[docs/PROGRESS.md](docs/PROGRESS.md).
+**Status:** Phase 0 is done and waiting on review; phase 1 (the session core: set model, `.tpset`, transport, launch
+scheduler) is in progress on `phase1/session-core`. See [docs/PROGRESS.md](docs/PROGRESS.md) — its first section is
+the pick-up note for the next session.
 
 ## Documents
 
