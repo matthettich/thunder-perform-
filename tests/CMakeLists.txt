@@ -7,6 +7,15 @@ function(tp_test name)
   add_test(NAME ${name} COMMAND ${name})
 endfunction()
 
+# A session test: the session's own library and nothing else. No host, so no engine and no device — which is the point
+# of app/session being a library of its own, and what keeps the ThreadSanitizer build's input small. These used to go
+# through tp_test and link the whole engine for TP_ENGINE_PIN they never read (the session core's review, finding 1).
+function(tp_session_test name)
+  add_executable(${name} ${name}.cpp)
+  target_link_libraries(${name} PRIVATE tp_session Threads::Threads)
+  add_test(NAME ${name} COMMAND ${name})
+endfunction()
+
 tp_test(test_tone)        # the phase 0 gate: the engine's tone through the host's audio path, then silence
 tp_test(test_bridge)      # the host's commands, replies and events
 tp_test(test_report)      # the --selftest JSON: escaped errors, and a report that could not be written
@@ -14,12 +23,9 @@ tp_test(test_ui)          # the native window, built headlessly and driven like 
 target_link_libraries(test_ui PRIVATE tp_ui)   # only the UI test needs Dear ImGui
 
 # Phase 1: the session, with no host, device or window at all.
-tp_test(test_session)
-tp_test(test_transport)
-tp_test(test_launcher)
-target_link_libraries(test_session PRIVATE tp_session)
-target_link_libraries(test_transport PRIVATE tp_session)
-target_link_libraries(test_launcher PRIVATE tp_session)
+tp_session_test(test_session)
+tp_session_test(test_transport)
+tp_session_test(test_launcher)
 
 # The session core's thread contract: the UI thread presses while the audio thread advances. It links the session only
 # (no engine, no device), so the ThreadSanitizer build can run it on its own: -DTP_TSAN=ON, then this target.
