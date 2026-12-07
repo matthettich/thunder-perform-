@@ -155,7 +155,10 @@ One block, in this order, on the audio thread — and nothing in it allocates, l
 
 The frames are host frames: the count of samples the output has rendered since `start()`, the same timeline the
 engine's `at` takes. `Perform::frameMismatches()` counts a block whose `blockStart` and the transport's frame
-disagreed; the two must be one number, and `tests/test_host_session` asserts it stays 0.
+disagreed; the two must be one number, and `tests/test_host_session` asserts it stays 0. A host that reopened its
+device counts from zero again, so a block **behind** the clock re-anchors the transport to the same zero (and catches
+it up to the block's frame) instead of scheduling launches into frames the engine has already passed; a block ahead of
+the clock is only a lagging clock and is left to the next one.
 
 **The pads are a seam.** `PadOutput` is where the engine's scheduled pad start goes (`docs/DECISIONS.md` item 19):
 the app runs `NullPads`, which counts the events and does nothing else, and a test runs a recorder and asserts the

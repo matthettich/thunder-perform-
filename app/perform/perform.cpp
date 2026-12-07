@@ -142,7 +142,21 @@ void Perform::advanceBlock(int64_t blockStart, int frames) {
   if (frames <= 0 || !clockReady_.load(std::memory_order_acquire)) return;
   // The clock is taken BEFORE the transport moves: that reading is the block's start, which is what the launcher's
   // press queue and its loop-restart check both assume (docs/ARCHITECTURE.md, "The session in the host").
-  const session::TimePoint now = transport_.now();
+  session::TimePoint now = transport_.now();
+  if (now.frame != blockStart) {
+    // The host restarted under the session — a device reopened, a resume that did not go through hostStopped(). Its
+    // frames count from zero again, so the transport's must too: otherwise every launch from here on names a frame the
+    // engine has already passed, and none of them are ever heard. Counted, because it is a mismatch and a test says it
+    // should not happen; a clock that is ahead of the host is the case worth repairing, a clock behind it only lags.
+    frameMismatches_.fetch_add(1, std::memory_order_relaxed);
+    if (blockStart < now.frame) {
+      const bool wasPlaying = transport_.playing();
+      syncClock(wantedBpm_);                                 // the transport starts again at frame 0
+      if (blockStart > 0) transport_.advance(blockStart);     // and catches up to where the host already is
+      if (wasPlaying) transport_.start();                     // the grid restarts with it, from its own zero
+      now = transport_.now();
+    }
+  }
   transport_.advance(frames);
   const int count = launcher_.advance(now, frames);
   if (now.frame != blockStart) frameMismatches_.fetch_add(1, std::memory_order_relaxed);

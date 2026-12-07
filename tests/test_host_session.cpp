@@ -145,6 +145,18 @@ void offline(tp::HostCore& host) {
   std::string why;
   check(perform.press(0, 1, &why) < 0 && !why.empty(), "an empty cell is refused with a reason: " + why);
 
+  // A host that restarts under the session (a device reopened, a resume that skipped hostStopped()) counts its frames
+  // from zero again. The clock has to follow, or every launch from then on is scheduled for a frame that has passed.
+  {
+    const uint64_t before = perform.frameMismatches();
+    perform.advanceBlock(0, block);   // as if the output had just been reopened
+    check(perform.frameMismatches() == before + 1, "a block that does not follow the clock is counted");
+    check(perform.frame() == block, "and the clock restarts from zero with the host, one block in");
+    check(perform.playing(), "playing again, because it was playing before the restart");
+    perform.advanceBlock(perform.frame(), block);
+    check(perform.frame() == 2 * block, "the block after it follows the clock again");
+  }
+
   const int stoppedBefore = pads.stopped.load();
   perform.stop();
   check(!perform.playing(), "STOP stops the grid");
