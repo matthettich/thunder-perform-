@@ -2,8 +2,12 @@
 
 #include <cmath>
 #include <cstdio>
-#include <cstdlib>
 #include <cstring>
+#include <system_error>
+
+// The engine submodule's vendored fast_float (MIT / Apache-2.0 / BSL-1.0, thunder-plus/native/core/third_party/PINS.md):
+// the same header-only routine thunder-plus's own JSON reads numbers with.
+#include "fast_float/fast_float.h"
 
 namespace tp {
 namespace json {
@@ -126,69 +130,41 @@ struct Parser {
     return fail("a string with no closing quote");
   }
 
-  // JSON's number grammar (RFC 8259), read off the bytes and scaled with std::pow instead of strtod. Not strtod: that
-  // reads the process locale's decimal point, so on a machine where it is a comma `131.5` stops at the dot and the file
-  // cannot be read there at all. These bytes give the same number in every locale, and in every program run in one.
+  // JSON's number grammar (RFC 8259) is checked here, byte by byte — sign, integer, fraction, exponent, and stricter
+  // than the general grammar (no leading zeros, no `1.`, no bare exponent). The token is then handed whole to
+  // fast_float for its value. Not strtod: that reads the process locale's decimal point, so on a machine where it is a
+  // comma `131.5` stops at the dot and the set cannot be read there (docs/DECISIONS.md 21). Not scaling the digits
+  // with std::pow either: the writer prints a double with 17 significant digits, which name that double and no other,
+  // and reading them back has to land on the same double or the set drifts a digit on every load. That needs correct
+  // rounding, and a long double only has one where it is wider than a double — on MSVC it is not (docs/DECISIONS.md 22).
   bool number(double* out) {
-    bool negative = false;
-    if (i < text.size() && text[i] == '-') {
-      negative = true;
-      i++;
-    }
+    const size_t start = i;
+    if (i < text.size() && text[i] == '-') i++;
     const size_t intStart = i;
-    long double mantissa = 0.0L;
-    int kept = 0;   // digits in `mantissa`: a long double keeps 19 of them exactly
-    long exponent = 0;
-    while (i < text.size() && isDigit(text[i])) {
-      const int d = text[i] - '0';
-      if (kept > 0 || d != 0) {   // a leading zero adds a place, not a digit
-        if (kept < 19) {
-          mantissa = mantissa * 10.0L + (long double)d;
-          kept++;
-        } else {
-          exponent++;             // a digit past the precision: only its place matters
-        }
-      }
-      i++;
-    }
+    while (i < text.size() && isDigit(text[i])) i++;
     if (i == intStart) return fail("expected a number");
     if (i - intStart > 1 && text[intStart] == '0') return fail("a number with a leading zero");
     if (i < text.size() && text[i] == '.') {
       i++;
       const size_t fracStart = i;
-      while (i < text.size() && isDigit(text[i])) {
-        const int d = text[i] - '0';
-        exponent--;   // every fraction digit moves the point
-        if ((kept > 0 || d != 0) && kept < 19) {
-          mantissa = mantissa * 10.0L + (long double)d;
-          kept++;
-        }
-        i++;
-      }
+      while (i < text.size() && isDigit(text[i])) i++;
       if (i == fracStart) return fail("a decimal point with no digits after it");
     }
     if (i < text.size() && (text[i] == 'e' || text[i] == 'E')) {
       i++;
-      bool expNegative = false;
-      if (i < text.size() && (text[i] == '+' || text[i] == '-')) {
-        expNegative = text[i] == '-';
-        i++;
-      }
+      if (i < text.size() && (text[i] == '+' || text[i] == '-')) i++;
       const size_t expStart = i;
-      long e = 0;
-      while (i < text.size() && isDigit(text[i])) {
-        if (e < 100000) e = e * 10 + (text[i] - '0');
-        i++;
-      }
+      while (i < text.size() && isDigit(text[i])) i++;
       if (i == expStart) return fail("an exponent with no digits");
-      exponent += expNegative ? -e : e;
     }
-    // Clamped so a huge exponent cannot overflow the long double into a signal: it becomes 0, or a refusal below.
-    if (exponent > 5000) exponent = 5000;
-    if (exponent < -5000) exponent = -5000;
-    long double value = mantissa;
-    if (exponent != 0) value *= std::pow(10.0L, (long double)exponent);
-    const double d = (double)(negative ? -value : value);
+    double d = 0.0;
+    const char* end = text.data() + i;
+    const auto r = fast_float::from_chars(text.data() + start, end, d);
+    // The token was just checked against the grammar, so it must be read whole. Out of range is not a refusal here:
+    // too big is +-infinity, which the finiteness check below refuses, and too small is the correctly rounded
+    // subnormal or 0, which is a value (as strtod gives it).
+    if (r.ptr != end || (r.ec != std::errc() && r.ec != std::errc::result_out_of_range))
+      return fail("a number that could not be read");
     if (!std::isfinite(d)) return fail("a number that is not finite");
     *out = d;
     return true;

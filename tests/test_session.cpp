@@ -20,6 +20,16 @@ void check(bool ok, const std::string& what) {
 
 bool near(double a, double b, double eps = 1e-9) { return std::fabs(a - b) <= eps; }
 
+// Where two strings first differ, for a test that says they must not be equal: the JSON is long, and the byte is the
+// useful part of a failure.
+std::string firstDifference(const std::string& a, const std::string& b) {
+  size_t i = 0;
+  while (i < a.size() && i < b.size() && a[i] == b[i]) i++;
+  if (i == a.size() && i == b.size()) return std::string();
+  const size_t from = i > 24 ? i - 24 : 0;
+  return " (byte " + std::to_string(i) + ": \"" + a.substr(from, 48) + "\" vs \"" + b.substr(from, 48) + "\")";
+}
+
 }  // namespace
 
 int main() {
@@ -100,6 +110,37 @@ int main() {
   check(loadSet(path, &fromFile, &error), "loadSet reads it" + (error.empty() ? std::string() : ": " + error));
   check(fromFile.cell(4, 5).kind == CellKind::Stop, "the file round trip keeps the grid");
   std::remove(path.c_str());
+
+  // ---- load -> save is byte for byte what was written. A number the reader rounds a little differently is written
+  // back as a different number, and the set drifts a digit on every load. The crossfader and the gain below are
+  // deliberate: a person would set them, and where a `long double` is no wider than a double (MSVC) they are among
+  // the values a digits-then-std::pow reader rounded to the neighbouring double — 0.03 came back as
+  // 0.030000000000000002 and -59.9 as -59.900000000000006 — so this is what catches a return to that. Here, on a
+  // machine with an 80-bit long double, every one of these already round-tripped, which is why the test is not the
+  // only evidence (docs/DECISIONS.md 22).
+  {
+    Set s = set;
+    s.bpm = 133.7;
+    s.crossfader = 0.03;
+    s.clips[0].gainDb = -59.9;
+    s.clips[1].gainDb = 1.0 / 3.0;
+    const std::string first = toJson(s);
+    Set loaded;
+    check(fromJson(first, &loaded, &error), "a set with awkward decimals loads" +
+                                                 (error.empty() ? std::string() : ": " + error));
+    const std::string second = toJson(loaded);
+    check(second == first, "toJson after a load is byte for byte the toJson before it" + firstDifference(first, second));
+
+    const std::string driftPath = "test-session-drift.tpset";
+    Set fromDisk;
+    const bool saved = saveSet(s, driftPath, &error);
+    const bool read = saved && loadSet(driftPath, &fromDisk, &error);
+    const std::string third = read ? toJson(fromDisk) : std::string();
+    check(read && third == first,
+          "and saveSet -> loadSet gives back the same bytes" +
+              (read ? firstDifference(first, third) : ": " + error));
+    std::remove(driftPath.c_str());
+  }
 
   // ---- a set with nan or inf is never written: the file could not be read back
   {

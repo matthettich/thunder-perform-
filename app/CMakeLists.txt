@@ -62,6 +62,10 @@ add_library(tp_session STATIC
   session/transport.cpp
   session/launcher.cpp)
 target_include_directories(tp_session PUBLIC session)
+# The set file's numbers are rounded by the engine submodule's vendored fast_float (MIT/Apache-2.0/BSL-1.0); the same
+# header-only copy thunder-plus's own JSON uses, so the two read a number the same way. SYSTEM: it is not our code.
+target_include_directories(tp_session SYSTEM PRIVATE
+  "${CMAKE_CURRENT_SOURCE_DIR}/../thunder-plus/native/core/third_party")
 target_compile_features(tp_session PUBLIC cxx_std_17)
 tp_warnings(tp_session)
 
