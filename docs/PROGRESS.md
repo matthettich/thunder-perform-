@@ -8,10 +8,10 @@ the next slice.
 **Picking this up in a new session?** Read "Picking up tomorrow" first: it names the branch, the commit, the checks, the
 open review findings and the next slice. The full history is under **Done**.
 
-## Picking up tomorrow (last session: 7 Dec 2026)
+## Picking up tomorrow (last session: 7 Dec 2026, later)
 
-**Where the work is.** Branch `phase1/session-core`, pushed; `25ee4f3` is the code state it is at, and this note is a
-docs commit on top of it. Working tree clean. It is stacked on
+**Where the work is.** Branch `phase1/session-core`, pushed; `42ac002` is the code state it is at, and this note is a
+docs commit on top of it (`e1ffff3` carries decision 23). Working tree clean. It is stacked on
 `phase0/native-ui` (`65a8cee`), not on `dev` and not on the input spike (decision 16), so the phase 0 PRs land before
 this one. Nothing is merged, and nothing is merged by the agent: one item per branch, PRs into `dev` only.
 
@@ -28,25 +28,33 @@ this one. Nothing is merged, and nothing is merged by the agent: one item per br
 | `7319399` | Numbers are read off the bytes rather than by `strtod`, and a leading UTF-8 BOM is skipped (decision 21) |
 | `0e95f41` | A set reads back the very doubles it was written from: `toJson` after a load is byte-identical, through `saveSet`/`loadSet` too; the reader is the submodule's vendored `fast_float` (decision 22) |
 | `25ee4f3` | Decisions 20–22, the session paragraph of `ARCHITECTURE.md`, the fast_float row in `IF-SOLD.md` |
+| `42ac002` | The session core is safe across threads: presses go through a bounded lock-free queue into `advance()`, the scheduler's state is audio-thread only, the grid reads an atomic view, the transport's start/stop/tempo are requests committed at the top of the block. `tests/test_session_threads` + a `tsan` CI job, and the contract is in `ARCHITECTURE.md` |
+| `e1ffff3` | Decision 23: a loop restarts at its own length (a `Retrigger`), not on the musical grid, and phase 1 does not correct the drift |
 
 **Checks that were green at `25ee4f3`** — run the same before the next push, in this workspace:
 
 ```
 export PATH="$HOME/.venv/bin:$PATH"          # ctest needs the venv's python
-cmake --build build -j 6 && ctest --test-dir build --output-on-failure    # 6/6
+cmake --build build -j 6 && ctest --test-dir build --output-on-failure    # 7/7
 localedef -i de_DE -f UTF-8 /tmp/loc/de_DE.UTF-8
 LOCPATH=/tmp/loc ctest --test-dir build      # the comma-locale lines of test_session
+# The session's thread contract, under the sanitizer (its own build, session target only):
+cmake -S . -B build-tsan -DTP_TSAN=ON -DCMAKE_BUILD_TYPE=RelWithDebInfo
+cmake --build build-tsan --target test_session_threads -j 6
+setarch $(uname -m) -R ./build-tsan/tests/test_session_threads   # setarch: this kernel's ASLR entropy trips TSan
 ```
 
-`tests/test_session` is 71 checks; neither it nor the others need a network or an audio device. The six targets are
-`test_tone`, `test_bridge`, `test_ui`, `test_session`, `test_transport`, `test_launcher`.
+`tests/test_session` is 71 checks; none of them need a network or an audio device. The seven targets are `test_tone`,
+`test_bridge`, `test_ui`, `test_session`, `test_transport`, `test_launcher`, `test_session_threads`. The TSan run was
+clean at `42ac002` (0 warnings, exit 0) and CI now has a `tsan` job for it.
 
 **Open review findings — reported, agreed, not applied.** Each is its own branch and PR:
 
 1. The session tests link `tp_host` and so the whole engine, and need neither.
 2. `app/session/transport.cpp` (`:14`, `:70`): the `kTapResetFrames` conversion re-derives the tap-reset window at the
    set's rate in a way that reads like a dance; one expression and a comment would say the same.
-3. `Transport::last_` doubles as "the block start" and "the press time" — two meanings, one variable.
+3. ~~`Transport::last_` doubles as "the block start" and "the press time"~~ — done in `42ac002`: presses no longer
+touch the launcher's clock at all.
 4. `toJson` itself does not guard nan / inf: only `saveSet` validates first, so calling `toJson` directly writes
    `"bpm":nan`, which is not JSON.
 
@@ -55,10 +63,17 @@ not compile `app/session` yet, so it carries no `third_party` include path. When
 the same `target_include_directories(... SYSTEM PRIVATE ".../thunder-plus/native/core/third_party")` line that
 `app/CMakeLists.txt` gives `tp_session` for `fast_float`.
 
-**Next slice, in order.** The engine's scheduled pad start as a small PR into `thunder-plus/native` (decision 19) — the
-one thing that makes a clip audible, and it needs a merge the agent cannot do; then the host wiring (pads from the set,
-launcher events applied at their frames); then clip file import; then the mixer and crossfader UI. The grid's touch
-handling still waits on the Fold.
+**Next slice, in order.** (1) Decision 23, built: the `loop` flag in `Clip` and `.tpset`, the launcher's restart at
+`lengthFrames()` as a `Retrigger`, and tests (a whole-bar loop, a drifting one, a held repeat, `loop:false`), since the
+phase 1 gate needs loops that stay up. (2) The engine's scheduled pad start as a small PR into `thunder-plus/native`
+(decision 19) — the one thing that makes a clip audible, and it needs a merge the agent cannot do. (3) The host wiring
+(pads from the set, launcher events applied at their frames, the grid drawing the published view). (4) Clip file
+import, then the mixer and crossfader UI. The grid's touch handling still waits on the Fold.
+
+**Two notes for whoever wires the host.** `Launcher::setSet` needs the audio thread stopped (it copies the set and
+clears the queue); `HostCore::stop` closes the device first, so load a set through that. And the session's clock is
+the transport's `now()` taken **before** `transport.advance()` for the block — the press queue and the restart check
+both assume that is the block's start.
 
 ## Now
 
@@ -94,17 +109,19 @@ handling still waits on the Fold.
   repeat, legato, stop slots, scenes), with `tests/test_session`, `test_transport` and `test_launcher`; `ctest` 6/6 on
   Linux and in a comma locale. The file never writes nan or inf, reads numbers and a leading BOM correctly whatever
   the locale, and reloads to the same bytes it was saved from; a held repeat reports `Retrigger` on every line after
-  its first `Launch` (decisions 16–22). Not yet audible and not yet on the grid: no engine publication, no clip
-  import, no touch input.
+  its first `Launch` (decisions 16–23). It is safe across threads: presses cross into the audio callback through a
+  bounded lock-free queue, the scheduler's state has one owner, and the grid reads an atomic view (`ARCHITECTURE.md`,
+  `tests/test_session_threads`, the `tsan` CI job). Not yet audible and not yet on the grid: no engine publication,
+  no clip import, no touch input, and decision 23's loop flag is decided but not built.
 
 ## Next
 
 1. The Fold results for the input spike, then the Android input decision in `docs/DECISIONS.md`; the grid input
    follows that answer.
-2. The four open review findings of the session core, one branch each (see "Picking up tomorrow").
-3. Phase 1, next slice: the engine's scheduled pad start as a small PR into `thunder-plus/native` (`docs/DECISIONS.md`
-   19), then the host wiring (pads from the set, launcher events applied at their frames), clip file import, and the
-   mixer/crossfader UI.
+2. The three open review findings of the session core, one branch each (see "Picking up tomorrow").
+3. Phase 1, next slice: decision 23 built (the `loop` flag), then the engine's scheduled pad start as a small PR into
+   `thunder-plus/native` (`docs/DECISIONS.md` 19), then the host wiring (pads from the set, launcher events applied at
+   their frames), clip file import, and the mixer/crossfader UI.
 4. Review phase 0 (branches above, into `dev` in that order).
 
 ## Blocked / needs Matt
