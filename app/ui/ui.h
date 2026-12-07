@@ -1,0 +1,147 @@
+// The app's interface: one native window, drawn in C++ with Dear ImGui (MIT) by the platform's own renderer.
+// No web view, no HTML, no JavaScript: the UI calls the performance directly, in process.
+//
+// The same file draws on all three targets. A shell (app/platform/<os>) owns the window, the GPU context and the
+// event loop; it creates the ImGui context through `init()` and calls `Ui::frame()` between `ImGui::NewFrame()` and
+// `ImGui::Render()`. The shell never draws anything itself.
+//
+// Phase 1's window is the clip grid: a column per track, a row per scene, a scene launch button on the left, a stop
+// button per track underneath, the transport and the tempo above, and an import footer under the grid that takes a
+// WAV path into the clip on the pad picked last (decision 26: the stored file is re-checked there and nowhere on the
+// audio path). A press becomes `perform::Perform::press()`, which timestamps a launch at the moment the finger
+// landed; the pads light from the state the audio thread published (docs/ARCHITECTURE.md, "The session in the host").
+// The engine's test tone is still there, behind a small button: it is the one thing that proves the audio path end to
+// end until the engine's pad start makes a clip audible.
+#ifndef TP_UI_H
+#define TP_UI_H
+
+#include <cstdint>
+#include <string>
+#include <vector>
+
+#include "imgui.h"   // ImVec2: Ui::cellBox answers where a pad was drawn
+#include "perform.h"
+
+namespace tp {
+
+class HostCore;
+
+namespace ui {
+
+// The window's background, the IDM Pink & Green skin's paper (#E9E8E3): the style's window colour, and the colour
+// every shell clears its framebuffer to before ImGui draws. One value for the whole app, not a copy of three floats
+// in each renderer.
+inline constexpr float kBackground[3] = {0.9137f, 0.9098f, 0.8902f};
+
+// The tempo range is the session's (`tp::session::kMinBpm`/`kMaxBpm`, 20 .. 400 BPM, in session/transport.h): one pair
+// of constants for a `.tpset`, the transport and this window. The UI used to clamp 40 .. 240 and offer those, so it
+// could not ask for a tempo the engine accepts and offered ones a set may refuse (phase 0 code review, "smaller
+// items").
+
+// The display the UI is drawn on: `d` is device pixels per point (Windows DPI scale, Android density, macOS
+// backing scale). `unitsArePixels` says what the window's coordinates are: device pixels on Windows and Android,
+// points on macOS (where the framebuffer is `d` times the window and the backend applies that itself).
+struct Display {
+  float d = 1.0f;
+  bool unitsArePixels = true;
+  std::string platform = "unknown";
+  bool touch = false;
+};
+
+// Creates the ImGui context, the style and the fonts. Call once per context, on the thread that will build the
+// frames, before the shell initialises its renderer backend (fonts must be in place for the first frame).
+void init(const Display& display);
+
+// Destroys the context (Android does this when its surface goes away).
+void shutdown();
+
+// The window. One frame is `pump()` (the host's events, the pads the audio thread decided, the meter) then the
+// drawing.
+class Ui {
+ public:
+  // Takes the host and the set the app opens with (session::starterSet() when nothing was loaded); `setFolder` is the
+  // folder that set lives in, which its stored audio paths are relative to (empty for the starter set).
+  explicit Ui(HostCore& host, session::Set set = session::starterSet(), std::string setFolder = {});
+
+  // Opens the audio output (if it is not open) and starts the grid at zero: the PLAY button.
+  void start();
+  // The STOP button: the grid stops, and whatever the pads were told to play stops with it.
+  void stopGrid();
+
+  // The engine's own test pattern, the phase 0 proof that the audio path works. Unrelated to the grid.
+  void toggleTone();
+  bool tonePlaying() const { return tonePlaying_; }
+
+  void setBpm(double bpm);
+  double bpm() const { return perform_.bpm(); }
+
+  // The host was stopped underneath the UI (Android pauses the activity, which stops the audio): the tone is gone,
+  // the clock goes back to zero, and the meter falls (review finding #6).
+  void onHostStopped();
+
+  // The last command's failure, "" when there is none. The UI shows it; tests read it.
+  const std::string& error() const { return error_; }
+  // Loads a .tpset the way a shell's `--set` does: Perform::loadSet (the audio stops first), and the folder the file
+  // lives in becomes the base its stored audio paths resolve against. False with the reason in error() when the file
+  // will not load; the set that was open stays open.
+  bool loadSet(const std::string& path, std::string* error = nullptr);
+  const std::string& setFolder() const { return setFolder_; }
+  // The footer's IMPORT: `path` into the clip on the pad picked last (a pad press selects it). The import runs on a
+  // copy of the set, which the performance then adopts (setSet: the audio stops, the grid restarts) — the launcher
+  // reads the set on the audio thread, so the swap is the safe way to change a clip. The reason is in error() on
+  // failure. This is the same call the footer's button and Enter key make.
+  bool importSelected(const std::string& path, std::string* error = nullptr);
+  const std::vector<std::string>& log() const { return log_; }
+
+  perform::Perform& perform() { return perform_; }
+  const perform::Perform& perform() const { return perform_; }
+
+  // Where one pad was drawn, in window coordinates, as of the last frame(). The grid's layout is the UI's business —
+  // a test that wants to press a pad with real mouse input, and a future controller's pointer, ask the thing that drew
+  // it rather than repeating its arithmetic. `valid` is false before the first frame and for a cell the set has not
+  // got.
+  struct CellBox {
+    bool valid = false;
+    ImVec2 min{0.0f, 0.0f};
+    ImVec2 max{0.0f, 0.0f};
+    bool contains(const ImVec2& p) const { return valid && p.x >= min.x && p.x < max.x && p.y >= min.y && p.y < max.y; }
+  };
+  CellBox cellBox(int track, int scene) const;
+
+  void pump();    // host events, pad events and the meter; frame() calls it first, the tests call it themselves
+  void frame();   // one frame of the whole window
+
+ private:
+  void handleLine(const std::string& line);
+  void note(const std::string& text);
+  std::string send(const std::string& command);
+  void notePads();   // what the audio thread decided since the last frame, into the log
+
+  // The grid's own layout, recorded by frame() and read by cellBox(): the top-left pad's origin plus the step between
+  // pads, so both use one arithmetic and neither can drift from the other.
+  ImVec2 padOrigin(int track, int scene) const;
+  float gridX_ = 0.0f, gridY_ = 0.0f;   // the top-left pad's corner (the scene column starts a step to its left)
+  float padStepX_ = 0.0f, padStepY_ = 0.0f;
+  float padW_ = 0.0f, padH_ = 0.0f;
+  int gridTracks_ = 0, gridScenes_ = 0;
+
+  HostCore& host_;
+  perform::Perform perform_;
+  double bpm_ = 120.0;          // what the tempo controls show (the transport's request)
+  std::string setFolder_;       // the folder the open set lives in; its stored audio paths resolve against it
+  int selectedTrack_ = -1;      // the pad picked last (a press selects it): the footer imports into its clip
+  int selectedScene_ = -1;
+  char importPath_[512] = "";   // the footer's path field, kept between frames
+  std::string fileCheckFor_;    // the stored path the footer's file check last ran on ("" = never)
+  int fileCheckState_ = 0;      // 0 = not checked, 1 = the file is there, 2 = it is gone
+  bool tonePlaying_ = false;
+  float level_ = 0.0f;          // the meter, fast attack and a slow decay
+  float hold_ = 0.0f;           // the peak tick, slower still
+  double lastMeter_ = 0.0;
+  std::string error_;
+  std::vector<std::string> log_;   // oldest first, at most 8
+};
+
+}  // namespace ui
+}  // namespace tp
+#endif

@@ -1,0 +1,252 @@
+// The Windows app: a plain Win32 window with a Direct3D 11 swap chain, Dear ImGui drawn into it, and the shared
+// host (engine + WASAPI audio) in the same process. There is no web view and no page: the UI is app/ui/ui.cpp,
+// compiled into every shell.
+//
+//   ThunderPerform.exe [--selftest [--seconds N] [--report FILE]] [--null-audio] [--set FILE.tpset]
+//
+// `--selftest` is the phase 0 gate without a window: the engine's test tone through the host's audio path, then the
+// silence after it, written as JSON. CI runs it (with the null output: a runner has no sound card). `--null-audio`
+// without `--selftest` opens the window with the null output, for a machine with no sound card. `--set` opens a
+// .tpset instead of the starter set; its folder is what the set's stored audio paths are relative to.
+#include <windows.h>
+
+#include <d3d11.h>
+
+#include <cstdio>
+#include <cstdlib>
+#include <string>
+
+#include "host.h"
+#include "imgui.h"
+#include "imgui_impl_dx11.h"
+#include "imgui_impl_win32.h"
+#include "ui.h"
+
+#ifndef TP_ENGINE_PIN
+#define TP_ENGINE_PIN "unknown"
+#endif
+#ifndef TP_APP_PLATFORM
+#define TP_APP_PLATFORM "unknown"
+#endif
+
+// The Win32 backend's message handler, declared at global scope exactly as imgui_impl_win32.cpp defines it (a
+// declaration inside an anonymous namespace would be a different function and would not link).
+extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND, UINT, WPARAM, LPARAM);
+
+namespace {
+
+ID3D11Device* g_device = nullptr;
+ID3D11DeviceContext* g_context = nullptr;
+IDXGISwapChain* g_swapChain = nullptr;
+ID3D11RenderTargetView* g_target = nullptr;
+bool g_swapChainOccluded = false;
+UINT g_resizeWidth = 0, g_resizeHeight = 0;
+
+std::string toUtf8(const wchar_t* s) {
+  if (!s || !*s) return std::string();
+  const int n = WideCharToMultiByte(CP_UTF8, 0, s, -1, nullptr, 0, nullptr, nullptr);
+  if (n <= 1) return std::string();
+  std::string out((size_t)n - 1, '\0');
+  WideCharToMultiByte(CP_UTF8, 0, s, -1, out.data(), n, nullptr, nullptr);
+  return out;
+}
+
+std::wstring gSetPath;   // --set FILE.tpset: the set to open in the window
+
+// Returns the process exit code when the command line asked for a headless run, -1 to open the window.
+// `--null-audio` sets *nullAudio for either kind of run: a windowless one always uses the null output, and a windowed
+// one uses it when asked, which is what showing the UI on a machine with no sound card needs (review finding #12 noted
+// the flag used to be accepted and ignored here).
+int runHeadless(int argc, wchar_t** argv, bool* nullAudio) {
+  bool selftest = false;
+  double seconds = 1.0;
+  std::string report;
+  for (int i = 1; i < argc; i++) {
+    const std::wstring a = argv[i];
+    if (a == L"--selftest") {
+      selftest = true;
+    } else if (a == L"--null-audio") {
+      *nullAudio = true;
+    } else if (a == L"--seconds" && i + 1 < argc) {
+      seconds = _wtof(argv[++i]);
+    } else if (a == L"--report" && i + 1 < argc) {
+      report = toUtf8(argv[++i]);
+    } else if (a == L"--set" && i + 1 < argc) {
+      gSetPath = argv[++i];
+    }
+  }
+  if (!selftest) return -1;
+  return tp::runSelfTest(seconds, report);
+}
+
+// ---- Direct3D 11 -----------------------------------------------------------------------------------------------
+
+bool createDevice(HWND hwnd) {
+  DXGI_SWAP_CHAIN_DESC sd{};
+  sd.BufferCount = 2;
+  sd.BufferDesc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+  sd.BufferDesc.RefreshRate.Numerator = 60;
+  sd.BufferDesc.RefreshRate.Denominator = 1;
+  // No DXGI_SWAP_CHAIN_FLAG_ALLOW_MODE_SWITCH: it exists for exclusive-fullscreen mode changes, and a windowed app that
+  // sets it only loses some of the fullscreen-optimisation paths (review finding #12).
+  sd.Flags = 0;
+  sd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+  sd.OutputWindow = hwnd;
+  sd.SampleDesc.Count = 1;
+  sd.Windowed = TRUE;
+  sd.SwapEffect = DXGI_SWAP_EFFECT_DISCARD;
+
+  const D3D_FEATURE_LEVEL levels[2] = {D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_10_0};
+  D3D_FEATURE_LEVEL got;
+  HRESULT hr = D3D11CreateDeviceAndSwapChain(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, levels, 2,
+                                             D3D11_SDK_VERSION, &sd, &g_swapChain, &g_device, &got, &g_context);
+  if (hr == DXGI_ERROR_UNSUPPORTED) {   // no GPU driver: the WARP software rasteriser still draws the app
+    hr = D3D11CreateDeviceAndSwapChain(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, levels, 2, D3D11_SDK_VERSION, &sd,
+                                       &g_swapChain, &g_device, &got, &g_context);
+  }
+  if (FAILED(hr)) return false;
+
+  ID3D11Texture2D* back = nullptr;
+  hr = g_swapChain->GetBuffer(0, IID_PPV_ARGS(&back));
+  if (FAILED(hr) || !back) return false;
+  hr = g_device->CreateRenderTargetView(back, nullptr, &g_target);
+  back->Release();
+  return SUCCEEDED(hr) && g_target != nullptr;
+}
+
+void destroyDevice() {
+  if (g_target) { g_target->Release(); g_target = nullptr; }
+  if (g_swapChain) { g_swapChain->Release(); g_swapChain = nullptr; }
+  if (g_context) { g_context->Release(); g_context = nullptr; }
+  if (g_device) { g_device->Release(); g_device = nullptr; }
+}
+
+LRESULT WINAPI wndProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
+  if (ImGui_ImplWin32_WndProcHandler(hwnd, msg, wparam, lparam)) return true;
+  switch (msg) {
+    case WM_SIZE:
+      if (wparam != SIZE_MINIMIZED) {
+        g_resizeWidth = LOWORD(lparam);
+        g_resizeHeight = HIWORD(lparam);
+      }
+      return 0;
+    case WM_SYSCOMMAND:
+      if ((wparam & 0xfff0) == SC_KEYMENU) return 0;   // no ALT menu
+      break;
+    case WM_DESTROY:
+      PostQuitMessage(0);
+      return 0;
+  }
+  return DefWindowProcW(hwnd, msg, wparam, lparam);
+}
+
+}  // namespace
+
+int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
+  int argc = 0;
+  wchar_t** argv = CommandLineToArgvW(GetCommandLineW(), &argc);
+  bool nullAudio = false;
+  const int headless = runHeadless(argc, argv, &nullAudio);
+  if (headless >= 0) {
+    LocalFree(argv);
+    return headless;
+  }
+
+  ImGui_ImplWin32_EnableDpiAwareness();
+
+  WNDCLASSEXW wc = {sizeof(wc), CS_CLASSDC, wndProc, 0, 0, instance, nullptr, nullptr, nullptr, nullptr,
+                    L"ThunderPerform", nullptr};
+  RegisterClassExW(&wc);
+  RECT area = {0, 0, 1280, 800};
+  AdjustWindowRect(&area, WS_OVERLAPPEDWINDOW, FALSE);
+  HWND hwnd = CreateWindowW(wc.lpszClassName, L"Thunder Perform", WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, CW_USEDEFAULT,
+                            area.right - area.left, area.bottom - area.top, nullptr, nullptr, instance, nullptr);
+  if (!hwnd || !createDevice(hwnd)) {
+    destroyDevice();
+    if (hwnd) DestroyWindow(hwnd);
+    UnregisterClassW(wc.lpszClassName, instance);
+    return 1;
+  }
+  ShowWindow(hwnd, SW_SHOWDEFAULT);
+  UpdateWindow(hwnd);
+
+  tp::HostOptions options;
+  options.platform = TP_APP_PLATFORM;
+  options.enginePin = TP_ENGINE_PIN;
+  options.nullAudio = nullAudio;
+  tp::HostCore host(options);
+
+  tp::ui::Display display;
+  display.d = ImGui_ImplWin32_GetDpiScaleForHwnd(hwnd);
+  display.unitsArePixels = true;
+  display.platform = TP_APP_PLATFORM;
+  display.touch = false;
+  tp::ui::init(display);
+
+  ImGui_ImplWin32_Init(hwnd);
+  ImGui_ImplDX11_Init(g_device, g_context);
+
+  tp::ui::Ui ui(host);
+  if (!gSetPath.empty()) {
+    std::string why;
+    if (!ui.loadSet(toUtf8(gSetPath.c_str()), &why)) {
+      std::fprintf(stderr, "Thunder Perform: could not open the set: %s\n", why.c_str());
+    }
+  }
+  ui.start();
+
+  const float clear[4] = {tp::ui::kBackground[0], tp::ui::kBackground[1], tp::ui::kBackground[2], 1.0f};
+  bool done = false;
+  while (!done) {
+    MSG msg;
+    while (PeekMessage(&msg, nullptr, 0, 0, PM_REMOVE)) {
+      TranslateMessage(&msg);
+      DispatchMessage(&msg);
+      if (msg.message == WM_QUIT) done = true;
+    }
+    if (done) break;
+
+    if (g_swapChainOccluded && g_swapChain->Present(0, DXGI_PRESENT_TEST) == DXGI_STATUS_OCCLUDED) {
+      Sleep(10);
+      continue;
+    }
+    g_swapChainOccluded = false;
+
+    if (g_resizeWidth && g_resizeHeight) {
+      if (g_target) { g_target->Release(); g_target = nullptr; }
+      g_swapChain->ResizeBuffers(0, g_resizeWidth, g_resizeHeight, DXGI_FORMAT_UNKNOWN, 0);
+      g_resizeWidth = g_resizeHeight = 0;
+      ID3D11Texture2D* back = nullptr;
+      g_swapChain->GetBuffer(0, IID_PPV_ARGS(&back));
+      if (back) {
+        g_device->CreateRenderTargetView(back, nullptr, &g_target);
+        back->Release();
+      }
+    }
+
+    ImGui_ImplDX11_NewFrame();
+    ImGui_ImplWin32_NewFrame();
+    ImGui::NewFrame();
+    ui.frame();
+    ImGui::Render();
+
+    // A resize whose GetBuffer/CreateRenderTargetView failed leaves no target: drawing into null would crash, and the
+    // next WM_SIZE that does produce one clears this and draws again (review finding #12).
+    if (g_target) {
+      g_context->OMSetRenderTargets(1, &g_target, nullptr);
+      g_context->ClearRenderTargetView(g_target, clear);
+      ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
+    }
+    g_swapChainOccluded = g_swapChain->Present(1, 0) == DXGI_STATUS_OCCLUDED;
+  }
+
+  host.stop();
+  ImGui_ImplDX11_Shutdown();
+  ImGui_ImplWin32_Shutdown();
+  tp::ui::shutdown();
+  destroyDevice();
+  DestroyWindow(hwnd);
+  UnregisterClassW(wc.lpszClassName, instance);
+  LocalFree(argv);
+  return 0;
+}

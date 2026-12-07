@@ -1,0 +1,141 @@
+// The phase 1 set model: a performance file (.tpset) — tempo, launch quantization, tracks, scenes, clips and the
+// grid that binds them. It is the app's own data, above the engine: the engine is handed audio and a song later, and
+// nothing here allocates on the audio thread.
+//
+// Phase 1 has audio clips without warping: a clip carries its file, its own rate and its frame count. Length in the
+// device's frames is a conversion, not a tempo change (phase 2 adds stretch and the warp markers).
+//
+// The file is JSON, written by app/session/json.h. Unknown fields are ignored on load; the defaults are what an
+// empty set has, so a set written by a later version still opens with everything it understood.
+#ifndef TP_SESSION_SESSION_H
+#define TP_SESSION_SESSION_H
+
+#include <cstdint>
+#include <string>
+#include <vector>
+
+namespace tp {
+namespace session {
+
+// The plan's launch quantization values, plus Inherit for a clip that follows the set's setting. `beats` is the
+// grid in quarter notes, in 4/4: none = 0, a 1/16 = 0.25, a 1/8 = 0.5, a 1/4 = 1, a 1/2 = 2, a bar = 4.
+enum class Quantize { Inherit = -1, None = 0, Sixteenth, Eighth, Quarter, Half, Bar1, Bar2, Bar4, Bar8 };
+
+// A set's bounds, in one place: the engine's mixer has 32 tracks (mix.h, THUNDER_LIVE_TRACKS), and 256 scenes keeps a
+// grid sensible. The launcher's fixed per-track arrays are sized by kMaxTracks too.
+constexpr int kMaxTracks = 32;
+constexpr int kMaxScenes = 256;
+
+// A clip file's rate, in one place: the set's validator, the .tpset reader and clip import (audiofile.h) all refuse
+// the same range, so a file cannot be imported into a clip that could not then be saved.
+constexpr int kMinRate = 8000;
+constexpr int kMaxRate = 384000;
+
+const char* quantizeName(Quantize q);
+bool parseQuantize(const std::string& text, Quantize* out);
+double quantizeBeats(Quantize q);   // 0 for None and Inherit
+
+enum class LaunchMode { Trigger, Gate, Toggle, Repeat };
+const char* launchModeName(LaunchMode m);
+bool parseLaunchMode(const std::string& text, LaunchMode* out);
+
+enum class CrossfaderAssign { Off, A, B };
+const char* crossfaderAssignName(CrossfaderAssign a);
+bool parseCrossfaderAssign(const std::string& text, CrossfaderAssign* out);
+
+enum class CrossfaderCurve { Smooth, ConstantPower, Sharp };
+const char* crossfaderCurveName(CrossfaderCurve c);
+bool parseCrossfaderCurve(const std::string& text, CrossfaderCurve* out);
+// The gains of sides A and B at `position` (0 = A, 1 = B), each 0 .. 1.
+void crossfaderGains(double position, CrossfaderCurve curve, double* a, double* b);
+
+struct Track {
+  std::string name;
+  int volume = 224;          // the engine's mixer scale (mix.h: 0 .. 255, 224 = 0 dB)
+  int pan = 128;             // 0 .. 255, 128 = centre
+  bool mute = false;
+  bool solo = false;
+  CrossfaderAssign crossfader = CrossfaderAssign::Off;
+};
+
+struct Scene {
+  std::string name;
+  std::string color = "#6b7280";
+};
+
+struct Clip {
+  std::string name;
+  std::string color = "#ffb020";
+  std::string audio;         // the file, relative to the set's media folder ("media/sweep.wav"; empty until imported)
+  int64_t frames = 0;        // frames in the file, at `rate`
+  int rate = 48000;          // the file's own rate
+  double gainDb = 0.0;
+  Quantize quantize = Quantize::Inherit;   // per-clip override (plan section 4)
+  LaunchMode mode = LaunchMode::Trigger;
+  bool legato = false;
+  bool loop = true;          // a playing clip restarts at its own length (decision 23); off: it plays once, to its end
+
+  // The clip's length in the device's frames (no warping: a rate conversion only). 0 when it has no audio.
+  int64_t lengthFrames(int deviceRate) const;
+};
+
+enum class CellKind { Empty, Clip, Stop };
+
+struct Cell {
+  CellKind kind = CellKind::Empty;
+  int clip = -1;             // index into Set::clips for CellKind::Clip
+};
+
+struct Set {
+  std::string name = "Untitled";
+  double bpm = 120.0;
+  Quantize quantize = Quantize::Bar1;
+  std::vector<Track> tracks;
+  std::vector<Scene> scenes;
+  std::vector<Clip> clips;
+  std::vector<Cell> cells;   // tracks x scenes, row per track (track * scenes + scene)
+  int masterVolume = 224;
+  double crossfader = 0.0;   // 0 = side A, 1 = side B
+  CrossfaderCurve crossfaderCurve = CrossfaderCurve::ConstantPower;
+
+  // A new empty set: 8 tracks (the plan's phone grid) and 8 scenes (its unfolded 8x8), every cell empty.
+  void reset(int trackCount = 8, int sceneCount = 8);
+
+  bool valid(std::string* error = nullptr) const;
+
+  int trackCount() const { return (int)tracks.size(); }
+  int sceneCount() const { return (int)scenes.size(); }
+  bool inGrid(int track, int scene) const;
+
+  const Cell& cell(int track, int scene) const;   // an out-of-range read is Empty
+  void setCell(int track, int scene, Cell cell);
+  int clipAt(int track, int scene) const;          // -1 unless the cell holds a clip
+  void setStopCell(int track, int scene);
+
+  int addClip(int track, int scene, Clip clip);    // returns the clip's index, or -1 if the cell is out of range
+  const Clip* clip(int index) const;
+  Clip* clip(int index);
+
+  // The quantize a clip launches with: its own, or the set's when it inherits.
+  Quantize effectiveQuantize(int clipIndex) const;
+};
+
+// The set the app opens: four tracks and four scenes of named clips, so the grid has something to press before clip
+// import lands (and a shot of the app shows the launcher, not an empty grid). The clips have no audio file yet —
+// `audio` is empty — and `frames` is one bar at 120 BPM and 48 kHz, a nominal length the scheduler can loop and stop
+// at until a real file sets it. The fourth scene is each track's stop cell.
+Set starterSet();
+
+// The file: {"format":"thunder-perform-set","version":1,...}. Reading accepts a bare object with the same fields;
+// an unknown format or a newer major version is refused with a reason.
+std::string toJson(const Set& set);
+bool fromJson(const std::string& text, Set* out, std::string* error = nullptr);
+// Writes the set. A set that valid() refuses is refused here too, before the file is touched: writing it would put a
+// non-finite tempo, crossfader or gain on disk as nan/inf, and JSON has no such literal, so the file could never be
+// read back. A refused save never creates or truncates the file.
+bool saveSet(const Set& set, const std::string& path, std::string* error = nullptr);
+bool loadSet(const std::string& path, Set* out, std::string* error = nullptr);
+
+}  // namespace session
+}  // namespace tp
+#endif

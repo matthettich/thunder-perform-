@@ -1,0 +1,388 @@
+// The UI's own test: the native window is built headlessly (ImGui with no renderer backend: the frames are built
+// and thrown away) and driven the way a finger would drive it — the audio starts, the tone button toggles the engine's
+// test tone, the tempo moves, the log fills, and the last section presses a pad with real mouse input: a position, a
+// button down, a frame, a button up, a frame, aimed at the rectangle the UI says it drew (Ui::cellBox). That last one
+// is the grid's own click handling — the release of a gate clip stopping it — which calling Perform::press cannot
+// prove. No display, no GPU, no window on a CI runner.
+#include <chrono>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <filesystem>
+#include <string>
+#include <thread>
+#include <vector>
+
+#include "host.h"
+#include "imgui.h"
+#include "transport.h"   // the session's tempo range: what the UI has to clamp to
+#include "ui.h"
+
+namespace {
+
+int failures = 0;
+
+void check(bool ok, const std::string& what) {
+  std::printf("%s  %s\n", ok ? "ok  " : "FAIL", what.c_str());
+  if (!ok) failures++;
+}
+
+void frame(tp::ui::Ui& ui, int count = 1) {
+  ImGuiIO& io = ImGui::GetIO();
+  for (int i = 0; i < count; i++) {
+    io.DeltaTime = 1.0f / 60.0f;
+    ImGui::NewFrame();
+    ui.frame();
+    ImGui::Render();
+  }
+}
+
+// A real WAV on disk — 16-bit mono silence, 48000 frames a second — because the import path is the same one a user's
+// file takes: a header is read, the clip takes the file's length, and a missing file is refused.
+void writeWav(const std::string& path, int frames48k) {
+  std::vector<unsigned char> v;
+  auto put16 = [&v](unsigned x) { v.push_back((unsigned char)(x & 0xff)); v.push_back((unsigned char)((x >> 8) & 0xff)); };
+  auto put32 = [&v](uint32_t x) { for (int i = 0; i < 4; i++) v.push_back((unsigned char)((x >> (8 * i)) & 0xff)); };
+  auto tag = [&v](const char* t) { v.insert(v.end(), t, t + 4); };
+  const uint32_t dataBytes = (uint32_t)(frames48k * 2);
+  tag("RIFF");
+  put32(36 + dataBytes);
+  tag("WAVE");
+  tag("fmt ");
+  put32(16);
+  put16(1);        // PCM
+  put16(1);        // mono
+  put32(48000);
+  put32(48000 * 2);
+  put16(2);
+  put16(16);
+  tag("data");
+  put32(dataBytes);
+  v.insert(v.end(), dataBytes, 0);
+  std::FILE* f = std::fopen(path.c_str(), "wb");
+  if (f) {
+    std::fwrite(v.data(), 1, v.size(), f);
+    std::fclose(f);
+  }
+}
+
+}  // namespace
+
+int main() {
+  tp::HostOptions options;
+  options.nullAudio = true;
+  options.platform = "test";
+  options.enginePin = "test";
+  tp::HostCore host(options);
+
+  // ---- the display scaling (review finding #1): the atlas is points x d device pixels, once
+  // On macOS the window's coordinates are points and the framebuffer is `d` times bigger, so the atlas is built at
+  // `d` and drawn at 1/d. On Windows and Android the coordinates are already pixels, so the atlas is the coordinate
+  // size. Both want 15 px * d; multiplying S() by the density a second time asked for 15 px * d * d.
+  {
+    tp::ui::Display mac;
+    mac.d = 2.0f;
+    mac.unitsArePixels = false;
+    mac.platform = "test";
+    tp::ui::init(mac);
+    ImGuiIO& m = ImGui::GetIO();
+    m.Fonts->Build();   // the atlas carries each font's pixel size; it is known once it is built
+    check(m.FontGlobalScale == 0.5f, "a points display draws the atlas at 1/d");
+    const std::string sizes = "fonts: " + std::to_string(m.Fonts->Fonts.Size) + " -> " +
+                              std::to_string(m.Fonts->Fonts[0]->FontSize) + " px, " +
+                              std::to_string(m.Fonts->Fonts[1]->FontSize) + " px";
+    check(m.Fonts->Fonts.Size == 2 && m.Fonts->Fonts[0]->FontSize == 30.0f && m.Fonts->Fonts[1]->FontSize == 54.0f,
+          "a 15 pt body and a 27 pt heading are a 30 px and a 54 px atlas at d=2 (" + sizes + ")");
+  }
+  {
+    tp::ui::Display win;
+    win.d = 2.0f;
+    win.unitsArePixels = true;
+    win.platform = "test";
+    tp::ui::init(win);
+    ImGuiIO& w = ImGui::GetIO();
+    w.Fonts->Build();
+    check(w.FontGlobalScale == 1.0f, "a pixels display draws the atlas as it is");
+    const std::string sizes = "fonts: " + std::to_string(w.Fonts->Fonts.Size) + " -> " +
+                              std::to_string(w.Fonts->Fonts[0]->FontSize) + " px, " +
+                              std::to_string(w.Fonts->Fonts[1]->FontSize) + " px";
+    check(w.Fonts->Fonts.Size == 2 && w.Fonts->Fonts[0]->FontSize == 30.0f && w.Fonts->Fonts[1]->FontSize == 54.0f,
+          "and asks for 15 px x d, not 15 px x d x d (" + sizes + ")");
+  }
+
+  tp::ui::Display display;
+  display.d = 1.0f;
+  display.unitsArePixels = true;
+  display.platform = "linux";
+  display.touch = false;
+  tp::ui::init(display);
+
+  ImGuiIO& io = ImGui::GetIO();
+  io.DisplaySize = ImVec2(1280, 800);
+  // A renderer backend would build the atlas and hand out a texture id in its first NewFrame; there is none here.
+  io.Fonts->Build();
+  io.Fonts->SetTexID((ImTextureID)(intptr_t)1);
+
+  tp::ui::Ui ui(host);
+  ui.start();
+  check(host.running(), "the UI starts the audio");
+  check(host.sampleRate() > 0, "the host reports the device's sample rate");
+
+  frame(ui, 3);
+  // The null output paces itself like a device: the first block arrives a moment after the device opens.
+  for (int i = 0; i < 40 && host.frames() == 0; i++) {
+    frame(ui);
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  }
+  check(host.frames() > 0, "frames reach the engine's audio path");
+
+  bool sawHello = false;
+  for (const std::string& line : ui.log()) {
+    if (line.find("\"t\":\"hello\"") != std::string::npos) sawHello = true;
+  }
+  check(sawHello, "the host's hello line reached the log");
+
+  ui.toggleTone();
+  check(ui.tonePlaying(), "the tone button starts the test tone" + (ui.error().empty() ? std::string() : ": " + ui.error()));
+  for (int i = 0; i < 20; i++) {
+    frame(ui);
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+  const int64_t playingFrames = host.frames();
+  check(playingFrames > 0, "the engine renders while the tone plays");
+
+  ui.setBpm(200);
+  check(ui.bpm() == 200.0, "the tempo moves");
+  ui.setBpm(500);
+  check(ui.bpm() == tp::session::kMaxBpm, "the UI clamps to the session's range (400), not 240");
+  ui.setBpm(10);
+  check(ui.bpm() == tp::session::kMinBpm, "and to its floor (20), not 40");
+  ui.setBpm(200);
+  check(ui.error().empty(), "no error from the tempo command");
+
+  ui.toggleTone();
+  frame(ui, 3);
+  check(!ui.tonePlaying(), "the tone button stops the test tone");
+
+  // ---- the grid: a press is the performance's, and the launch comes back into the log with its frame
+  {
+    ui.setBpm(400);   // a bar is 600 ms at 400 BPM: the press lands inside this test's patience
+    std::string why;
+    const int64_t at = ui.perform().press(0, 0, &why);
+    check(at >= 0, "a press on the grid is accepted" + (why.empty() ? std::string() : ": " + why));
+    const int64_t framesBefore = host.frames();
+    for (int i = 0; i < 400 && !ui.perform().trackPlaying(0); i++) {
+      frame(ui);
+      std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    check(host.frames() > framesBefore, "the audio clock runs while the grid waits for its boundary");
+    check(ui.perform().trackPlaying(0), "the pad lights when the launch lands");
+    check(ui.perform().playingClip(0) == 0, "with the clip the cell holds");
+    // The launch lands between two UI frames as often as not: the pad lights from a published atomic, the log line
+    // comes from the pad ring, which the next pump drains. Two frames is the UI's own delay, not a missing event.
+    frame(ui, 2);
+    bool sawLaunch = false;
+    for (const std::string& line : ui.log()) {
+      if (line.find("DRUMS / Intro Beat @") != std::string::npos) sawLaunch = true;
+    }
+    check(sawLaunch, "and the launch is in the log with its frame");
+    check(ui.perform().padEventsDropped() == 0, "no pad event was dropped");
+  }
+
+  check(!ui.log().empty(), "the log has the commands in it");
+
+  // ---- the host stopped underneath the UI: Android's pause destroys the engine (review finding #6)
+  ui.toggleTone();
+  check(ui.tonePlaying(), "the tone plays again before the host is stopped");
+  host.stop();
+  ui.onHostStopped();
+  check(!ui.tonePlaying(), "a host stop puts the tone back to off instead of a stale ON");
+
+  // ---- a real mouse press on a pad: the grid's own click handling, not Perform::press
+  //
+  // The section above presses through the performance, which proves the timing but not the grid. This one drives
+  // ImGui's input the way a platform backend does — a position, a button down, a frame; a button up, another frame —
+  // and asks the UI where it drew the pad (Ui::cellBox) instead of repeating the layout arithmetic here. The clock is
+  // anchored offline, so the blocks below are this thread's and every frame is exact.
+  {
+    using tp::session::Clip;
+    using tp::session::LaunchMode;
+
+    tp::session::Set set;
+    set.reset(2, 2);
+    set.name = "pointer";
+    set.bpm = 120.0;
+    set.quantize = tp::session::Quantize::Bar1;
+    Clip gate;
+    gate.name = "hold me";
+    gate.frames = 96000;
+    gate.rate = 48000;
+    gate.mode = LaunchMode::Gate;
+    const int gateClip = set.addClip(1, 0, gate);
+    set.setStopCell(0, 1);
+
+    tp::ui::Ui pointer(host, set);
+    pointer.perform().anchorClock(48000, 120.0);
+    frame(pointer);   // one frame, so the grid has a layout to ask about
+
+    const tp::ui::Ui::CellBox box = pointer.cellBox(1, 0);
+    check(box.valid && box.max.x > box.min.x && box.max.y > box.min.y,
+          "the UI says where it drew a pad, so a test can aim at it");
+    const ImVec2 middle((box.min.x + box.max.x) * 0.5f, (box.min.y + box.max.y) * 0.5f);
+    check(box.contains(middle), "and the middle of that box is inside it");
+
+    ImGuiIO& in = ImGui::GetIO();
+    in.AddMousePosEvent(middle.x, middle.y);
+    frame(pointer);   // the pointer moves over the pad
+    in.AddMouseButtonEvent(0, true);
+    frame(pointer);   // and presses it
+
+    check(pointer.perform().trackQueued(1), "a mouse press on the pad queues its launch");
+    check(pointer.perform().queuedClip(1) == gateClip, "and it is the clip the cell holds");
+    check(!pointer.perform().trackPlaying(1), "nothing plays before the boundary");
+    check(pointer.error().empty(), "the grid's own press reported no error");
+
+    auto run = [&](int blocks) {
+      for (int i = 0; i < blocks; i++) pointer.perform().advanceBlock(pointer.perform().frame(), 128);
+    };
+    std::vector<tp::perform::PadEvent> pads;
+    auto drain = [&]() {
+      tp::perform::PadEvent events[16];
+      const int n = pointer.perform().drainPadEvents(events, 16);
+      for (int i = 0; i < n; i++) pads.push_back(events[i]);
+    };
+
+    run(2);   // the first block of the bar
+    drain();
+    check(pointer.perform().trackPlaying(1), "the press landed and the track plays");
+    bool launchedAtZero = false;
+    for (const tp::perform::PadEvent& e : pads) {
+      if (e.kind == tp::session::Launcher::EventKind::Launch && e.track == 1 && e.clip == gateClip && e.frame == 0) {
+        launchedAtZero = true;
+      }
+    }
+    check(launchedAtZero, "on the bar line the press named (frame 0 of a fresh clock)");
+
+    // The finger comes up: a gate stops at its next line, which is the next bar, 96000 frames at this tempo. A release
+    // is not a queued change the grid could show yet — it cannot be undone, and the scheduler has not seen it — so the
+    // pad reads playing and not queued until the audio thread has applied it.
+    in.AddMouseButtonEvent(0, false);
+    frame(pointer);
+    check(pointer.perform().trackPlaying(1) && !pointer.perform().trackQueued(1),
+          "letting go is not a queued change until the scheduler has seen it");
+
+    run(1);
+    drain();
+    check(pointer.perform().trackQueued(1) && pointer.perform().queuedClip(1) == -1,
+          "one block later the gate's stop is queued, and the queued entry is a stop, not a clip");
+
+    for (int i = 0; i < 1000 && pointer.perform().trackPlaying(1); i++) run(1);
+    pads.clear();
+    drain();
+    check(!pointer.perform().trackPlaying(1), "and the gate is silent at the bar line");
+    bool stoppedAtBar = false;
+    for (const tp::perform::PadEvent& e : pads) {
+      if (e.kind == tp::session::Launcher::EventKind::Stop && e.track == 1 && e.frame == 96000) stoppedAtBar = true;
+    }
+    check(stoppedAtBar, "with its stop reported at frame 96000");
+    check(pointer.perform().frameMismatches() == 0, "and the clock never left the block's timeline");
+  }
+
+  // ---- loading a set from disk: what a shell's --set does (Perform::loadSet, the folder kept for stored paths)
+  {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    const fs::path dir = fs::temp_directory_path(ec) / "tp-ui-import-test";
+    fs::remove_all(dir, ec);
+    fs::create_directories(dir / "media", ec);
+
+    tp::session::Set diskSet;
+    diskSet.reset(2, 2);
+    diskSet.name = "disk";
+    diskSet.bpm = 100.0;
+    tp::session::Clip dc;
+    dc.name = "from disk";
+    dc.frames = 48000;
+    dc.rate = 48000;
+    diskSet.addClip(0, 0, dc);
+    const std::string setPath = (dir / "show.tpset").string();
+    std::string why;
+    const bool saved = tp::session::saveSet(diskSet, setPath, &why);
+    check(saved, "the test writes a set to disk" + (why.empty() ? std::string() : ": " + why));
+
+    tp::ui::Ui fromDisk(host);
+    check(fromDisk.setFolder().empty(), "a starter-set UI has no folder");
+    const bool loaded = fromDisk.loadSet(setPath, &why);
+    check(loaded, "the set on disk loads the way --set loads it" + (why.empty() ? std::string() : ": " + why));
+    check(fromDisk.setFolder() == dir.string(), "and the folder it lives in is kept for its stored paths");
+    check(fromDisk.perform().set().name == "disk" && fromDisk.perform().set().trackCount() == 2,
+          "the loaded set is the open one");
+    check(!fromDisk.loadSet((dir / "nope.tpset").string(), &why), "a missing set is refused");
+    check(!why.empty() && !fromDisk.error().empty(), "with the reason said out loud");
+    check(fromDisk.perform().set().name == "disk", "and the set that was open stays open");
+
+    // ---- the import footer's call: the file goes into the pad picked last
+    writeWav((dir / "media" / "loop.wav").string(), 24000);   // half a second at 48 kHz mono
+
+    tp::session::Set set;
+    set.reset(2, 2);
+    set.name = "import";
+    set.bpm = 120.0;
+    tp::session::Clip clip;
+    clip.name = "loop";
+    clip.frames = 48000;   // the starter-set placeholder: the import must overwrite it with the file's length
+    clip.rate = 48000;
+    const int clipIndex = set.addClip(0, 0, clip);
+
+    tp::ui::Ui imp(host, set, dir.string());
+    imp.perform().anchorClock(48000, 120.0);
+    frame(imp);
+
+    check(!imp.importSelected((dir / "media" / "loop.wav").string(), &why),
+          "an import with no pad picked is refused before any file is touched");
+    check(!why.empty(), "and says so");
+
+    // pick the pad with a real mouse press, the way the footer's user does
+    const tp::ui::Ui::CellBox box = imp.cellBox(0, 0);
+    check(box.valid, "the pad to import into is where the UI drew it");
+    const ImVec2 middle((box.min.x + box.max.x) * 0.5f, (box.min.y + box.max.y) * 0.5f);
+    ImGuiIO& in = ImGui::GetIO();
+    in.AddMousePosEvent(middle.x, middle.y);
+    frame(imp);
+    in.AddMouseButtonEvent(0, true);
+    frame(imp);
+    in.AddMouseButtonEvent(0, false);
+    frame(imp);
+
+    const bool imported = imp.importSelected((dir / "media" / "loop.wav").string(), &why);
+    check(imported, "the import lands in the picked pad" + (why.empty() ? std::string() : ": " + why));
+    const tp::session::Clip* now = imp.perform().set().clip(clipIndex);
+    check(now && now->frames == 24000 && now->rate == 48000,
+          "the clip takes the file's length and rate, not the placeholder's");
+    check(now && now->audio == "media/loop.wav",
+          "and the set stores the path relative to its folder (" + (now ? now->audio : std::string("?")) + ")");
+
+    check(!imp.importSelected((dir / "media" / "gone.wav").string(), &why), "a file that is not there is refused");
+    check(!why.empty(), "with a reason to show");
+    check(imp.perform().set().clip(clipIndex)->frames == 24000,
+          "and the clip keeps the length the last good file gave it");
+
+    // an empty cell picks as a pad but holds no clip to import into
+    const tp::ui::Ui::CellBox empty = imp.cellBox(1, 1);
+    in.AddMousePosEvent((empty.min.x + empty.max.x) * 0.5f, (empty.min.y + empty.max.y) * 0.5f);
+    frame(imp);
+    in.AddMouseButtonEvent(0, true);
+    frame(imp);
+    in.AddMouseButtonEvent(0, false);
+    frame(imp);
+    check(!imp.importSelected((dir / "media" / "loop.wav").string(), &why),
+          "a picked pad with no clip holds no import either");
+
+    fs::remove_all(dir, ec);
+  }
+
+  tp::ui::shutdown();
+
+  std::printf("%s\n", failures == 0 ? "PASS" : "FAIL");
+  return failures == 0 ? 0 : 1;
+}

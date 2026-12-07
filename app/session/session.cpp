@@ -1,0 +1,561 @@
+#include "session.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <fstream>
+#include <sstream>
+
+#include "json.h"
+#include "transport.h"   // kMinBpm/kMaxBpm: the set's tempo range and the transport's are one pair
+
+namespace tp {
+namespace session {
+namespace {
+
+int clampInt(double v, int lo, int hi) {
+  if (!std::isfinite(v)) return lo;
+  const double r = std::floor(v + 0.5);
+  return r < lo ? lo : r > hi ? hi : (int)r;
+}
+
+std::string textOr(const json::Value* v, const std::string& fallback) { return v ? v->text(fallback) : fallback; }
+double numOr(const json::Value* v, double fallback) { return v ? v->num(fallback) : fallback; }
+bool flagOr(const json::Value* v, bool fallback) { return v ? v->flag(fallback) : fallback; }
+
+}  // namespace
+
+const char* quantizeName(Quantize q) {
+  switch (q) {
+    case Quantize::Inherit: return "inherit";
+    case Quantize::None: return "none";
+    case Quantize::Sixteenth: return "1/16";
+    case Quantize::Eighth: return "1/8";
+    case Quantize::Quarter: return "1/4";
+    case Quantize::Half: return "1/2";
+    case Quantize::Bar1: return "1bar";
+    case Quantize::Bar2: return "2bars";
+    case Quantize::Bar4: return "4bars";
+    case Quantize::Bar8: return "8bars";
+  }
+  return "1bar";
+}
+
+bool parseQuantize(const std::string& text, Quantize* out) {
+  static const Quantize all[] = {Quantize::Inherit, Quantize::None, Quantize::Sixteenth, Quantize::Eighth,
+                                 Quantize::Quarter, Quantize::Half, Quantize::Bar1, Quantize::Bar2,
+                                 Quantize::Bar4, Quantize::Bar8};
+  for (Quantize q : all) {
+    if (text == quantizeName(q)) {
+      if (out) *out = q;
+      return true;
+    }
+  }
+  return false;
+}
+
+double quantizeBeats(Quantize q) {
+  switch (q) {
+    case Quantize::Sixteenth: return 0.25;
+    case Quantize::Eighth: return 0.5;
+    case Quantize::Quarter: return 1.0;
+    case Quantize::Half: return 2.0;
+    case Quantize::Bar1: return 4.0;
+    case Quantize::Bar2: return 8.0;
+    case Quantize::Bar4: return 16.0;
+    case Quantize::Bar8: return 32.0;
+    case Quantize::None:
+    case Quantize::Inherit: return 0.0;
+  }
+  return 0.0;
+}
+
+const char* launchModeName(LaunchMode m) {
+  switch (m) {
+    case LaunchMode::Trigger: return "trigger";
+    case LaunchMode::Gate: return "gate";
+    case LaunchMode::Toggle: return "toggle";
+    case LaunchMode::Repeat: return "repeat";
+  }
+  return "trigger";
+}
+
+bool parseLaunchMode(const std::string& text, LaunchMode* out) {
+  static const LaunchMode all[] = {LaunchMode::Trigger, LaunchMode::Gate, LaunchMode::Toggle, LaunchMode::Repeat};
+  for (LaunchMode m : all) {
+    if (text == launchModeName(m)) {
+      if (out) *out = m;
+      return true;
+    }
+  }
+  return false;
+}
+
+const char* crossfaderAssignName(CrossfaderAssign a) {
+  switch (a) {
+    case CrossfaderAssign::Off: return "off";
+    case CrossfaderAssign::A: return "a";
+    case CrossfaderAssign::B: return "b";
+  }
+  return "off";
+}
+
+bool parseCrossfaderAssign(const std::string& text, CrossfaderAssign* out) {
+  static const CrossfaderAssign all[] = {CrossfaderAssign::Off, CrossfaderAssign::A, CrossfaderAssign::B};
+  for (CrossfaderAssign a : all) {
+    if (text == crossfaderAssignName(a)) {
+      if (out) *out = a;
+      return true;
+    }
+  }
+  return false;
+}
+
+const char* crossfaderCurveName(CrossfaderCurve c) {
+  switch (c) {
+    case CrossfaderCurve::Smooth: return "smooth";
+    case CrossfaderCurve::ConstantPower: return "constant-power";
+    case CrossfaderCurve::Sharp: return "sharp";
+  }
+  return "constant-power";
+}
+
+bool parseCrossfaderCurve(const std::string& text, CrossfaderCurve* out) {
+  static const CrossfaderCurve all[] = {CrossfaderCurve::Smooth, CrossfaderCurve::ConstantPower,
+                                        CrossfaderCurve::Sharp};
+  for (CrossfaderCurve c : all) {
+    if (text == crossfaderCurveName(c)) {
+      if (out) *out = c;
+      return true;
+    }
+  }
+  return false;
+}
+
+void crossfaderGains(double position, CrossfaderCurve curve, double* a, double* b) {
+  const double t = std::min(1.0, std::max(0.0, std::isfinite(position) ? position : 0.0));
+  double ga = 1.0 - t, gb = t;
+  switch (curve) {
+    case CrossfaderCurve::Smooth: {
+      // Smoothstep: flat at both ends, no corner in the middle.
+      const double s = t * t * (3.0 - 2.0 * t);
+      ga = 1.0 - s;
+      gb = s;
+      break;
+    }
+    case CrossfaderCurve::ConstantPower:
+      // cos/sin: ga^2 + gb^2 == 1 at every position, the usual equal-power law.
+      ga = std::cos(t * 3.14159265358979323846 * 0.5);
+      gb = std::sin(t * 3.14159265358979323846 * 0.5);
+      break;
+    case CrossfaderCurve::Sharp:
+      // A hard cut at the centre: the DJ switch, not a blend.
+      ga = t < 0.5 ? 1.0 : 0.0;
+      gb = t < 0.5 ? 0.0 : 1.0;
+      break;
+  }
+  if (a) *a = ga;
+  if (b) *b = gb;
+}
+
+int64_t Clip::lengthFrames(int deviceRate) const {
+  if (frames <= 0 || rate <= 0 || deviceRate <= 0) return 0;
+  const long double n = (long double)frames * (long double)deviceRate / (long double)rate;
+  if (n > 9.0e15L) return 0;   // decades of audio: a corrupt file, not a clip
+  return (int64_t)std::llround(n);
+}
+
+void Set::reset(int trackCount, int sceneCount) {
+  trackCount = std::min(kMaxTracks, std::max(1, trackCount));
+  sceneCount = std::min(kMaxScenes, std::max(1, sceneCount));
+  name = "Untitled";
+  bpm = 120.0;
+  quantize = Quantize::Bar1;
+  masterVolume = 224;
+  crossfader = 0.0;
+  crossfaderCurve = CrossfaderCurve::ConstantPower;
+  tracks.assign((size_t)trackCount, Track());
+  for (int i = 0; i < trackCount; i++) tracks[(size_t)i].name = "Track " + std::to_string(i + 1);
+  scenes.assign((size_t)sceneCount, Scene());
+  for (int i = 0; i < sceneCount; i++) scenes[(size_t)i].name = "Scene " + std::to_string(i + 1);
+  clips.clear();
+  cells.assign((size_t)(trackCount * sceneCount), Cell());
+}
+
+Set starterSet() {
+  // The demo the app opens with (session.h). Names and colours only: nothing here has audio yet, and the grid says so
+  // by drawing a clip that was never imported in a dimmer ink.
+  struct Row {
+    const char* track;
+    const char* color;
+    const char* clips[3];
+  };
+  static const Row rows[4] = {
+      {"DRUMS", "#ffb020", {"Intro Beat", "Four Floor", "Break"}},
+      {"BASS", "#4ade80", {"Sub Intro", "Rolling Bass", "Bass Drop"}},
+      {"KEYS", "#60a5fa", {"Pad Swell", "Stabs", "Chord Wash"}},
+      {"VOX", "#f472b6", {"Vox Chop", "Hook", "Vox Out"}},
+  };
+  static const char* const scenes[4] = {"INTRO", "GROOVE", "BREAK", "OUTRO"};
+
+  Set set;
+  set.reset(4, 4);
+  set.name = "First Set";
+  for (int s = 0; s < 4; s++) set.scenes[(size_t)s].name = scenes[s];
+  for (int t = 0; t < 4; t++) {
+    set.tracks[(size_t)t].name = rows[t].track;
+    set.tracks[(size_t)t].crossfader = t < 2 ? CrossfaderAssign::A : CrossfaderAssign::B;
+    for (int s = 0; s < 3; s++) {
+      Clip clip;
+      clip.name = rows[t].clips[s];
+      clip.color = rows[t].color;
+      clip.frames = 96000;   // one bar at 120 BPM and 48 kHz; the file will set the real length
+      clip.rate = 48000;
+      set.addClip(t, s, clip);
+    }
+    set.setStopCell(t, 3);
+  }
+  return set;
+}
+
+bool Set::valid(std::string* error) const {
+  auto bad = [&](const std::string& why) {
+    if (error) *error = why;
+    return false;
+  };
+  if (!std::isfinite(bpm) || bpm < kMinBpm || bpm > kMaxBpm) return bad("the tempo must be 20 .. 400 BPM");
+  if (quantize == Quantize::Inherit) return bad("the set's quantize cannot be \"inherit\"");
+  if (tracks.empty() || tracks.size() > (size_t)kMaxTracks) return bad("1 .. 32 tracks");
+  if (scenes.empty() || scenes.size() > (size_t)kMaxScenes) return bad("1 .. 256 scenes");
+  if (cells.size() != tracks.size() * scenes.size()) return bad("the grid is not tracks x scenes");
+  if (masterVolume < 0 || masterVolume > 255) return bad("the master volume must be 0 .. 255");
+  if (!std::isfinite(crossfader) || crossfader < 0.0 || crossfader > 1.0) return bad("the crossfader is 0 .. 1");
+  for (size_t i = 0; i < tracks.size(); i++) {
+    const Track& t = tracks[i];
+    if (t.volume < 0 || t.volume > 255) return bad("track " + std::to_string(i) + ": the volume must be 0 .. 255");
+    if (t.pan < 0 || t.pan > 255) return bad("track " + std::to_string(i) + ": the pan must be 0 .. 255");
+  }
+  for (size_t i = 0; i < clips.size(); i++) {
+    const Clip& c = clips[i];
+    if (c.frames < 0) return bad("clip " + std::to_string(i) + ": a negative length");
+    if (c.rate < kMinRate || c.rate > kMaxRate) return bad("clip " + std::to_string(i) + ": the rate is out of range");
+    if (!std::isfinite(c.gainDb)) return bad("clip " + std::to_string(i) + ": the gain is not finite");
+  }
+  std::vector<bool> seen(clips.size(), false);
+  for (size_t i = 0; i < cells.size(); i++) {
+    const Cell& c = cells[i];
+    if (c.kind == CellKind::Stop) {
+      if (c.clip != -1) return bad("a stop slot names a clip");
+      continue;
+    }
+    if (c.kind == CellKind::Empty) {
+      if (c.clip != -1) return bad("an empty slot names a clip");
+      continue;
+    }
+    if (c.clip < 0 || (size_t)c.clip >= clips.size()) return bad("a grid slot names a clip that does not exist");
+    if (seen[(size_t)c.clip]) return bad("clip " + std::to_string(c.clip) + " is in more than one slot");
+    seen[(size_t)c.clip] = true;
+  }
+  if (error) error->clear();
+  return true;
+}
+
+bool Set::inGrid(int track, int scene) const {
+  return track >= 0 && track < trackCount() && scene >= 0 && scene < sceneCount();
+}
+
+const Cell& Set::cell(int track, int scene) const {
+  static const Cell empty;
+  if (!inGrid(track, scene)) return empty;
+  return cells[(size_t)track * scenes.size() + (size_t)scene];
+}
+
+void Set::setCell(int track, int scene, Cell c) {
+  if (!inGrid(track, scene)) return;
+  cells[(size_t)track * scenes.size() + (size_t)scene] = c;
+}
+
+int Set::clipAt(int track, int scene) const {
+  const Cell& c = cell(track, scene);
+  return c.kind == CellKind::Clip ? c.clip : -1;
+}
+
+void Set::setStopCell(int track, int scene) {
+  Cell c;
+  c.kind = CellKind::Stop;
+  setCell(track, scene, c);
+}
+
+int Set::addClip(int track, int scene, Clip clip) {
+  if (!inGrid(track, scene)) return -1;
+  clips.push_back(std::move(clip));
+  Cell c;
+  c.kind = CellKind::Clip;
+  c.clip = (int)clips.size() - 1;
+  setCell(track, scene, c);
+  return c.clip;
+}
+
+const Clip* Set::clip(int index) const {
+  return index >= 0 && (size_t)index < clips.size() ? &clips[(size_t)index] : nullptr;
+}
+
+Clip* Set::clip(int index) {
+  return index >= 0 && (size_t)index < clips.size() ? &clips[(size_t)index] : nullptr;
+}
+
+Quantize Set::effectiveQuantize(int clipIndex) const {
+  const Clip* c = clip(clipIndex);
+  if (!c || c->quantize == Quantize::Inherit) return quantize;
+  return c->quantize;
+}
+
+std::string toJson(const Set& set) {
+  json::Value root = json::Value::objectOf();
+  root.set("format", json::Value::of(std::string("thunder-perform-set")));
+  root.set("version", json::Value::of(1));
+  root.set("name", json::Value::of(set.name));
+  root.set("bpm", json::Value::of(set.bpm));
+  root.set("quantize", json::Value::of(std::string(quantizeName(set.quantize))));
+
+  json::Value master = json::Value::objectOf();
+  master.set("volume", json::Value::of(set.masterVolume));
+  master.set("crossfader", json::Value::of(set.crossfader));
+  master.set("curve", json::Value::of(std::string(crossfaderCurveName(set.crossfaderCurve))));
+  root.set("master", std::move(master));
+
+  json::Value tracks = json::Value::arrayOf();
+  for (const Track& t : set.tracks) {
+    json::Value o = json::Value::objectOf();
+    o.set("name", json::Value::of(t.name));
+    o.set("volume", json::Value::of(t.volume));
+    o.set("pan", json::Value::of(t.pan));
+    o.set("mute", json::Value::of(t.mute));
+    o.set("solo", json::Value::of(t.solo));
+    o.set("crossfader", json::Value::of(std::string(crossfaderAssignName(t.crossfader))));
+    tracks.array.push_back(std::move(o));
+  }
+  root.set("tracks", std::move(tracks));
+
+  json::Value scenes = json::Value::arrayOf();
+  for (const Scene& s : set.scenes) {
+    json::Value o = json::Value::objectOf();
+    o.set("name", json::Value::of(s.name));
+    o.set("color", json::Value::of(s.color));
+    scenes.array.push_back(std::move(o));
+  }
+  root.set("scenes", std::move(scenes));
+
+  json::Value clips = json::Value::arrayOf();
+  for (const Clip& c : set.clips) {
+    json::Value o = json::Value::objectOf();
+    o.set("name", json::Value::of(c.name));
+    o.set("color", json::Value::of(c.color));
+    o.set("audio", json::Value::of(c.audio));
+    o.set("frames", json::Value::of((double)c.frames));
+    o.set("rate", json::Value::of(c.rate));
+    o.set("gainDb", json::Value::of(c.gainDb));
+    o.set("quantize", json::Value::of(std::string(quantizeName(c.quantize))));
+    o.set("mode", json::Value::of(std::string(launchModeName(c.mode))));
+    o.set("legato", json::Value::of(c.legato));
+    o.set("loop", json::Value::of(c.loop));
+    clips.array.push_back(std::move(o));
+  }
+  root.set("clips", std::move(clips));
+
+  // One row per track, one column per scene: null (empty), a clip index, or "stop". Compact on purpose: a grid is
+  // read by a person as a grid.
+  json::Value grid = json::Value::arrayOf();
+  for (int t = 0; t < set.trackCount(); t++) {
+    json::Value row = json::Value::arrayOf();
+    for (int s = 0; s < set.sceneCount(); s++) {
+      const Cell& c = set.cell(t, s);
+      if (c.kind == CellKind::Clip) row.array.push_back(json::Value::of(c.clip));
+      else if (c.kind == CellKind::Stop) row.array.push_back(json::Value::of(std::string("stop")));
+      else row.array.push_back(json::Value::null());
+    }
+    grid.array.push_back(std::move(row));
+  }
+  root.set("cells", std::move(grid));
+
+  return json::write(root, 2);
+}
+
+bool fromJson(const std::string& text, Set* out, std::string* error) {
+  if (!out) return false;
+  auto bad = [&](const std::string& why) {
+    if (error) *error = why;
+    return false;
+  };
+  json::Value root;
+  std::string parseError;
+  if (!json::parse(text, &root, &parseError)) return bad("not JSON: " + parseError);
+  if (!root.isObject()) return bad("the set is not a JSON object");
+
+  if (const json::Value* format = root.find("format")) {
+    if (!format->isString() || format->string != "thunder-perform-set")
+      return bad("not a Thunder Perform set (format " + format->text("?") + ")");
+  }
+  if (const json::Value* version = root.find("version")) {
+    const double v = version->num(0);
+    if (!std::isfinite(v) || v < 1) return bad("the set's version is not a number");
+    if (v > 1) return bad("the set's version " + std::to_string((int)v) + " is newer than this build (1)");
+  }
+
+  Set set;
+  set.name = textOr(root.find("name"), "Untitled");
+  set.bpm = numOr(root.find("bpm"), 120.0);
+  set.quantize = Quantize::Bar1;
+  if (const json::Value* q = root.find("quantize")) {
+    if (q->isString()) {
+      if (!parseQuantize(q->string, &set.quantize) || set.quantize == Quantize::Inherit)
+        return bad("unknown set quantize: " + q->string);
+    }
+  }
+
+  if (const json::Value* master = root.find("master")) {
+    if (master->isObject()) {
+      set.masterVolume = clampInt(numOr(master->find("volume"), 224), 0, 255);
+      const double xf = numOr(master->find("crossfader"), 0.0);
+      set.crossfader = std::isfinite(xf) ? std::min(1.0, std::max(0.0, xf)) : 0.0;
+      if (const json::Value* curve = master->find("curve")) {
+        if (curve->isString() && !parseCrossfaderCurve(curve->string, &set.crossfaderCurve))
+          return bad("unknown crossfader curve: " + curve->string);
+      }
+    }
+  }
+
+  const json::Value* tracks = root.find("tracks");
+  if (!tracks || !tracks->isArray() || tracks->array.empty()) return bad("the set has no tracks");
+  if (tracks->array.size() > (size_t)kMaxTracks) return bad("more than 32 tracks");
+  for (size_t i = 0; i < tracks->array.size(); i++) {
+    const json::Value& o = tracks->array[i];
+    Track t;
+    t.name = "Track " + std::to_string(i + 1);
+    if (o.isObject()) {
+      t.name = textOr(o.find("name"), t.name);
+      t.volume = clampInt(numOr(o.find("volume"), 224), 0, 255);
+      t.pan = clampInt(numOr(o.find("pan"), 128), 0, 255);
+      t.mute = flagOr(o.find("mute"), false);
+      t.solo = flagOr(o.find("solo"), false);
+      if (const json::Value* xf = o.find("crossfader")) {
+        if (xf->isString() && !parseCrossfaderAssign(xf->string, &t.crossfader))
+          return bad("track " + std::to_string(i) + ": unknown crossfader assign: " + xf->string);
+      }
+    }
+    set.tracks.push_back(std::move(t));
+  }
+
+  const json::Value* scenes = root.find("scenes");
+  if (!scenes || !scenes->isArray() || scenes->array.empty()) return bad("the set has no scenes");
+  if (scenes->array.size() > (size_t)kMaxScenes) return bad("more than 256 scenes");
+  for (size_t i = 0; i < scenes->array.size(); i++) {
+    const json::Value& o = scenes->array[i];
+    Scene s;
+    s.name = "Scene " + std::to_string(i + 1);
+    if (o.isObject()) {
+      s.name = textOr(o.find("name"), s.name);
+      s.color = textOr(o.find("color"), s.color);
+    }
+    set.scenes.push_back(std::move(s));
+  }
+
+  const json::Value* clips = root.find("clips");
+  if (clips && !clips->isArray()) return bad("clips is not an array");
+  if (clips) {
+    for (size_t i = 0; i < clips->array.size(); i++) {
+      const json::Value& o = clips->array[i];
+      if (!o.isObject()) return bad("clip " + std::to_string(i) + " is not an object");
+      Clip c;
+      c.name = textOr(o.find("name"), "Clip " + std::to_string(i + 1));
+      c.color = textOr(o.find("color"), c.color);
+      c.audio = textOr(o.find("audio"), "");
+      const double frames = numOr(o.find("frames"), 0.0);
+      if (!std::isfinite(frames) || frames < 0.0 || frames > 9.0e15)
+        return bad("clip " + std::to_string(i) + ": the length is out of range");
+      c.frames = (int64_t)std::llround(frames);
+      c.rate = clampInt(numOr(o.find("rate"), 48000), kMinRate, kMaxRate);
+      c.gainDb = numOr(o.find("gainDb"), 0.0);
+      if (const json::Value* q = o.find("quantize")) {
+        if (q->isString() && !parseQuantize(q->string, &c.quantize))
+          return bad("clip " + std::to_string(i) + ": unknown quantize: " + q->string);
+      }
+      if (const json::Value* m = o.find("mode")) {
+        if (m->isString() && !parseLaunchMode(m->string, &c.mode))
+          return bad("clip " + std::to_string(i) + ": unknown launch mode: " + m->string);
+      }
+      c.legato = flagOr(o.find("legato"), false);
+      // Decision 23: a set written before the flag existed loads as a loop, which is what a sample in a cell is.
+      c.loop = flagOr(o.find("loop"), true);
+      set.clips.push_back(std::move(c));
+    }
+  }
+
+  set.cells.assign((size_t)(set.trackCount() * set.sceneCount()), Cell());
+  const json::Value* grid = root.find("cells");
+  if (grid) {
+    if (!grid->isArray()) return bad("cells is not an array");
+    for (int t = 0; t < set.trackCount(); t++) {
+      if ((size_t)t >= grid->array.size() || !grid->array[(size_t)t].isArray()) continue;
+      const json::Value& row = grid->array[(size_t)t];
+      for (int s = 0; s < set.sceneCount() && (size_t)s < row.array.size(); s++) {
+        const json::Value& v = row.array[(size_t)s];
+        Cell cell;
+        if (v.isNumber()) {
+          if (!std::isfinite(v.number) || v.number < 0.0 || v.number != std::floor(v.number) ||
+              v.number >= (double)set.clips.size())
+            return bad("the grid names a clip that does not exist");
+          cell.kind = CellKind::Clip;
+          cell.clip = (int)v.number;
+        } else if (v.isString() && v.string == "stop") {
+          cell.kind = CellKind::Stop;
+        }
+        set.setCell(t, s, cell);
+      }
+    }
+  }
+
+  std::string why;
+  if (!set.valid(&why)) return bad(why);
+  *out = std::move(set);
+  if (error) error->clear();
+  return true;
+}
+
+bool saveSet(const Set& set, const std::string& path, std::string* error) {
+  // A set the reader would refuse must never reach the disk. JSON has no nan or inf: a non-finite tempo, crossfader
+  // or gain is written as `nan`/`inf`, which fromJson cannot parse at all, so the file would be unloadable. Checking
+  // valid() first keeps save and load symmetric, and it runs before the file is opened, so nothing is truncated.
+  std::string why;
+  if (!set.valid(&why)) {
+    if (error) *error = "cannot save " + path + ": " + why;
+    return false;
+  }
+  std::ofstream f(path, std::ios::binary | std::ios::trunc);
+  if (!f) {
+    if (error) *error = "cannot write " + path;
+    return false;
+  }
+  const std::string text = toJson(set);
+  f.write(text.data(), (std::streamsize)text.size());
+  if (!f) {
+    if (error) *error = "cannot write " + path;
+    return false;
+  }
+  if (error) error->clear();
+  return true;
+}
+
+bool loadSet(const std::string& path, Set* out, std::string* error) {
+  std::ifstream f(path, std::ios::binary);
+  if (!f) {
+    if (error) *error = "cannot read " + path;
+    return false;
+  }
+  std::ostringstream s;
+  s << f.rdbuf();
+  return fromJson(s.str(), out, error);
+}
+
+}  // namespace session
+}  // namespace tp

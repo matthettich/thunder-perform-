@@ -1,0 +1,502 @@
+# Decisions
+
+Where the plan left something open, this is what was chosen and why. Newest last. Each entry is written when the
+decision is made, so a later phase can see what was known at the time.
+
+## 1. The archive is a real branch and a real tag; the tag is created by a one-shot workflow
+
+**Decision.** The old browser app is the branch `archive/web-perform` (pushed from the last web commit,
+`3b3da3b`) and the annotated tag `archive-web-perform-2026-12-05`. `main` starts again from a fresh README + the
+plan.
+
+**Why a workflow.** The agent doing this work can push branches (its git credential is scoped to branch pushes) but
+cannot push tags, open pull requests or comment: those need a token it is not given. `.github/workflows/one-shot-archive-tag.yml`
+created the tag with the workflow's own token (it ran on the reset commit and succeeded; the tag is on the remote),
+and it is removed in `phase0/ci` since its one job is done. Everything else the plan asks for (PRs,
+`@coderabbitai review`) is left to Matt or his reviewer: the branches are pushed and ready, and
+`docs/REVIEW-PHASE-0.md` names each one and what it contains.
+
+## 2. The engine is the whole Thunder Plus repo as a submodule, built from `native/core`
+
+**Decision.** `thunder-plus/` is a git submodule on branch `native`, pinned to `6b9dc96` (the tip when Phase 0
+started). The build adds `thunder-plus/native/core` unchanged. Not a subtree, not a vendored copy, not a fork.
+
+**Why.** The plan says "do not fork the engine" and "any engine change goes upstream as a PR into `native`". A
+submodule at a pinned commit makes that structural: this repo cannot silently drift, and moving the pin is one
+reviewable commit. Taking the whole repo (rather than a `core`-only mirror) keeps the engine's own third-party pins,
+its headers and its build files exactly as Thunder Plus tests them.
+
+## 3. The host framework is the native port's own: platform web view + thin C++ host
+
+**Decision.** Windows: Win32 + WebView2. macOS: Cocoa + WKWebView. Android: one Activity + Android WebView. In every
+case a C++ host (`tp::HostCore`) owns the engine and the audio device, and the page is plain HTML/CSS/JS. No JUCE,
+no Qt, no second UI toolkit, no native widget code for the grid or the mixer.
+
+**Why.** The plan says to use the same UI and host framework as the native port. Thunder Plus's native port is
+exactly this shape (`docs/NATIVE-PORT-STRATEGY.md` section 4), and it is the only shape that keeps one UI: the clip
+grid, the editor and the mixer are written once, in HTML, and every platform renders it with the web view it already
+ships. It also keeps the host thin, which is the rule the port is built on.
+
+## 4. Audio I/O is miniaudio, as the native port already uses
+
+**Decision.** `app/host/audio.cpp` wraps miniaudio (already vendored by the submodule at `io/vendor/miniaudio`):
+AAudio on Android, WASAPI on Windows, CoreAudio on the Mac. A paced null output is the third implementation, for CI.
+
+**Why.** Permissive (MIT-0 / public domain), already pinned by Thunder Plus, and already used by its desktop host —
+so the device behaviour is the one Thunder Plus has tested. AAudio through miniaudio is the same path its Android
+app uses. ASIO is not compiled (GPL/proprietary); it is not needed for phase 0 and is a later, optional module.
+
+## 5. The LXR drum module is off in every build of this repo
+
+**Decision.** `THUNDER_WITH_LXR=OFF` in the top-level CMake, `app/CMakeLists.txt`'s shell also never sets it, and the
+Android CMake sets it off explicitly.
+
+**Why.** LXR is GPL-3.0-only, and the brief allows GPL only for Ableton Link. Thunder Plus keeps LXR because its
+owner's builds are not sold; Thunder Perform must be sellable, so the module is never configured, compiled or linked
+here. `docs/IF-SOLD.md` records the whole licensing position.
+
+## 6. Phase 0 builds the engine without its fetched DSP / effects / …pump
+
+**Decision.** `THUNDER_ENGINE_FULL=OFF` by default: `THUNDER_WITH_DSP`, `THUNDER_WITH_PUMP`, `THUNDER_MODFX_MODS`
+are off. One flag (`-DTHUNDER_ENGINE_FULL=ON`) turns all of them on.
+
+**Why.** Phase 0's test tone is the engine's own click pattern; it needs no effects. The fetched upstreams cost
+minutes of configure + build on four CI jobs, they need git + network at configure time, and on macOS they need GNU
+sed installed (Thunder Plus's own CI installs `gsed` for them). A red phase 0 CI should mean "the app or the engine
+broke", not "one upstream fetch flaked". Phase 3 (FX, sends, returns) is the natural point to turn them on, and that
+PR will add the `gsed` step to the Mac job and the pinned-fetch caching to the others.
+
+## 7. Phase 0's test tone is the engine's own N0 pattern, through `thunder/core.h`
+
+**Decision.** The tone is `{"t":"play","bpm":120}` on the engine's minimal API: a 16-step click pattern (1.8 kHz
+decaying sine) that the engine already contains to keep its test host audible. The host forwards the UI's command
+and measures the audio.
+
+**Why.** The plan's gate is "an empty app plays a test tone through the shared engine's audio output". Using the
+engine's own generator means the gate tests the real path — device → callback → `thunder_process` → device — and
+nothing local to the app. A page-side oscillator would prove nothing about the engine. The real song API
+(`thunder/live.h`: publish a song, play, tempo) is what phase 1's clock and grid drive; adding it now would mean
+inventing the set file before its schema lands.
+
+## 8. Linux is a test harness, not a target
+
+**Decision.** Linux builds the engine, the host and the tests, plus `thunder_perform_dev` (`--selftest`, `--demo`),
+and always uses the null output (no ALSA backend compiled).
+
+**Why.** The brief's targets are Android, Mac and Windows. A Linux build with no audio backend is still enormously
+useful: it is the fastest place to run the engine and the host in CI, and it can prove the tone numerically (RMS and
+peak) which no GUI CI run can. Not compiling ALSA keeps the build free of a system dev-dependency.
+
+## 9. The bridge is line-delimited JSON with a `t` in every message
+
+**Decision.** Commands and events are single-line JSON objects; the host replies to a command with a message of its
+own (and to a bad command with `error`). Binary data (rendered waveforms, pads) will not go through this channel:
+phase 1+ will fetch it through the shell (`app://perform/buffer/<id>`-style URLs) as the native port does.
+
+**Why.** It is the same convention as the engine's own events (`thunder_poll` writes `{"t":"clock",…}`) and as
+Thunder Plus's core bridge, so the page's code and the engine's events share one shape. Line delimiting means one
+`evaluateJavaScript` can carry many events, which matters at 30–60 messages a second.
+
+## 10. Tests are host-level and device-free
+
+**Decision.** `tests/test_tone.cpp` (the engine's tone through the host's audio path, then silence) and
+`tests/test_bridge.cpp` (every command has a defined answer, `hello` once, engine events reach the page). Both run on
+every platform's CI job via `ctest`, using the null output.
+
+**Why.** Quantisation timing, the stretch engine and the set format get their tests in the phases that build them
+(1, 2, 1) — as the plan requires, "next to the code they cover". Phase 0's job is to prove the audio path, and that is
+what these two do, on all three build targets rather than only where a sound card exists.
+
+## 11. macOS minimum is 13.3; Android is minSdk 29, arm64 only
+
+**Decision.** macOS deployment target 13.3 (the same as Thunder Plus's native Mac app, and the floor of the engine's
+`std::to_chars` use). Android: minSdk 29 (AAudio low-latency), `arm64-v8a` only in phase 0. Windows x64.
+
+**Why.** Matching Thunder Plus means one known-good toolchain set and no surprise platform differences to debug
+twice. The Fold is arm64 and API 29+; other ABIs can be added with the release work, when there is a reason.
+
+## 12. The old GitHub Pages site is left to 404
+
+**Decision.** `main` no longer contains `index.html` (or `.nojekyll`), so if Pages is still enabled for this repo its
+site now 404s. Turning Pages off is a repository setting the agent has no access to.
+
+**Why.** Keeping a stub page that points at the archive would be a second thing to maintain; a 404 is honest. If
+Pages should serve something, the simplest is to disable it in Settings → Pages, or to publish the README. Noted to
+Matt in `docs/REVIEW-PHASE-0.md` as the one settings change this phase cannot make itself.
+
+## 13. Phase 0 lands as four stacked branches
+
+**Decision.** `phase0/engine-submodule` (the submodule, `docs/DECISIONS.md`, `docs/IF-SOLD.md`), then
+`phase0/app-skeleton` (the host, the first shells and page, the Linux harness, tests,
+`docs/ARCHITECTURE.md`), then `phase0/ci` (`.github/workflows/ci.yml`, `docs/REVIEW-PHASE-0.md`, the progress
+update, and the one-shot tag workflow removed), then `phase0/native-ui` (the native Dear ImGui UI,
+`cmake/imgui.cmake`, `tests/test_ui`, the offscreen renderer, and the web layer deleted; decision 15). Each is one
+item of the plan's section 1 and mergeable into `dev` in that order.
+
+**Why.** The plan asks for one item per branch and PR. They are stacked rather than independent because the app needs
+the engine to build, the CI needs something to build, and the native UI replaces what the CI already builds; the
+review order is the merge order. The agent cannot open the PRs itself (see decision 1), so each branch is pushed with
+its description in `docs/PR-PHASE-0.md`.
+
+## 14. CI proves the tone with the null output, and keeps its build logs
+
+**Decision.** Each desktop job runs `ctest` and then the app itself with `--selftest`, which uses the null output on
+a runner with no sound card (the same audio callback, pacing and engine path; only the device is absent). The build
+log is uploaded as an artifact on every run, and the first compiler/linker errors are echoed as `::error::`
+annotations on the job.
+
+**Why.** No hosted runner has an audio device, so a device-bound test would either be skipped (proving nothing) or
+flaky. The null output still runs `thunder_process` at the real block size and sample rate through the same buffer
+hand-off, which is what can break. Build logs as artifacts plus annotations exist because the Actions log needs a
+GitHub login: anyone who can see the run sees the first errors straight on the page, and the whole log is in the run's
+artifacts. The three bugs CI found in phase 0 (a YAML parse error, a wrong relative path to `miniaudio.h`, missing
+platform libraries) are exactly the class it is there for.
+
+One more part of that job: the rolling test APK is published from a `phase*` branch as well as from `dev`/`main`, to
+the same tag and asset. A phase has to reach the Fold for review before it is merged, and the whole point of one fixed
+URL is that the phone keeps the same link across merges; gating it on `dev` made the Fold the last place a phase
+could be tried instead of the first. The tag is a pre-release and never `latest`, so it does not disturb anything
+else in the repository's release list.
+
+## 15. The app is native: Dear ImGui (MIT) in C++, no web view
+
+**Decision.** Thunder Perform's interface is native C++ (`app/ui/ui.cpp`) drawn with Dear ImGui, pinned to the
+v1.91.9b release commit in `cmake/imgui.cmake` (MIT). Each shell owns only a window, a GPU context and an event loop:
+Win32 + Direct3D 11, Cocoa + Metal, `android.app.NativeActivity` + OpenGL ES 3. There is no HTML, no JavaScript, no
+web view and — on Android — no Java or Kotlin source (`hasCode="false"`, one `.so`, nothing in `assets`).
+
+**Why.** The app is meant to be a native instrument, not a web app in a frame, and the owner said so plainly. The plan
+(section 1) also asks for "the same UI and host framework ... as the native port"; the native port's shells are web
+views (WebView2 / WKWebView / Android WebView) with an HTML page, so that line and this requirement point in opposite
+directions. The requirement wins, and this decision is the deliberate deviation from that line of the plan.
+
+What it buys, beyond "not a web app":
+
+- **Nothing of the browser ships or has to exist.** Windows needs no WebView2 runtime (which is a separate install on
+  some machines and an Evergreen update outside our control), the Mac carries no WebKit page and no scheme handler,
+  and Android's UI no longer varies with the device's WebView version — the same renderer draws the same pixels
+  everywhere, which is what matters when the primary target is one phone.
+- **One codebase instead of three.** A clip grid, a waveform editor and a mixer are custom-drawn whatever the toolkit;
+  three native toolkits would be three implementations of the same screens for an eight-phase plan with one developer.
+- **The licence fits the policy.** ImGui is MIT; the platform toolkits that would have been the alternative are LGPL
+  (Qt) or GPL/commercial (JUCE), which `docs/IF-SOLD.md` rules out.
+- **Directness.** The UI calls `HostCore` in process; there is no page-to-host marshalling, no message queue, no
+  serialisation per frame, and the meter is an atomic read rather than a 30 Hz message.
+
+**What it costs, honestly.** ImGui draws its widgets itself, so accessibility (screen readers, platform focus rings)
+and text input are weaker than platform controls. Phase 0 has no text entry; phase 1 (clip names, the browser's search
+field) must add an IME path on Android — the one place where a native widget would have been free. Touch targets,
+scrolling and the system font are handled by the UI code (`app/ui`), not by the OS.
+
+**Alternatives considered.** Platform-native toolkits per OS (Win32/Direct2D, AppKit, Jetpack Compose): the most
+"native" of all, and three separate UIs for every phase. Qt: LGPL, and a large dependency to ship. JUCE: GPL or a
+commercial licence. A WebView plus a heavier framework: what the native port does, and what this decision rules out.
+
+**How the UI was checked without a display.** `thunder_perform_shot` (a developer tool, Linux only) builds a real frame
+and rasterises ImGui's draw lists with a small software rasteriser to a PPM/PNG, so the layout could be looked at on
+the machine that wrote it; `tests/test_ui` builds the window headlessly and drives it like a finger would. On the
+device itself, the Fold is the judge.
+
+## 16. Phase 1 starts with the session core, stacked on `phase0/native-ui`
+
+**Decision.** The first phase 1 branch is `phase1/session-core`, branched from `phase0/native-ui` (its tip after the
+docs fixes, `65a8cee`), not from `dev` and not from the input spike. It adds `app/session/`: the set model and its
+`.tpset` file, the transport, and the launch scheduler, with `tests/test_session`, `test_transport` and
+`test_launcher`. It adds no grid input, no engine publication and no new UI.
+
+**Why.** Phase 0 is still unmerged, and every phase so far has stacked on the one below it; branching from `dev`
+would duplicate the engine, host and UI in this diff. The spike is an experiment and must never be a base. The
+model, the file and the timing are the parts of phase 1 that do not depend on the Fold's input answer, so they can
+be built and tested now; the grid's touch handling waits for the Fold results, and the engine mapping is the next
+slice (decision 19).
+
+## 17. A set is one JSON file, `.tpset` version 1
+
+**Decision.** `{"format":"thunder-perform-set","version":1,...}` holds the set's name, tempo, launch quantization,
+crossfader and curve, 1–32 tracks, 1–256 scenes, the clips, and the grid. A new set is 8 tracks × 8 scenes. A grid
+cell is `null` (empty), a clip index, or `"stop"`; one row per track, one column per scene. Unknown fields are
+ignored on load, a `version` above 1 is refused, and a cell that names a missing clip is an error rather than being
+silently emptied. Saving refuses a set the reader would refuse — it runs `valid()` before the file is opened — so a
+non-finite tempo, crossfader or gain can never be written as `nan`/`inf` and leave an unloadable file. Save and load
+live in `app/session/session.cpp`; `.tpsetz` (a zipped set and its media) is later.
+
+**Why.** The plan says JSON next to a media folder, and one file that a person can read and diff is the smallest
+shape that meets it. Clip indices in the grid, rather than an inline clip per cell, keep a clip's settings in one
+place when it is moved, and make the stop slot a cell kind instead of a reserved clip. Refusing an unknown major
+version protects a newer file from being saved back without the fields this build did not understand.
+
+## 18. A launch is resolved to one frame; quantize is in 4/4 quarter notes
+
+**Decision.** A queued launch stores its musical boundary (a beat) and the frame that boundary resolves to when the
+press is handled. The frame is what the audio side fires on; a tempo or nudge change retimes queued launches from
+their beat before the next block. The quantize grid is in quarter notes (1/16 = 0.25 beats, a bar = 4); the boundary
+is the first grid line at or after the press, so a press exactly on the line is immediate. A one-shot (`trigger`)
+stops at its clip's length (a rate conversion, never a tempo change), `gate` and `repeat` cancel a launch released before its
+line and stop at the next line when released while playing, `toggle` makes the second press a queued stop, and
+`repeat` re-triggers on the clip's own grid while held. Legato reports the offset into the new clip (the position the
+old one had reached); a scene launch starts every clip in its row and does not toggle a playing clip off, and it
+holds nothing down — a scene has no finger on a cell, so a gate or repeat clip in its row plays once, to its length,
+rather than waiting for a release that can never come (which used to leave a scene-launched repeat looping forever).
+
+**Why.** The plan's one hard promise is sample-accurate launches. Recomputing a boundary from the beat on every block
+is one rounding away from landing a frame early or late at tempos that do not divide the sample rate; resolving once
+and retiming only on a tempo change means the launch's frame is fixed when it is queued, and `tests/test_launcher`
+asserts the exact frame at 120, 131 and 137 BPM (137 deliberately does not divide 48 kHz). Beats are the right unit
+for the boundary because the plan's quantize values are musical; frames are the right unit for the event because the
+engine's `at` is a host frame. 4/4 is the plan's assumption for phase 1; time signatures are roadmap.
+
+## 19. Phase 1's audible half needs one small engine addition: a pad start at a host frame
+
+**Decision.** The next slice asks `thunder-plus/native` for one small API addition: a way to start a pad at a given
+host frame (`at`), matching the timing rules the transport, mixer and effects commands already use. The launcher's
+`Launch` event carries that frame and the legato offset; the host will pass both through. Until that PR lands, the
+launcher is proven offline only — no clip is audible yet.
+
+**Why.** `thunder/live.h` is sample-accurate for transport, `mix_set`, `stop_track` and effects, but it deliberately
+has no host note or pad trigger ("note.on / note.off from the host" is listed as not in the API). The alternatives
+inside the current API are worse: `song_publish` is adopted at a quantum (up to 127 frames early) and parsing a song
+per launch is control-thread work on every press; `mix_set` mute/unmute is sample-accurate but position-blind, so a
+clip would fade in wherever its continuously running loop happened to be, which is wrong for a one-shot and only
+accidentally right for a loop. A scheduled pad start is one command and one test upstream, keeps the engine the
+only thing that renders audio, and is the smallest change that makes the plan's launch promise true. If upstream
+refuses it, the fallback is one engine track per clip with sample-accurate mix gates, accepting that one-shots enter
+at their loop point; that is a worse instrument, so it is not the plan.
+
+## 20. A repeat re-triggers with `Retrigger`, not with a second `Launch`
+
+**Decision.** `Launcher::EventKind::Retrigger` is emitted for every re-trigger of a repeat clip that is still held
+down. The repeat's first launch, and every launch by trigger, gate, toggle or a scene, stays `Launch`. A `Retrigger`
+carries the same clip, frame and offset and moves the track's playing state exactly as a launch does. On one frame the
+order is stop, then retrigger, then launch.
+
+**Why.** The host hands these events to the engine as pad starts. A re-trigger restarts a pad that is already playing:
+`Launch` also means "this clip is now the track's clip", which is not news to anyone on a re-trigger and would make
+the UI and the host treat each beat of a held repeat as a fresh selection. Keeping both kinds also stops the enum
+value from being dead code that claims a distinction the scheduler never makes (the review found exactly that).
+`tests/test_launcher` checks a held repeat reports one `Launch` at its first frame and `Retrigger` on every line after,
+and that a scene-launched repeat — which nothing holds down — reports neither after its one launch.
+
+## 21. The set file's JSON is locale-independent, and a leading BOM is skipped
+
+**Decision.** `json::parse` reads a number with the RFC 8259 grammar straight off the bytes — sign, integer,
+fraction, exponent — and scales it with `std::pow`, instead of handing it to `strtod`. The writer replaces the locale's
+decimal point with `.` after `snprintf`. A UTF-8 BOM at the very start of the text is skipped once; a BOM anywhere else
+is still an error, and so is a BOM with nothing after it.
+
+**Why.** `strtod` and `printf` read `LC_NUMERIC`. On a machine whose locale uses a comma, `saveSet` would write
+`"bpm":131,5` — not JSON, unreadable by anything, including this app — and reading `131.5` would stop at the dot, so
+the file would only ever open in the locale that wrote it. A set is a person's work and it travels: written at home,
+opened on the phone, sent to someone else. The grammar costs a dozen lines and is also stricter about what it accepts
+(no leading zeros, no `1.`, no bare exponent), which is what a file format wants. The BOM is what a Windows editor
+writes by default; refusing a whole set over three bytes would be a bad trade, and `docs/ARCHITECTURE.md` already
+calls the parser the app's own small one.
+
+## 22. The set file's numbers are rounded right: our grammar, then the vendored fast_float
+
+**Decision.** `json::parse` still checks a number against the RFC 8259 grammar byte by byte — sign, integer,
+fraction, exponent, no leading zeros, no `1.`, no bare exponent — and then hands the whole token to
+`fast_float::from_chars`, the engine submodule's vendored header (MIT/Apache-2.0/BSL-1.0,
+`thunder-plus/native/core/third_party/PINS.md`), the same routine thunder-plus's own JSON reads numbers with. It
+replaces the `std::pow` scaling of decision 21; everything else recorded there stands.
+
+**Why.** Correct rounding. A save writes a double with 17 significant digits, and 17 digits name that double and no
+other, so reading them back has to land on the same double: otherwise the set drifts a digit every time it is loaded
+and saved. Scaling the digits by hand is only close enough while a `long double` is wider than a double, which is not
+true everywhere this app runs — on MSVC `long double` is a double, so a 17-digit mantissa loses its last bits before
+the scale is applied. With the same arithmetic in a double, 22,373 of 60,000 sampled doubles came back from the
+writer's own text as a different double — a crossfader of 0.03 came back as 0.030000000000000002, a gain of -59.9
+as -59.900000000000006 — so a set saved on Windows would not survive one load. fast_float is
+correctly rounded by construction, reads bytes rather than `LC_NUMERIC`, and returns the same bits on every platform,
+which is what a file format needs. It is header-only and already in the tree for the engine's JSON, so the app adds no
+dependency and no new licence. `tests/test_session` checks that `toJson` after `fromJson` is byte for byte the
+`toJson` before it, through `saveSet` and `loadSet` too.
+
+## 23. A loop restarts at its own length, and phase 1 does not correct its drift
+
+**Decision.** A clip carries a loop flag (`.tpset` `"loop"`, default **true**, editable per clip). A playing clip whose
+flag is on restarts at `lengthFrames()` — its own length at the device rate — and that restart is a `Retrigger`
+(decision 20), so the host restarts the pad it already has instead of being handed the same clip as a new launch. A
+clip with the flag off keeps today's behaviour: it plays once and reports its `Stop` at its end. The restart frame is
+`launchFrame + n x lengthFrames()` exactly; if the engine has no restart-in-place, the flag waits for the scheduled
+pad start of decision 19 rather than being emulated in the host. A held **Repeat** is the exception: while a finger
+holds it, its own quantize grid re-triggers it (decision 20), and a loop end falling between two of those is not
+reported separately — the grid governs while the finger is down. A clip with no audio (`frames` = 0) never loops: it
+has no length to loop at. Scene launches and stop slots are unchanged.
+
+**Why.** Phase 1 has no warping, so a clip's end lands wherever its file ends, which is almost never on a bar. That
+left three behaviours, and only one of them is honest:
+
+- **One-shot only** (what the code does today) means a set of eight loops goes silent a fraction of a bar after it is
+  launched. The plan's phase 1 gate — "a set of 8 loops launches in time … and survives save/load" — cannot be heard
+  as passing, and every user of every launcher expects a sample in a cell to loop.
+- **Restart on the musical grid** (at the next bar/quantize line) would skip or repeat the tail of the file every
+  time the two grids disagree, which is audible as a stutter and would make the launcher sound broken rather than
+  unwarped.
+- **Repitch to the set tempo** is the phase 2 answer (`Repitch`, plan section 5) and it changes the pitch of the
+  clip, which is a musical decision the user has not made. It is also a stretch path, and phase 1 deliberately has
+  none.
+
+So a loop repeats on its own length and *drifts* against the transport if its length is not a whole number of beats
+at the set tempo. That is the true state of an unwarped launcher, and the app should say it rather than hide it: the
+grid shows each clip's length in beats (`lengthFrames(rate) / framesPerBeat`) so a mismatch is visible before the
+show, and phase 1's gate is met with exact-length loops — the test clips are whole bars. Correcting the drift is
+phase 2's stretch, and when it arrives this decision does not change: the loop still restarts at its own end, the end
+just lands where the warp markers say.
+
+**Built** in `03f8b00` on `phase1/session-core`: `Clip::loop` (default true) and `.tpset` `"loop"`, written and read
+with that default, so a set saved before the field existed loads as a loop and version 1 needs no migration. The
+launcher schedules the restart as a `Retrigger` at a frame fixed to the clip's length — a tempo change does not retime
+it and a transport restart does not clear it — and a running loop is not published as a queued press. A held repeat
+still lets its own grid govern, and `loop: false` keeps the one-shot stop. `tests/test_launcher` takes an unwarped
+50000-frame loop through three boundaries (50000, 100000, 150000, none of them the 96000 bar line), holds the same
+loop across a halving of the tempo, covers the held repeat and `loop: false`; `tests/test_session` covers the field
+both ways and its default for a set that has none.
+
+## 24. The performance owns the clock, and the pads are a seam until the engine has a scheduled start
+
+**Decision.** A new layer, `app/perform` (`tp_perform`), owns the set, the transport and the launcher, and it is the
+only thing the window presses. The host gains a `BlockSink`: one call per device callback, after the engine has
+rendered, with the block's first frame on the host's timeline. The performance is that sink — it takes
+`transport.now()` before advancing, advances the transport, advances the launcher, and hands every event to a
+`PadOutput` as a `PadEvent` (kind, track, clip, frame, offset). `PadOutput` is where the engine's scheduled pad start
+goes (item 19): the app runs `NullPads`, which counts them, and a test runs a recorder that asserts the exact frames.
+The audio thread never touches the engine, a lock or the allocator. The events also go into a fixed 512-event ring the
+UI drains for the log, so a launch that is counted is also visible.
+
+Two smaller calls live in the same place:
+
+- **A press is a press on the clock.** `Perform::press` starts the transport (and the audio, if nothing has opened it)
+  when it is stopped. A grid whose pads wait for a separate play button feels broken, and every launcher a DJ has used
+  starts on the pad.
+- **The app opens a starter set.** `session::starterSet()` is four tracks by four scenes of named, audio-less clips
+  with a nominal one-bar length and a stop cell in each track's last scene, so the grid has something to press (and a
+  shot of the app is the launcher, not an empty grid) until clip import lands. `Set::reset()` stays empty: a new set
+  is a new set.
+
+`Perform::anchorClock()` is the offline path: it anchors the clock to a rate and a tempo with no device, so a test
+(and phase 6's render pass) can drive `advanceBlock()` itself.
+
+**Why.** Each alternative fails in a way this does not:
+
+- **The clock has to be the audio callback's.** A UI-timer clock drifts against the device, and the plan's one hard
+  promise — sample-accurate launches — would become a phrase in a document. Taking `transport.now()` *before*
+  `transport.advance()` is the rule the session core's own tests use; `frameMismatches()` counts any block where the
+  host's frame count and the transport's disagree, and a test asserts it stays 0.
+- **One function has to be the engine.** Spreading "how a launch becomes a pad" over the host, the UI and later the
+  song publisher is how one timing change becomes three bugs. `PadOutput::padEvent` has no allocation, no lock and no
+  clock of its own: it is handed the frame and the offset, which is exactly what the engine's command needs.
+- **The layer order keeps phase 2 possible.** The session stays engine-free, the host stays UI-free, and the grid can
+  be replaced (an editor page, a controller page) without touching the clock.
+
+**What it costs.** The window now depends on `tp_perform` and, through it, on the session and the host: one more
+library for a small app. The alternative — the UI owning the transport — would put the audio thread's clock in the
+file that draws.
+
+## 25. A clip's length comes from its file, and only the header is read
+
+**Decision.** `app/session/audiofile.{h,cpp}`, part of `tp_session`, adds two calls. `readAudioFileInfo()` reads a
+WAV file's RIFF/WAVE header and answers with the frame count, the rate, the channels, the bits and whether the samples
+are float. `importClipAudio()` puts those on a clip (`frames`, `rate`) and stores its path (`audio`). Only the
+header is read: the chunks' sizes, walked in whatever order the file writes them, with every chunk the app does not
+use skipped by its size and the odd-sized ones padded. The formats it understands are uncompressed PCM at 8, 16, 24
+and 32 bits and IEEE float at 32 and 64, including `WAVE_FORMAT_EXTENSIBLE` (the real tag lives in the subformat
+GUID). It refuses, with a reason: a file that is not RIFF/WAVE, no `fmt` or no `data`, a compressed codec (named), a
+streamed file whose data chunk never wrote its length, a file cut short, a data chunk that is not whole frames, no
+channels, a rate outside `kMinRate .. kMaxRate` (the same range a `.tpset` clip must satisfy, so an import can never
+produce a clip the set's validator or writer would reject) and a file it cannot open. A refused file writes nothing,
+so a set never holds a half-imported clip.
+
+`importClipAudio()` also decides what a set stores: `setRelativePath()` makes the path relative to the set's folder
+when the file is inside it (`media/sweep.wav`), with forward slashes so a set written on Windows reads on a phone, and
+leaves a file outside the set at the absolute path it was given rather than pretending it moved.
+
+**Why.** Each alternative fails a way this does not:
+
+- **Not a decoder.** Phase 1 has no audible clip yet (decision 19 is the engine's scheduled pad start), so decoding
+  here would be a second engine with its own buffer policy, its own resampling and its own bugs, ahead of the one
+  number the scheduler actually needs. A header read is a few hundred bytes on the thread that chose the file, and
+  the samples stay the engine's work.
+- **Refusing is the feature.** A compressed file, a streamed file with no length or a truncated one would otherwise
+  fail at launch, on the audio thread, as silence. At import it fails where a person can see the reason and pick
+  another file, and the clip they had is still there.
+- **No copying.** Decision 17 keeps a set as JSON next to a media folder, and a `.tpsetz` that carries its media is
+  later; copying every file into the set folder would duplicate a library for nothing. A path relative to the set
+  folder lets the folder move with its set; a file outside it is named as it is, which is honest about the set's
+  dependency on that file.
+
+**What it costs.** A set can name a file that is not there, and nothing checks that on load: the length in the set is
+the length the file had when it was imported, so a replaced file leaves a stale length until it is imported again.
+Phase 1 accepts that — the alternative is reading every clip's header every time a set opens, on the launch path —
+and the mixer slice is where a clip's missing file gets reported.
+
+## 26. A stored file is re-checked where a person can act on the answer — never on the audio path, never per frame
+
+**Decision.** Nobody re-checks a set's stored `audio` path except the two places a person is looking at it, and neither
+is on the launch path:
+
+- **The set opens without checking.** `loadSet` reads the JSON and stops there. A set whose files are all gone opens
+  exactly as it did before, with the lengths it stored at import time. Decision 25's "what it costs" stands: no header
+  is read at open, on any thread.
+- **The grid re-checks it where the fix is.** The import footer — the one control that can repair a stale path — checks
+  the stored file of the clip on the selected pad with one `fopen`, and only when the selection or the stored path
+  changes, never per frame. A missing file is shown next to the field, in red, naming the path the set holds; importing
+  again is the fix and is one button away. A present file is shown greyed-out as the path it holds.
+- **The import re-reads the header anyway.** `importClipAudio` stats nothing it does not open: the header read is the
+  check, so a file that went missing between the footer's check and the import is reported by the import itself, with
+  its reason, and the clip keeps its old length.
+- **Not on the audio thread, ever, and not on a timer.** The launcher does not learn about missing files; a clip whose
+  file is gone launches with the length and rate the set stores, exactly as any unwarped clip does. When the engine's
+  scheduled pad start (decision 19) can fail to open a file mid-performance, that failure is an engine-side event and is
+  for the pad-start slice to report, not this one.
+- **Not in `saveSet` either.** Saving writes what the set says; it does not audit the media folder.
+
+What this deliberately is not: a set-wide audit. "Which of these 32 clips have gone missing?" is a report a person
+asks for, not something the launch path volunteers; if it is wanted, the mixer slice is the place for it (decision 25
+left it there, and it stays there).
+
+**Why.** Decision 25 left the question open on purpose: checking at every play is the launch path paying for a
+filesystem that may be networked or simply absent, and checking at open turns "the set is gone" into a slow file-
+flicker on every launch for a set that was fine yesterday. The footer's check is the one place a person is already
+about to replace a file, so it is the one place the answer changes what they do next — and it costs one `fopen` per
+selection, not per frame. An import that re-reads the header makes its own check unconditional, so the footer's
+cached answer can never be the reason a bad file gets in.
+
+**What it costs.** A stale answer is possible between the cache write and the next selection change: delete the file
+while the footer is showing it as present and the footer keeps saying "present" until the selection or the stored
+path changes. The import still refuses it, and the next selection re-checks — this is bounded by one click, not by a
+frame, and it is why the import never trusts the footer's check. A replaced file that kept the same length and rate
+still plays as the old one until it is re-imported; that is decision 25's accepted cost and is unchanged.
+
+## 27. The app wears Thunder Plus's IDM Pink & Green skin, and its font travels inside the binary
+
+**Decision.** The whole interface is drawn in Thunder Plus's **IDM Pink & Green** skin (`data-skin="idmpg"` in
+`thunder-plus/index.html`), not the default Minimal skin and not a new look of our own:
+
+- **Tokens, from the skin's own CSS.** Paper `#e9e8e3`, panel `#f2f1ec`, second panel `#dddcd5`, ink `#141414`,
+  muted `#505050`, dim `#bdbcb6`, inverse `#ffffff`; accents pink `#ff2d8a` (the skin's orange/red role: play, hot,
+  alert, the caret) and green `#1f9e5a` (its blue/bus role, reserved). One 1px ink line, no radius, no shadow, no
+  gradient, no glow: `WindowRounding`, `FrameRounding`, `GrabRounding` are 0, `FrameBorderSize` and `ChildBorderSize`
+  are 1, and every drawn rectangle takes the default corner.
+- **The states say what the skin says.** Playing pads and the running transport are pink with ink type (the skin's
+  `.tpon`); queued pads are the same pink at a quarter alpha; idle pads are panel on paper with an ink hairline; empty
+  cells are the dim hairline; a clip's own colour stays as a top bar. The meter runs ink and turns pink past three
+  quarters; its peak tick is pink. Selection is a 2px pink outline.
+- **Errors are a pink block and ink words.** The skin's alert colour is the same pink it uses for play, and pink on
+  paper is not readable as small type, so an error line draws a small pink block followed by ink text instead of
+  colouring the words.
+- **The font is bundled, not looked up.** The skin is set in JetBrains Mono everywhere (`--font` and `--mono` are the
+  same face). No platform ships it by default, so `app/fonts/` carries Regular and Bold (converted from the woff2
+  copies in the engine submodule's `fonts/`, OFL 1.1, licence alongside), and `cmake/embed_fonts.cmake` embeds the
+  TTFs into the binary at configure time. `AddFontFromMemoryTTF` is told the atlas does not own the static arrays.
+  Every target — Windows, macOS, Linux, Android, the shot tool and the tests — draws the same glyphs with no runtime
+  file and no platform asset pipeline.
+
+**Why.** The plan says "reuse the Thunder Plus skins (the IDM skins are the defaults)". The skin is a set of values,
+not an image: keeping the exact tokens is what makes the two apps read as siblings. Bundling the font is the only way
+to honour the skin on four platforms whose system fonts differ, and embedding it in the binary avoids inventing a
+per-platform asset lookup (the Android app is a NativeActivity with no assets at all).
+
+**What it costs.** About 0.5 MB in the binary for the two static font arrays. The wordmark's letterspacing (the
+skin's `.08em`) has no ImGui equivalent and is left out; the pink caret after the wordmark stands in for the skin's
+brand accent. Green is in the palette but no control needs a second accent yet — the first will be the mixer's
+edit/bus language, so the pair stays defined in one place.

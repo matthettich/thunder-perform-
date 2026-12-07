@@ -1,0 +1,206 @@
+// The performance layer: see perform.h for the contract. This file is small on purpose — the timing is the
+// session's (app/session) and the audio is the host's (app/host); what happens here is the order of the three calls
+// per block and the one place an event becomes an engine pad start.
+#include "perform.h"
+
+namespace tp {
+namespace perform {
+namespace {
+
+constexpr uint32_t kRingMask = (uint32_t)(Perform::kPadRing - 1);
+static_assert((Perform::kPadRing & kRingMask) == 0, "the pad ring must be a power of two");
+
+}  // namespace
+
+Perform::Perform(HostCore& host, session::Set set, PadOutput* pads)
+    : host_(host), transport_(), launcher_(set), wantedBpm_(set.bpm) {
+  if (pads) pads_ = pads;
+  else pads_ = &nullPads_;
+  // A rate and a tempo to be usable before the first block; play() anchors the clock to the device's real rate.
+  transport_.init(48000, set.bpm);
+  host_.setBlockSink(this);
+}
+
+Perform::~Perform() {
+  // The sink is this object: the device is closed (which joins the audio thread) before the sink is taken away, so no
+  // callback can be inside advanceBlock() when this destructor returns.
+  host_.stop();
+  host_.setBlockSink(nullptr);
+}
+
+// ---- the set -------------------------------------------------------------------------------------------------------
+
+bool Perform::setSet(const session::Set& set, std::string* error) {
+  // Read the rate before stop(): a stopped host reports 0. The new set is adopted with the audio stopped, because
+  // Launcher::setSet copies the set and clears the queue, and the audio thread reads that copy.
+  const int rate = host_.sampleRate() > 0 ? host_.sampleRate() : 48000;
+  const bool wasRunning = host_.running();
+  if (wasRunning) host_.stop();
+  clockReady_.store(false, std::memory_order_release);
+  pads_->allPadsStopped();
+  launcher_.setSet(set);
+  wantedBpm_ = set.bpm;
+  transport_.init(rate, set.bpm);   // the grid starts again from zero: a new set is a new performance
+  if (!wasRunning) return true;
+  if (!host_.start(error)) return false;
+  syncClock(set.bpm);   // the rate the device actually opened at, and a frame zero the host's frames() agree with
+  return true;
+}
+
+bool Perform::loadSet(const std::string& path, std::string* error) {
+  session::Set loaded;
+  if (!session::loadSet(path, &loaded, error)) return false;
+  return setSet(loaded, error);
+}
+
+bool Perform::saveSet(const std::string& path, std::string* error) const {
+  // The tempo the performance is at belongs in the file even if the set was loaded at another one.
+  session::Set copy = launcher_.set();
+  copy.bpm = transport_.bpm();
+  return session::saveSet(copy, path, error);
+}
+
+// ---- transport -----------------------------------------------------------------------------------------------------
+
+void Perform::syncClock(double bpm) {
+  transport_.init(host_.sampleRate() > 0 ? host_.sampleRate() : 48000, bpm);
+  clockReady_.store(true, std::memory_order_release);
+}
+
+bool Perform::play(std::string* error) {
+  if (!host_.running()) {
+    if (!host_.start(error)) return false;
+    syncClock(wantedBpm_);   // frame 0 of the transport is frame 0 of the host's timeline
+  } else if (!clockReady_.load(std::memory_order_acquire)) {
+    syncClock(wantedBpm_);
+  }
+  transport_.start();   // a request: the grid goes back to zero at the top of the next block
+  return true;
+}
+
+void Perform::stop() {
+  transport_.stop();
+  // Nothing fires while the transport is stopped, so whatever the engine has sounding would play on for ever.
+  pads_->allPadsStopped();
+}
+
+void Perform::anchorClock(int sampleRate, double bpm) {
+  transport_.init(sampleRate > 0 ? sampleRate : 48000, bpm);
+  wantedBpm_ = transport_.bpm();
+  clockReady_.store(true, std::memory_order_release);
+  transport_.start();
+}
+
+void Perform::hostStopped() {
+  clockReady_.store(false, std::memory_order_release);
+  pads_->allPadsStopped();
+}
+
+void Perform::setBpm(double bpm) {
+  transport_.setBpm(bpm);   // the transport clamps to session::kMinBpm .. kMaxBpm
+  wantedBpm_ = transport_.bpm();
+}
+
+// ---- the grid's presses --------------------------------------------------------------------------------------------
+
+int64_t Perform::press(int track, int scene, std::string* error) {
+  const session::Set& set = launcher_.set();
+  if (!set.inGrid(track, scene)) {
+    if (error) *error = "that cell is not in the grid";
+    return -1;
+  }
+  const session::Cell cell = set.cell(track, scene);
+  if (cell.kind == session::CellKind::Empty) {
+    if (error) *error = "that cell is empty";
+    return -1;
+  }
+  // A press on a cell is a press on the clock: a grid whose pads wait for a separate play button feels broken, and
+  // it is what a DJ expects. The press is timestamped just after, so its boundary is one on the new grid. A clock that
+  // was anchored offline (anchorClock) is already running, so nothing is opened here.
+  if (!clockReady_.load(std::memory_order_acquire)) {
+    std::string why;
+    if (!play(&why)) {
+      if (error) *error = why.empty() ? "the audio did not start" : why;
+      return -1;
+    }
+  } else if (!transport_.playing()) {
+    transport_.start();
+  }
+  if (cell.kind == session::CellKind::Stop) return launcher_.requestStop(track, clockNow());
+  return launcher_.requestLaunch(track, scene, clockNow(), error);
+}
+
+void Perform::release(int track) { launcher_.release(track, clockNow()); }
+
+int64_t Perform::stopTrack(int track) { return launcher_.requestStop(track, clockNow()); }
+
+void Perform::launchScene(int scene) { launcher_.requestScene(scene, clockNow()); }
+
+// ---- the audio thread ----------------------------------------------------------------------------------------------
+
+void Perform::advanceBlock(int64_t blockStart, int frames) {
+  if (frames <= 0 || !clockReady_.load(std::memory_order_acquire)) return;
+  // The clock is taken BEFORE the transport moves: that reading is the block's start, which is what the launcher's
+  // press queue and its loop-restart check both assume (docs/ARCHITECTURE.md, "The session in the host").
+  session::TimePoint now = transport_.now();
+  if (now.frame != blockStart) {
+    // The host restarted under the session — a device reopened, a resume that did not go through hostStopped(). Its
+    // frames count from zero again, so the transport's must too: otherwise every launch from here on names a frame the
+    // engine has already passed, and none of them are ever heard. Counted, because it is a mismatch and a test says it
+    // should not happen; a clock that is ahead of the host is the case worth repairing, a clock behind it only lags.
+    frameMismatches_.fetch_add(1, std::memory_order_relaxed);
+    if (blockStart < now.frame) {
+      const bool wasPlaying = transport_.playing();
+      syncClock(wantedBpm_);                                 // the transport starts again at frame 0
+      if (blockStart > 0) transport_.advance(blockStart);     // and catches up to where the host already is
+      if (wasPlaying) transport_.start();                     // the grid restarts with it, from its own zero
+      now = transport_.now();
+    }
+  }
+  transport_.advance(frames);
+  const int count = launcher_.advance(now, frames);
+  if (now.frame != blockStart) frameMismatches_.fetch_add(1, std::memory_order_relaxed);
+
+  for (int i = 0; i < count; i++) {
+    const session::Launcher::Event& e = launcher_.events()[i];
+    PadEvent p;
+    p.kind = e.kind;
+    p.track = e.track;
+    p.clip = e.clip;
+    p.frame = e.frame;
+    p.offset = e.offset;
+    pushPad(p);
+  }
+}
+
+void Perform::pushPad(const PadEvent& event) {
+  // The one place a launch becomes something the engine is told. No allocation, no lock, no logging: this is the
+  // device callback.
+  pads_->padEvent(event);
+  padsApplied_.fetch_add(1, std::memory_order_relaxed);
+
+  const uint32_t head = padHead_.load(std::memory_order_relaxed);
+  if (head - padTail_.load(std::memory_order_acquire) < (uint32_t)kPadRing) {
+    padRing_[head & kRingMask] = event;
+    padHead_.store(head + 1, std::memory_order_release);
+  } else {
+    // The UI is not draining (a hidden window, a long frame): the events it misses are counted, never waited for.
+    padsDropped_.fetch_add(1, std::memory_order_relaxed);
+  }
+}
+
+int Perform::drainPadEvents(PadEvent* out, int capacity) {
+  if (!out || capacity <= 0) return 0;
+  uint32_t tail = padTail_.load(std::memory_order_relaxed);
+  const uint32_t head = padHead_.load(std::memory_order_acquire);
+  int n = 0;
+  while (tail != head && n < capacity) {
+    out[n++] = padRing_[tail & kRingMask];
+    tail++;
+  }
+  padTail_.store(tail, std::memory_order_release);
+  return n;
+}
+
+}  // namespace perform
+}  // namespace tp

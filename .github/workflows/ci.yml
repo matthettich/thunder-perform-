@@ -1,0 +1,287 @@
+# Thunder Perform CI: the tests, the Android APK, the Mac app and the Windows exe. Every job builds the shared
+# engine from the thunder-plus submodule unchanged (docs/ARCHITECTURE.md), so a red run here is a real break in one
+# of the three targets, not just the phone's.
+name: CI
+
+# Documentation cannot break a build, so a push whose only changes are docs or Markdown does not queue the matrix
+# at all: no five-job run to wait behind for a typo in docs/PROGRESS.md. A push that touches anything else runs
+# everything, as before. (If these checks ever become required on a branch, a docs-only PR would then never report
+# them and would need a gate job instead of this filter.)
+on:
+  push:
+    branches: ['**']
+    paths-ignore:
+      - 'docs/**'
+      - '**.md'
+  pull_request:
+    paths-ignore:
+      - 'docs/**'
+      - '**.md'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+# The app is native on every target: one UI (Dear ImGui, MIT, fetched at configure by cmake/imgui.cmake) drawn by
+# Win32/D3D11, Cocoa/Metal and NativeActivity/GLES3. No web view is built or installed.
+
+jobs:
+  # ---- the tests, and the phase 0 gate on Linux -------------------------------------------------------------------
+  tests:
+    name: Tests (Linux, null audio)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Configure
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+      - name: Build
+        run: cmake --build build -j 4
+      - name: Tests (the engine's test tone through the host's audio path, then silence; the UI <-> host contract)
+        run: ctest --test-dir build --output-on-failure
+      - name: The phase 0 gate, as a command (same check, readable output)
+        run: ./build/app/thunder_perform_dev --selftest --report tone.json && cat tone.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tone-selftest-linux
+          path: tone.json
+          retention-days: 7
+
+  # ---- Android: the debug APK, sideloaded on the Fold -------------------------------------------------------------
+  android:
+    name: Android APK (arm64-v8a)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.10.2'
+      # The runner's SDK, plus the pieces the build names (the same set Thunder Plus's Android job installs).
+      - name: Android SDK pieces (pinned)
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;35.0.0" "ndk;27.0.12077973" "cmake;3.22.1" > /dev/null
+      - name: Assemble the debug APK
+        run: |
+          set -o pipefail
+          if ! gradle -p app/platform/android :app:assembleDebug -PbuildNumber=${{ github.run_number }} --no-daemon --stacktrace 2>&1 | tee gradle.log; then
+            grep -m 20 -E 'error:|CMake Error|What went wrong|Caused by:|FAILURE:' gradle.log | sed 's/^/::error::/' || true
+            tail -n 40 gradle.log | sed 's/^/::error::/' || true
+            exit 1
+          fi
+      - name: Name the APK and list what is in it
+        run: |
+          set -eo pipefail
+          mkdir -p out
+          cp app/platform/android/app/build/outputs/apk/debug/app-debug.apk "out/thunder-perform-phase0-android-${{ github.run_number }}.apk"
+          (cd out && sha256sum *.apk | tee SHA256.txt)
+          unzip -l out/*.apk | grep -E 'lib/arm64-v8a/|AndroidManifest' | head -20
+          "$ANDROID_HOME/build-tools/35.0.0/aapt2" dump badging out/*.apk | grep -E 'package:|sdkVersion|native-code' || true
+      - uses: actions/upload-artifact@v4
+        with:
+          name: apk-android
+          path: out/
+          retention-days: 30
+
+  # ---- Windows: Win32 + Direct3D 11 + WASAPI ----------------------------------------------------------------------
+  windows:
+    name: Windows x64 (D3D11)
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Configure
+        shell: pwsh
+        run: |
+          cmake -S . -B build -A x64 -DCMAKE_CONFIGURATION_TYPES=Release -DTHUNDER_BUILD_SHELLS=ON *>&1 | Tee-Object -FilePath configure.log
+          if ($LASTEXITCODE -ne 0) {
+            Get-Content configure.log -Tail 30 | ForEach-Object { Write-Output "::error::$_" }
+            exit $LASTEXITCODE
+          }
+      # The log is kept (and uploaded on failure) so a build break can be read from the run's artifacts without
+      # needing the Actions log: the pipeline's exit code is the build's own.
+      - name: Build
+        shell: pwsh
+        run: |
+          cmake --build build --config Release -j 4 *>&1 | Tee-Object -FilePath build.log
+          if ($LASTEXITCODE -ne 0) {
+            # The first errors become annotations on the run: they can be read without opening the (login-only) log.
+            (Get-Content build.log | Select-String -Pattern 'error C[0-9]+|error:|fatal error|LNK[0-9]+|unresolved external' | Select-Object -First 12) | ForEach-Object { Write-Output "::error::$($_.Line)" }
+            Get-Content build.log -Tail 30 | ForEach-Object { Write-Output "::error::$_" }
+            exit $LASTEXITCODE
+          }
+      - name: Tests
+        run: ctest --test-dir build -C Release --output-on-failure
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-build-log
+          path: build.log
+          retention-days: 7
+      - name: "The phase 0 gate, in the app itself (null audio: the runner has no sound card)"
+        shell: pwsh
+        run: |
+          $exe = "build\app\Release\ThunderPerform.exe"
+          if (-not (Test-Path $exe)) { throw "the exe was not built" }
+          $p = Start-Process -FilePath $exe -ArgumentList "--selftest","--report","selftest.json" -PassThru -Wait
+          Get-Content selftest.json
+          if ($p.ExitCode -ne 0) { throw "the app's selftest failed (exit $($p.ExitCode))" }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-x64
+          path: |
+            build/app/Release/ThunderPerform.exe
+            selftest.json
+          retention-days: 30
+
+  # ---- Mac: Cocoa + Metal + CoreAudio -----------------------------------------------------------------------------
+  macos:
+    name: macOS (Metal)
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Configure
+        run: |
+          set -o pipefail
+          if ! cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DTHUNDER_BUILD_SHELLS=ON 2>&1 | tee configure.log; then
+            tail -n 30 configure.log | sed 's/^/::error::/'
+            exit 1
+          fi
+      - name: Build
+        run: |
+          set -o pipefail
+          if ! cmake --build build -j 3 2>&1 | tee build.log; then
+            # Errors become annotations on the run: they can be read without opening the (login-only) log. The tail
+            # carries the linker's list of undefined symbols, which has no "error" in it.
+            grep -m 12 -E 'error:|error C[0-9]+|fatal error|undefined symbol|ld: ' build.log | sed 's/^/::error::/' || true
+            grep -m 1 -A 25 'Undefined symbols' build.log | sed 's/^/::error::/' || true
+            tail -n 30 build.log | sed 's/^/::error::/' || true
+            exit 1
+          fi
+      - name: Tests
+        run: ctest --test-dir build --output-on-failure
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: macos-build-log
+          path: build.log
+          retention-days: 7
+      - name: "The phase 0 gate, in the app itself (null audio: the runner has no sound card)"
+        run: |
+          set -eo pipefail
+          "./build/app/Thunder Perform.app/Contents/MacOS/Thunder Perform" --selftest --null-audio --report selftest.json
+          cat selftest.json
+      - name: Zip the app
+        run: ditto -c -k --sequesterRsrc --keepParent "build/app/Thunder Perform.app" "ThunderPerform-mac.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos
+          path: |
+            ThunderPerform-mac.zip
+            selftest.json
+          retention-days: 30
+
+  # ---- the session core's thread contract, under ThreadSanitizer ---------------------------------------------------
+  # tests/test_session_threads runs the UI thread, the audio thread and a reader against each other; the sanitizer is
+  # what decides whether the atomics and the press queue are really enough. Its own build and its own target, so the
+  # sanitizer instruments the session and not the engine: the two are strangers, and the session does not need the
+  # engine to compile. A runner whose kernel has high ASLR entropy trips TSan's shadow mapping, hence the sysctl and
+  # the setarch fallback.
+  tsan:
+    name: ThreadSanitizer (session core)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Configure
+        run: cmake -S . -B build-tsan -DTP_TSAN=ON -DCMAKE_BUILD_TYPE=RelWithDebInfo
+      - name: Build the session threads test
+        run: cmake --build build-tsan --target test_session_threads -j 4
+      - name: Run it under ThreadSanitizer
+        run: |
+          set -euo pipefail
+          sudo sysctl -w vm.mmap_rnd_bits=28 || true
+          if ./build-tsan/tests/test_session_threads; then exit 0; fi
+          # A kernel that refuses the sysctl can still run the same test with ASLR off for this one process; a real
+          # race fails this second run too, with the report that names it.
+          setarch "$(uname -m)" -R ./build-tsan/tests/test_session_threads
+
+  # ---- the rolling test build the phone installs ------------------------------------------------------------------
+  # ONE fixed URL that always serves the newest APK, as Thunder Plus's own Android test link does:
+  #   https://github.com/matthettich/thunder-perform-/releases/download/android-test/thunder-perform-test.apk
+  # Published on push to dev and main, and also from a phase branch (refs/heads/phase...) so a phase can be tried on
+  # the Fold before it is merged; the URL never changes, and BUILD.txt beside it names the branch and commit it holds.
+  # A pull request never writes a release.
+  android-test-link:
+    name: Rolling test APK link
+    needs: android
+    if: ${{ github.event_name == 'push' && (github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/phase')) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    concurrency:
+      group: android-test-link
+      cancel-in-progress: false
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: apk-android
+          path: out
+      - name: Publish the rolling pre-release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: android-test
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          APK=$(ls out/thunder-perform-phase0-android-*.apk | head -n1)
+          mkdir -p pub
+          cp "$APK" pub/thunder-perform-test.apk
+          {
+            echo "THUNDER PERFORM TEST BUILD (rolling): phase 0, Android arm64"
+            echo "branch: ${GITHUB_REF_NAME}"
+            echo "head sha: ${{ github.sha }}"
+            echo "run: ${{ github.run_id }} $RUN_URL"
+            echo "built (UTC): $(date -u '+%Y-%m-%d %H:%M:%S')"
+            echo "apk: $(basename "$APK")"
+            echo "sha256: $(sha256sum pub/thunder-perform-test.apk | cut -d' ' -f1)"
+          } > pub/BUILD.txt
+          cat pub/BUILD.txt
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            gh release upload "$TAG" pub/thunder-perform-test.apk pub/BUILD.txt --clobber --repo "$GITHUB_REPOSITORY"
+            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --prerelease --latest=false --notes-file pub/BUILD.txt
+          else
+            gh release create "$TAG" pub/thunder-perform-test.apk pub/BUILD.txt --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+              --prerelease --latest=false --title "THUNDER PERFORM TEST BUILD (rolling)" --notes-file pub/BUILD.txt
+          fi
+          URL="https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG/thunder-perform-test.apk"
+          {
+            echo "### Test APK (tap on the phone to install)"
+            echo
+            echo "$URL"
+            echo
+            echo '```'
+            cat pub/BUILD.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
