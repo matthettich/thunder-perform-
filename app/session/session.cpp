@@ -13,9 +13,6 @@ namespace tp {
 namespace session {
 namespace {
 
-constexpr int kMinRate = 8000;
-constexpr int kMaxRate = 384000;
-
 int clampInt(double v, int lo, int hi) {
   if (!std::isfinite(v)) return lo;
   const double r = std::floor(v + 0.5);

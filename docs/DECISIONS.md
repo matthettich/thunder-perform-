@@ -391,3 +391,40 @@ Two smaller calls live in the same place:
 **What it costs.** The window now depends on `tp_perform` and, through it, on the session and the host: one more
 library for a small app. The alternative — the UI owning the transport — would put the audio thread's clock in the
 file that draws.
+
+## 25. A clip's length comes from its file, and only the header is read
+
+**Decision.** `app/session/audiofile.{h,cpp}`, part of `tp_session`, adds two calls. `readAudioFileInfo()` reads a
+WAV file's RIFF/WAVE header and answers with the frame count, the rate, the channels, the bits and whether the samples
+are float. `importClipAudio()` puts those on a clip (`frames`, `rate`) and stores its path (`audio`). Only the
+header is read: the chunks' sizes, walked in whatever order the file writes them, with every chunk the app does not
+use skipped by its size and the odd-sized ones padded. The formats it understands are uncompressed PCM at 8, 16, 24
+and 32 bits and IEEE float at 32 and 64, including `WAVE_FORMAT_EXTENSIBLE` (the real tag lives in the subformat
+GUID). It refuses, with a reason: a file that is not RIFF/WAVE, no `fmt` or no `data`, a compressed codec (named), a
+streamed file whose data chunk never wrote its length, a file cut short, a data chunk that is not whole frames, no
+channels, a rate outside `kMinRate .. kMaxRate` (the same range a `.tpset` clip must satisfy, so an import can never
+produce a clip the set's validator or writer would reject) and a file it cannot open. A refused file writes nothing,
+so a set never holds a half-imported clip.
+
+`importClipAudio()` also decides what a set stores: `setRelativePath()` makes the path relative to the set's folder
+when the file is inside it (`media/sweep.wav`), with forward slashes so a set written on Windows reads on a phone, and
+leaves a file outside the set at the absolute path it was given rather than pretending it moved.
+
+**Why.** Each alternative fails a way this does not:
+
+- **Not a decoder.** Phase 1 has no audible clip yet (decision 19 is the engine's scheduled pad start), so decoding
+  here would be a second engine with its own buffer policy, its own resampling and its own bugs, ahead of the one
+  number the scheduler actually needs. A header read is a few hundred bytes on the thread that chose the file, and
+  the samples stay the engine's work.
+- **Refusing is the feature.** A compressed file, a streamed file with no length or a truncated one would otherwise
+  fail at launch, on the audio thread, as silence. At import it fails where a person can see the reason and pick
+  another file, and the clip they had is still there.
+- **No copying.** Decision 17 keeps a set as JSON next to a media folder, and a `.tpsetz` that carries its media is
+  later; copying every file into the set folder would duplicate a library for nothing. A path relative to the set
+  folder lets the folder move with its set; a file outside it is named as it is, which is honest about the set's
+  dependency on that file.
+
+**What it costs.** A set can name a file that is not there, and nothing checks that on load: the length in the set is
+the length the file had when it was imported, so a replaced file leaves a stale length until it is imported again.
+Phase 1 accepts that — the alternative is reading every clip's header every time a set opens, on the launch path —
+and the mixer slice is where a clip's missing file gets reported.

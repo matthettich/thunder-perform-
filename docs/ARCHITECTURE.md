@@ -113,7 +113,10 @@ window in it:
   submodule's vendored fast_float, so a set loads back to the very doubles it was saved from and a save -> load ->
   save is byte for byte the same file. The writer forces `.` as the decimal point, so neither side depends on the
   process locale, and a leading UTF-8 BOM is skipped. Phase 1 clips are audio without warping: a clip keeps its
-  file's frames and rate, and `lengthFrames()` is a rate conversion, not a tempo change.
+  file's frames and rate, and `lengthFrames()` is a rate conversion, not a tempo change. Those frames come from the
+  file itself: `app/session/audiofile.{h,cpp}` reads a WAV's RIFF/WAVE header — the chunks' sizes, no samples and no
+  decode — and `importClipAudio()` fills a clip's `audio`, `frames` and `rate`, so a clip's length is never a number
+  typed by hand (decision 25). The samples wait for the engine's scheduled pad start (decision 19).
 - **`Transport`**: the (frame, beat) position the launcher quantizes against. The beat is derived from the frames
   since the last tempo change rather than accumulated per block, so a long set cannot drift; tempo, nudge and tap
   tempo live here. The UI's changes (start, stop, tempo, nudge) are requests committed at the top of the next block,

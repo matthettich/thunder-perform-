@@ -26,6 +26,11 @@ enum class Quantize { Inherit = -1, None = 0, Sixteenth, Eighth, Quarter, Half, 
 constexpr int kMaxTracks = 32;
 constexpr int kMaxScenes = 256;
 
+// A clip file's rate, in one place: the set's validator, the .tpset reader and clip import (audiofile.h) all refuse
+// the same range, so a file cannot be imported into a clip that could not then be saved.
+constexpr int kMinRate = 8000;
+constexpr int kMaxRate = 384000;
+
 const char* quantizeName(Quantize q);
 bool parseQuantize(const std::string& text, Quantize* out);
 double quantizeBeats(Quantize q);   // 0 for None and Inherit
@@ -61,7 +66,7 @@ struct Scene {
 struct Clip {
   std::string name;
   std::string color = "#ffb020";
-  std::string audio;         // a path relative to the set's media folder (empty until a file is chosen)
+  std::string audio;         // the file, relative to the set's media folder ("media/sweep.wav"; empty until imported)
   int64_t frames = 0;        // frames in the file, at `rate`
   int rate = 48000;          // the file's own rate
   double gainDb = 0.0;

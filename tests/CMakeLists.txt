@@ -17,9 +17,11 @@ target_link_libraries(test_ui PRIVATE tp_ui)   # only the UI test needs Dear ImG
 tp_test(test_session)
 tp_test(test_transport)
 tp_test(test_launcher)
+tp_test(test_clip_import)   # the clip's length read from a real WAV header, written by the test
 target_link_libraries(test_session PRIVATE tp_session)
 target_link_libraries(test_transport PRIVATE tp_session)
 target_link_libraries(test_launcher PRIVATE tp_session)
+target_link_libraries(test_clip_import PRIVATE tp_session)
 
 # The session on the host's clock: the wires from the device callback to the transport, the launcher and the pads the
 # engine is told about, checked on the exact frames (offline) and through a real null-video device.

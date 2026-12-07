@@ -66,15 +66,16 @@ same include paths is the only evidence that it is close.
 **Next slice, in order.** (1) The engine's scheduled pad start as a small PR into `thunder-plus/native` (decision 19)
 — the one thing that makes a clip audible, and it needs a merge the agent cannot do. (2) The phase 1 reviews
 (`docs/PR-PHASE-1.md`): the session core, then this branch, with the three review-fix branches independently after the
-first. (3) Clip file import (a clip's `audio` path, its frames and rate filled in from the file), then the mixer and
-crossfader UI, then the Fold's touch results for the grid.
+first. (3) Clip file import: the model half is built (`phase1/clip-import`) — a WAV's header read into a clip's `audio`,
+`frames` and `rate` — so what is left is how the app chooses a file. Then the mixer and crossfader UI, then the
+Fold's touch results for the grid.
 
 ## Now
 
 | Phase | Content | Percent complete | State |
 |---|---|---|---|
 | 0 | Repo reset, submodule, architecture doc, native UI, CI, test tone on 3 platforms | **100%** (review pending) | Reset, submodule, native app (Dear ImGui, no web view), tests and CI are pushed and CI is green on Linux/Windows/macOS; the tone is measured on Linux, the Windows and Mac apps pass their own self-test in CI, the phone needs the Fold |
-| 1 | Grid, scenes, launch quantization, mixer, crossfader, audio clips | **35%** | `phase1/session-core` + `phase1/host-session`: the set model and `.tpset`, the transport, the launch scheduler and the grid, all on the audio clock with exact-frame tests and a pad seam for the engine. A clip is not audible yet (engine PR, decision 19); clip import, the mixer and the Fold's touch input are next |
+| 1 | Grid, scenes, launch quantization, mixer, crossfader, audio clips | **40%** | `phase1/session-core` + `phase1/host-session`: the set model and `.tpset`, the transport, the launch scheduler and the grid, all on the audio clock with exact-frame tests and a pad seam for the engine. `phase1/clip-import`: a clip's length read from a real audio file (decision 25). A clip is not audible yet (engine PR, decision 19); the app's way to choose a file, the mixer and the Fold's touch input are next |
 | 2 | Stretch, tempo detection, warp markers, clip editor | 0% | — |
 | 3 | DJ EQ/filter, sends/returns, FX, cue output | 0% | — |
 | 4 | MIDI Learn, controller profiles | 0% | — |
@@ -159,14 +160,28 @@ crossfader UI, then the Fold's touch results for the grid.
   `Ui::cellBox()`, from a queued launch to playing to a gate clip's stop at frame 96000; `ctest` 9/9. Not yet audible: nothing is handed to the engine until the pad-start PR lands, and the Android CMake
   root does not link `tp_perform` yet.
 
+- **`phase1/clip-import` (phase 1, a clip's length from its file).** `app/session/audiofile.{h,cpp}`, part of
+  `tp_session`: `readAudioFileInfo()` reads a WAV's RIFF/WAVE header — the chunks' sizes, no samples and no decode —
+  and `importClipAudio()` fills a clip's `audio`, `frames` and `rate` from it, so a clip's length is the file's
+  instead of the starter set's nominal bar. PCM at 8, 16, 24 and 32 bits and float at 32 and 64, including
+  `WAVE_FORMAT_EXTENSIBLE`, chunks in any order and the ones it does not use skipped; a compressed codec, a streamed
+  file that never wrote its length, a file cut short, a data chunk that is not whole frames and a rate outside
+  `kMinRate .. kMaxRate` are refused with a reason, and a refused file leaves the clip as it was. `setRelativePath()`
+  decides what the set stores: relative to the set's folder when the file is inside it, forward slashes, the path as
+  given when it is not. `tests/test_clip_import` writes the WAVs itself — real headers, real chunk sizes, silence for
+  samples — and takes a file's length through a clip, the set's JSON and `Clip::lengthFrames()`; `ctest` 10/10. Not
+  done: nothing in the app chooses a file yet, so the grid still opens `starterSet()`'s audio-less clips, and nothing
+  is audible (decision 19).
+
 ## Next
 
 1. The engine's scheduled pad start as a small PR into `thunder-plus/native` (`docs/DECISIONS.md` 19) — the one thing
    between the grid and a sound. `PadOutput::padEvent` is the single place it plugs in.
 2. The phase 1 reviews: `docs/PR-PHASE-1.md` names the five branches and their order; #1–#4 merge independently of
    #5.
-3. Clip file import (the clip's `audio` path and its frames and rate, read from the file), then the mixer and
-   crossfader UI, then the Fold's touch results for the grid and the Android input decision.
+3. Clip import's app side: the model reads a WAV header into a clip's `audio`, `frames` and `rate`
+   (`phase1/clip-import`), so what is left is how a file is chosen — a dialog on the desktop, a file the phone hands
+   over — then the mixer and crossfader UI, then the Fold's touch results for the grid and the Android input decision.
 4. Review phase 0 (branches above, into `dev` in that order; `phase0/review-fixes` goes after `phase0/native-ui`,
    since it is the phase 0 code the review was about, and `phase1/session-core` after both). Every finding has now been
    acted on; #11, #12 and the rest of the second pass live in the platform shells, which this workspace cannot
