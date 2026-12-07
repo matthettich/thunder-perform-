@@ -10,7 +10,7 @@ open review findings and the next slice. The full history is under **Done**.
 
 ## Picking up tomorrow (last session: 7 Dec 2026, latest)
 
-**Where the work is.** Branch `phase1/host-session` at `2781725`, pushed, stacked on `phase1/session-core`
+**Where the work is.** Branch `phase1/host-session` at `0254303`, pushed, stacked on `phase1/session-core`
 (`90bc4eb`), which is stacked on the phase 0 branches (decision 16). Nothing is merged, and nothing is merged by the
 agent: one item per branch, PRs into `dev` only. Working tree clean.
 
@@ -18,9 +18,10 @@ agent: one item per branch, PRs into `dev` only. Working tree clean.
 
 | Commit | What it settled |
 |---|---|
+| `0254303` | A host that restarts under the session (a reopened device, a resume that skipped `hostStopped()`) takes the clock with it: a block behind the clock re-anchors the transport to zero, catches it up and restarts the grid if it was running, instead of scheduling launches into frames the engine has passed. `frameMismatches()` counts the block, and `test_host_session` drives one. |
 | `2781725` | `tp_perform` (decision 24): the set, the transport and the launcher are the host's `BlockSink`, so exactly one session block runs per device callback (the clock taken before the transport advances, the block's frame equal to the transport's, counted by `frameMismatches()`). Every launcher event becomes a `PadEvent` handed to `PadOutput` at the frame it lands on — the seam for the engine's scheduled pad start (item 19). The app runs `NullPads`; the tests run a recorder and assert the frames. The window is the clip grid: a scene button per row, a pad per track, a stop row, PLAY/STOP, the tempo, and a launch log with the frame of each one; a press starts the transport, and the app opens `session::starterSet()` (four tracks, four scenes, no audio yet). `anchorClock()` is the offline path. `docs/images/ui-phase1-grid.png` is the window, rendered by `thunder_perform_shot --playing`. |
 
-**Checks that were green at `2781725`** — run the same before the next push (this workspace starts without cmake,
+**Checks that were green at `0254303`** — run the same before the next push (this workspace starts without cmake,
 ninja or the venv: `python3 -m venv ~/.venv && ~/.venv/bin/pip install cmake ninja`, and the submodule needs
 `git submodule update --init`):
 
