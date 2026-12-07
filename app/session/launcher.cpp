@@ -227,10 +227,12 @@ void Launcher::publish() {
     const Pending& pending = pending_[(size_t)t];
     view_[t].playingClip.store(playing.active ? playing.clip : -1, std::memory_order_release);
     view_[t].playingSince.store(playing.active ? playing.startFrame : -1, std::memory_order_release);
-    view_[t].queuedActive.store(pending.active, std::memory_order_release);
-    view_[t].queuedStop.store(pending.active && pending.stop, std::memory_order_release);
-    view_[t].queuedClip.store(pending.active && !pending.stop ? pending.clip : -1, std::memory_order_release);
-    view_[t].queuedFrame.store(pending.active ? pending.atFrame : -1, std::memory_order_release);
+    // A loop's next restart is the scheduler's business, not a press: a running loop must not look queued on the grid.
+    const bool queuedView = pending.active && !pending.loopRestart;
+    view_[t].queuedActive.store(queuedView, std::memory_order_release);
+    view_[t].queuedStop.store(queuedView && pending.stop, std::memory_order_release);
+    view_[t].queuedClip.store(queuedView && !pending.stop ? pending.clip : -1, std::memory_order_release);
+    view_[t].queuedFrame.store(queuedView ? pending.atFrame : -1, std::memory_order_release);
   }
   for (int t = n; t < kMaxTracks; t++) {
     view_[t].playingClip.store(-1, std::memory_order_release);
@@ -257,7 +259,7 @@ void Launcher::queueClip(int track, int index, const TimePoint& now, bool press)
   // line like the on did. A scene launch does not toggle: it starts every clip in its row (press false).
   if (press && clip->mode == LaunchMode::Toggle && playing_[(size_t)track].active &&
       playing_[(size_t)track].clip == index &&
-      !(pending_[(size_t)track].active && !pending_[(size_t)track].stop &&
+      !(pending_[(size_t)track].active && !pending_[(size_t)track].stop && !pending_[(size_t)track].loopRestart &&
         pending_[(size_t)track].clip == index)) {
     queueStop(track, now);
     return;
@@ -299,8 +301,9 @@ void Launcher::applyRelease(int track, const TimePoint& now) {
   if (!clip) return;
 
   if (clip->mode == LaunchMode::Gate) {
-    // A gate released before its launch landed never starts at all.
-    if (pending_[(size_t)track].active && !pending_[(size_t)track].stop) {
+    // A gate released before its launch landed never starts at all. A loop restart is not a launch: a gate that is
+    // already looping falls through to the stop below instead of losing its restart.
+    if (pending_[(size_t)track].active && !pending_[(size_t)track].stop && !pending_[(size_t)track].retrigger) {
       pending_[(size_t)track] = Pending();
       return;
     }
@@ -339,7 +342,10 @@ int Launcher::advance(const TimePoint& blockStart, int frames) {
   // moment the newest press was made, and a block that starts before that moment is a different grid than the press
   // was measured against (a restart, or a seek the UI has already seen).
   if (blockStart.beat + kEps < last_.beat || blockStart.beat + kEps < pressClock_.beat) {
-    for (Pending& p : pending_) p = Pending();
+    // A loop's restart is anchored to the clip's own frames, not to the musical grid, so it survives the restart: the
+    // clip is still playing, and losing its restart would leave it playing for ever with no further restart.
+    for (Pending& p : pending_)
+      if (!p.loopRestart) p = Pending();
   }
 
   // A tempo change retimes every queued launch from its beat. Inside one tempo a launch is a fixed frame, so the
@@ -349,7 +355,7 @@ int Launcher::advance(const TimePoint& blockStart, int frames) {
   last_ = blockStart;
   if (retime) {
     for (Pending& p : pending_)
-      if (p.active) p.atFrame = frameFor(blockStart, p.atBeat);
+      if (p.active && !p.loopRestart) p.atFrame = frameFor(blockStart, p.atBeat);
   }
   if (!blockStart.playing) {
     publish();
@@ -392,7 +398,8 @@ int Launcher::advance(const TimePoint& blockStart, int frames) {
       }
       const int64_t length = clip->lengthFrames(blockStart.sampleRate);
       int64_t startOffset = 0;
-      if (clip->legato && playing_[(size_t)t].active && length > 0) {
+      // A loop restart starts the clip at its beginning, whatever position a legato launch took over at.
+      if (clip->legato && !p.loopRestart && playing_[(size_t)t].active && length > 0) {
         int64_t played = at - playing_[(size_t)t].startFrame;
         if (played < 0) played = 0;
         startOffset = played % length;
@@ -406,17 +413,33 @@ int Launcher::advance(const TimePoint& blockStart, int frames) {
       e.offset = startOffset;
       if (!pushEvent(e)) { full = true; break; }
 
+      // A held Repeat is the exception to the loop flag: its own quantize grid governs while the finger is down, so
+      // a loop end falling between two of those lines is not reported separately (decision 23).
+      const double grid = gridFor(p.clip);
+      const bool gridRepeats = clip->mode == LaunchMode::Repeat && held_[(size_t)t] && grid > 0.0;
+      const bool loops = clip->loop && length > 0 && !gridRepeats;
+
       playing_[(size_t)t].active = true;
       playing_[(size_t)t].clip = p.clip;
       playing_[(size_t)t].startFrame = at;
-      playing_[(size_t)t].endFrame = length > 0 ? at + (length - startOffset) : 0;
+      // A loop's end is its next restart, never a stop, so step 2's one-shot pass must not see one here.
+      playing_[(size_t)t].endFrame = length > 0 && !loops ? at + (length - startOffset) : 0;
 
-      // Repeat: held down, re-trigger on the next grid line of the clip's own quantize.
-      const double grid = gridFor(p.clip);
-      if (clip->mode == LaunchMode::Repeat && held_[(size_t)t] && grid > 0.0) {
+      if (gridRepeats) {
         p.atBeat = p.atBeat + grid;
         p.atFrame = frameFor(blockStart, p.atBeat);
         p.retrigger = true;   // the next one restarts a clip that is already playing
+        continue;
+      }
+      if (loops) {
+        // Decision 23: a loop restarts at its own end, `launch frame + n x length`, and that restart is a Retrigger on
+        // the pad the host already has. Phase 1 does not warp, so a clip whose length is not a whole number of beats
+        // drifts against the transport; that is the honest state of an unwarped launcher, and the grid shows each
+        // length in beats. The frame is fixed: it follows the clip's length, so a tempo change must not move it.
+        p.atBeat = 0.0;   // unused: this restart is anchored to frames, not to the musical grid
+        p.atFrame = at + (length - startOffset);
+        p.retrigger = true;
+        p.loopRestart = true;
         continue;
       }
       p = Pending();

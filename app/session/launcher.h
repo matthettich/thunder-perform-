@@ -40,8 +40,9 @@ namespace session {
 
 class Launcher {
  public:
-  // Launch starts a clip (a press, a scene); Retrigger restarts a repeat clip that is already playing and still held
-  // down, so the host can restart the pad it has rather than take it for a new launch; Stop silences the track.
+  // Launch starts a clip (a press, a scene); Retrigger restarts a clip that is already playing — a repeat's grid line
+  // while its finger is down, or a loop at its own length (decision 23) — so the host can restart the pad it has
+  // rather than take it for a new launch; Stop silences the track.
   enum class EventKind { Launch, Stop, Retrigger };
 
   struct Event {
@@ -60,7 +61,8 @@ class Launcher {
 
   // One block's events: a fixed buffer, sized for the worst the host's block shape can ask for. 32 tracks, each with
   // a re-trigger on every 1/16 at the fastest tempo the transport allows inside a 4096-frame block (five), plus the
-  // clip's end stop, is 192. If a block ever needs more, the events that do not fit stay queued and land on the next
+  // clip's end stop, is 192; a loop's restart spends the same re-trigger budget. If a block ever needs more, the
+  // events that do not fit stay queued and land on the next
   // block rather than being dropped, so a repeat never loses its stop. advance() never returns more than this.
   static constexpr int kMaxEvents = 256;
 
@@ -120,6 +122,9 @@ class Launcher {
     int64_t atFrame = 0;
     int clip = -1;
     bool retrigger = false;   // a repeat's next re-trigger, not a fresh press: the event is a Retrigger
+    // A loop's next restart (decision 23), not a press: it is anchored to the clip's own length in frames, so a tempo
+    // change never retimes it and a transport restart never clears it, and it is not reported as a queued press.
+    bool loopRestart = false;
   };
   struct Playing {
     bool active = false;

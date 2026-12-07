@@ -325,6 +325,7 @@ std::string toJson(const Set& set) {
     o.set("quantize", json::Value::of(std::string(quantizeName(c.quantize))));
     o.set("mode", json::Value::of(std::string(launchModeName(c.mode))));
     o.set("legato", json::Value::of(c.legato));
+    o.set("loop", json::Value::of(c.loop));
     clips.array.push_back(std::move(o));
   }
   root.set("clips", std::move(clips));
@@ -451,6 +452,8 @@ bool fromJson(const std::string& text, Set* out, std::string* error) {
           return bad("clip " + std::to_string(i) + ": unknown launch mode: " + m->string);
       }
       c.legato = flagOr(o.find("legato"), false);
+      // Decision 23: a set written before the flag existed loads as a loop, which is what a sample in a cell is.
+      c.loop = flagOr(o.find("loop"), true);
       set.clips.push_back(std::move(c));
     }
   }

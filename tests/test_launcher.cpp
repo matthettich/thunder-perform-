@@ -230,16 +230,63 @@ int main() {
     check(ev.size() == 1 && ev[0].frame == at, "and it lands on that exact frame");
   }
 
-  // ---- a trigger clip stops itself at its end
+  // ---- decision 23: a clip with the loop flag on restarts at its own length, through the loop boundary
   {
     Rig r;
     r.set = base;
+    tp::session::Clip looped;
+    looped.name = "L";
+    looped.frames = 50000;   // 2.5 beats at 120 BPM: an unwarped loop, so its end lands off the bar line
+    const int cl = r.set.addClip(6, 3, looped);
     r.ready();
-    r.launcher.requestLaunch(0, 0, r.t);
+    r.launcher.requestLaunch(6, 3, r.t);
+    std::vector<Launcher::Event> ev = r.block(128);
+    check(ev.size() == 1 && ev[0].kind == EventKind::Launch && ev[0].frame == 0 && ev[0].clip == cl,
+          "a loop's first pass is a Launch, at 0");
+    check(!r.launcher.queued(6), "a running loop is not reported as a queued press");
+    for (const auto& e : r.runTo(150000 + 256)) ev.push_back(e);
+    check(anyAt(ev, 50000, EventKind::Retrigger, 6, cl) && anyAt(ev, 100000, EventKind::Retrigger, 6, cl) &&
+              anyAt(ev, 150000, EventKind::Retrigger, 6, cl),
+          "it restarts at its own length exactly (50000, 100000, 150000), not on the 96000 bar line");
+    bool stopped = false;
+    for (const auto& x : ev)
+      if (x.kind == EventKind::Stop && x.track == 6) stopped = true;
+    check(!stopped, "a loop reports no stop at its end");
+    check(r.launcher.playingSince(6) == 150000 && r.launcher.playingClip(6) == cl,
+          "the last restart restarts the clip on the track");
+  }
+
+  // ---- the restart is the clip's own frames, so a tempo change before it does not move it
+  {
+    Rig r;
+    r.set = base;
+    tp::session::Clip looped;
+    looped.name = "L";
+    looped.frames = 96000;   // 2 s at 48 kHz: a whole bar at 120 BPM, two at 60
+    const int cl = r.set.addClip(6, 4, looped);
+    r.ready();
+    r.launcher.requestLaunch(6, 4, r.t);
+    r.runTo(48000);   // beat 2
+    r.t.bpm = 60.0;   // half the tempo before the loop's end
+    const auto ev = r.runTo(96000 + 256);
+    check(anyAt(ev, 96000, EventKind::Retrigger, 6, cl), "at 60 BPM the loop still restarts at frame 96000");
+  }
+
+  // ---- loop off: the clip plays once and reports its Stop at its end
+  {
+    Rig r;
+    r.set = base;
+    tp::session::Clip once;
+    once.name = "O";
+    once.frames = 96000;
+    once.loop = false;
+    const int co = r.set.addClip(7, 2, once);
+    r.ready();
+    r.launcher.requestLaunch(7, 2, r.t);
     const auto ev = r.runTo(96000 + 128);
-    check(anyAt(ev, 0, EventKind::Launch, 0, ca), "the trigger launched at 0");
-    check(anyAt(ev, 96000, EventKind::Stop, 0, -1), "the trigger stopped at its 2 s end");
-    check(!r.launcher.playing(0), "the track is silent after the one-shot");
+    check(anyAt(ev, 0, EventKind::Launch, 7, co), "a one-shot clip launched at 0");
+    check(anyAt(ev, 96000, EventKind::Stop, 7, -1), "loop off stopped it at its 2 s end");
+    check(!r.launcher.playing(7), "the track is silent after the one-shot");
   }
 
   // ---- the stop button lands on the boundary
@@ -372,7 +419,7 @@ int main() {
     check(!r.launcher.playing(4), "the repeat's track stays silent");
   }
 
-  // ---- a scene launch has no finger to release: a repeat in its row plays once instead of looping forever
+  // ---- a scene launch has no finger to hold a repeat: its grid re-triggers never, so its own length governs
   {
     Rig r;
     r.set = base;
@@ -380,11 +427,16 @@ int main() {
     r.launcher.requestScene(0, r.t, nullptr);
     const auto ev = r.runTo(96000 + 128);   // F is 2 s (96000 frames) and on a 1/4 grid
     int launches = 0;
-    for (const auto& x : ev)
-      if ((x.kind == EventKind::Launch || x.kind == EventKind::Retrigger) && x.track == 4) launches++;
-    check(launches == 1, "a scene-launched repeat launched once, and re-triggered never");
-    check(anyAt(ev, 96000, EventKind::Stop, 4, -1), "and stopped at its length, not looping with no finger");
-    check(!r.launcher.playing(4) && !r.launcher.queued(4), "nothing is left playing or queued on the repeat's track");
+    int retriggers = 0;
+    for (const auto& x : ev) {
+      if (x.track != 4) continue;
+      if (x.kind == EventKind::Launch) launches++;
+      if (x.kind == EventKind::Retrigger) retriggers++;
+    }
+    check(launches == 1, "a scene-launched repeat launched once, and its grid re-triggered it never");
+    check(retriggers == 1 && anyAt(ev, 96000, EventKind::Retrigger, 4, cf),
+          "its loop flag still restarts it at its own 2 s length");
+    check(r.launcher.playing(4) && !r.launcher.queued(4), "it is still playing, and not queued");
   }
 
   // ---- a tempo change moves the frame, not the musical boundary
@@ -455,10 +507,10 @@ int main() {
     Rig r;
     r.set = base;
     r.ready();
-    r.launcher.requestLaunch(0, 0, r.t);   // a trigger: a launch and its end stop
+    r.launcher.requestLaunch(0, 0, r.t);   // A loops: a launch, then a restart at its 2 s length
     r.launcher.requestLaunch(4, 0, r.t);   // a repeat: a launch, then a re-trigger every beat while held
     const long before = g_allocations;
-    for (int b = 0; b < 800; b++) {   // ~4.3 s, past the trigger's 2 s end
+    for (int b = 0; b < 800; b++) {   // ~4.3 s, past A's 2 s end and its first restart
       r.launcher.advance(r.t, 128);
       r.t.frame += 128;
       r.t.beat += 128.0 / 24000.0;

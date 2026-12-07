@@ -68,6 +68,7 @@ struct Clip {
   Quantize quantize = Quantize::Inherit;   // per-clip override (plan section 4)
   LaunchMode mode = LaunchMode::Trigger;
   bool legato = false;
+  bool loop = true;          // a playing clip restarts at its own length (decision 23); off: it plays once, to its end
 
   // The clip's length in the device's frames (no warping: a rate conversion only). 0 when it has no audio.
   int64_t lengthFrames(int deviceRate) const;

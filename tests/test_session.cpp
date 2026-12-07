@@ -74,6 +74,7 @@ int main() {
     b.name = "Loop B";
     b.quantize = Quantize::Inherit;
     b.legato = false;
+    b.loop = false;
     check(set.addClip(7, 7, b) == 1, "a second clip");
   }
 
@@ -102,6 +103,16 @@ int main() {
   check(back.clipAt(2, 3) == 0, "the clip is back in its slot");
   check(back.cell(4, 5).kind == CellKind::Stop, "the stop slot survives");
   check(back.cell(0, 0).kind == CellKind::Empty, "an empty slot stays empty");
+  check(back.clips[0].loop && !back.clips[1].loop,
+        "a clip's loop flag survives both ways (on by default, off when set)");
+
+  // ---- a set written before the loop flag existed loads as a loop (decision 23: no migration needed)
+  {
+    Set old;
+    check(fromJson(R"({"tracks":[{}],"scenes":[{}],"clips":[{"frames":48000}],"cells":[[0]]})", &old, &error),
+          "a set with no loop field loads" + (error.empty() ? std::string() : ": " + error));
+    check(old.clips.size() == 1 && old.clips[0].loop, "and its clip loops: the field's default is on");
+  }
 
   // ---- a file on disk, as the app will write it
   const std::string path = "test-session.tpset";
