@@ -7,6 +7,7 @@
 #include <sstream>
 
 #include "json.h"
+#include "transport.h"   // kMinBpm/kMaxBpm: the set's tempo range and the transport's are one pair
 
 namespace tp {
 namespace session {
@@ -189,7 +190,7 @@ bool Set::valid(std::string* error) const {
     if (error) *error = why;
     return false;
   };
-  if (!std::isfinite(bpm) || bpm < 20.0 || bpm > 400.0) return bad("the tempo must be 20 .. 400 BPM");
+  if (!std::isfinite(bpm) || bpm < kMinBpm || bpm > kMaxBpm) return bad("the tempo must be 20 .. 400 BPM");
   if (quantize == Quantize::Inherit) return bad("the set's quantize cannot be \"inherit\"");
   if (tracks.empty() || tracks.size() > (size_t)kMaxTracks) return bad("1 .. 32 tracks");
   if (scenes.empty() || scenes.size() > (size_t)kMaxScenes) return bad("1 .. 256 scenes");

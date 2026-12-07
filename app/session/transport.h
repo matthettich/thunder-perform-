@@ -21,6 +21,12 @@
 namespace tp {
 namespace session {
 
+// The set's tempo range, in one place for the whole app: a `.tpset` may hold this range, `Transport` clamps every
+// request to it, and the UI offers exactly it. The UI used to carry its own 40 .. 240, so it could not ask for a tempo
+// the engine accepts and offered ones a set refuses (phase 0 code review, "smaller items").
+inline constexpr double kMinBpm = 20.0;
+inline constexpr double kMaxBpm = 400.0;
+
 struct TimePoint {
   int64_t frame = 0;       // device frames since the transport started
   double beat = 0.0;       // quarter notes since the transport started

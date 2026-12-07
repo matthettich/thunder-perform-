@@ -8,6 +8,7 @@
 
 #include "host.h"
 #include "imgui.h"
+#include "transport.h"   // the session's tempo range: what the UI has to clamp to
 #include "ui.h"
 
 namespace {
@@ -111,9 +112,9 @@ int main() {
   ui.setBpm(200);
   check(ui.bpm() == 200.0, "the tempo moves");
   ui.setBpm(500);
-  check(ui.bpm() == tp::ui::kMaxBpm, "the UI clamps to the range the host and a set accept (400), not 240");
+  check(ui.bpm() == tp::session::kMaxBpm, "the UI clamps to the session's range (400), not 240");
   ui.setBpm(10);
-  check(ui.bpm() == tp::ui::kMinBpm, "and to its floor (20), not 40");
+  check(ui.bpm() == tp::session::kMinBpm, "and to its floor (20), not 40");
   ui.setBpm(200);
   check(ui.error().empty(), "no error from the tempo command");
 

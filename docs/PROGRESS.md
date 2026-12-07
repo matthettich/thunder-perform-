@@ -143,7 +143,9 @@ both assume that is the block's start.
   its first `Launch` (decisions 16–23). It is safe across threads: presses cross into the audio callback through a
   bounded lock-free queue, the scheduler's state has one owner, and the grid reads an atomic view (`ARCHITECTURE.md`,
   `tests/test_session_threads`, the `tsan` CI job). It carries the phase 0 code-review fixes through the merges of
-  `phase0/review-fixes` (`47341ab`, then `4a04922` with the shells pass). Not yet audible and not yet on the grid: no engine publication,
+  `phase0/review-fixes` (`47341ab`, then `4a04922` with the shells pass). The tempo range is now one pair of constants,
+  `tp::session::kMinBpm`/`kMaxBpm` in `app/session/transport.h`: the set validator, the transport and the UI all read
+  it, where the UI had kept its own copy since the review's smaller items. Not yet audible and not yet on the grid: no engine publication,
   no clip import, no touch input, and decision 23's loop flag is decided but not built.
 
 ## Next
@@ -163,6 +165,10 @@ both assume that is the block's start.
 
 - **PRs** cannot be opened by the agent (no token): the four phase 0 branches are pushed and described in
   `docs/PR-PHASE-0.md`.
+- **The remote `phase0/review-fixes` points at the phase 1 merge** (`c79d1f8`) — an agent push sent its HEAD to that
+  branch, and this workspace cannot force-push. The same history, starting at `4a04922`, is pushed as
+  `phase0/review-fixes-clean`; to put the original back:
+  `git push --force-with-lease origin 4a04922:refs/heads/phase0/review-fixes`.
 - **GitHub Pages** for the old site should be turned off (repo settings).
 - **The Fold** is the one test nobody here can do: install the rolling APK (it publishes from a `phase*` branch too,
   so no merge is needed) —

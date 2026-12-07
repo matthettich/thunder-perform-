@@ -7,8 +7,6 @@ namespace tp {
 namespace session {
 namespace {
 
-constexpr double kMinBpm = 20.0;
-constexpr double kMaxBpm = 400.0;
 constexpr double kMinNudge = 0.5;
 constexpr double kMaxNudge = 2.0;
 constexpr int64_t kTapResetFrames = 3 * 48000;   // input::tap's rule, in frames at any rate (see tap())

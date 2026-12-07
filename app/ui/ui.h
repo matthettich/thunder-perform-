@@ -21,11 +21,10 @@ namespace ui {
 // before ImGui draws. One value for the whole app, not a copy of three floats in each renderer.
 inline constexpr float kBackground[3] = {0.078f, 0.086f, 0.102f};
 
-// The tempo range, the same one the host and the session's `Transport` accept (20 .. 400 BPM): the UI used to clamp
-// 40 .. 240 and offer those, so it could not ask for a tempo the engine accepts and offered ones a set may refuse
-// (phase 0 code review, "smaller items").
-inline constexpr double kMinBpm = 20.0;
-inline constexpr double kMaxBpm = 400.0;
+// The tempo range is the session's (`tp::session::kMinBpm`/`kMaxBpm`, 20 .. 400 BPM, in session/transport.h): one pair
+// of constants for a `.tpset`, the transport and this window. The UI used to clamp 40 .. 240 and offer those, so it
+// could not ask for a tempo the engine accepts and offered ones a set may refuse (phase 0 code review, "smaller
+// items").
 
 // The display the UI is drawn on: `d` is device pixels per point (Windows DPI scale, Android density, macOS
 // backing scale). `unitsArePixels` says what the window's coordinates are: device pixels on Windows and Android,

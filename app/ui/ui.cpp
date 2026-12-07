@@ -10,6 +10,7 @@
 
 #include "host.h"
 #include "imgui.h"
+#include "transport.h"   // tp::session::kMinBpm/kMaxBpm: the whole app's one tempo range
 
 namespace tp {
 namespace ui {
@@ -210,7 +211,7 @@ void Ui::onHostStopped() {
 }
 
 void Ui::setBpm(double bpm) {
-  bpm_ = std::min(kMaxBpm, std::max(kMinBpm, bpm));
+  bpm_ = std::min(session::kMaxBpm, std::max(session::kMinBpm, bpm));
   if (!host_.running()) return;
   char b[96];
   std::snprintf(b, sizeof b, "{\"t\":\"bpm\",\"bpm\":%d}", (int)std::lround(bpm_));
@@ -300,7 +301,7 @@ void Ui::frame() {
     ImGui::SameLine();
     int bpm = (int)std::lround(bpm_);
     ImGui::SetNextItemWidth(std::max(S(120), width - 2.0f * (bw + ImGui::GetStyle().ItemSpacing.x)));
-    if (ImGui::SliderInt("##bpm", &bpm, (int)kMinBpm, (int)kMaxBpm, "%d BPM")) setBpm((double)bpm);
+    if (ImGui::SliderInt("##bpm", &bpm, (int)session::kMinBpm, (int)session::kMaxBpm, "%d BPM")) setBpm((double)bpm);
     ImGui::SameLine();
     if (ImGui::Button("+", ImVec2(bw, bh))) setBpm(bpm_ + 1.0);
   }
