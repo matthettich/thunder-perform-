@@ -199,6 +199,33 @@ jobs:
             selftest.json
           retention-days: 30
 
+  # ---- the session core's thread contract, under ThreadSanitizer ---------------------------------------------------
+  # tests/test_session_threads runs the UI thread, the audio thread and a reader against each other; the sanitizer is
+  # what decides whether the atomics and the press queue are really enough. Its own build and its own target, so the
+  # sanitizer instruments the session and not the engine: the two are strangers, and the session does not need the
+  # engine to compile. A runner whose kernel has high ASLR entropy trips TSan's shadow mapping, hence the sysctl and
+  # the setarch fallback.
+  tsan:
+    name: ThreadSanitizer (session core)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Configure
+        run: cmake -S . -B build-tsan -DTP_TSAN=ON -DCMAKE_BUILD_TYPE=RelWithDebInfo
+      - name: Build the session threads test
+        run: cmake --build build-tsan --target test_session_threads -j 4
+      - name: Run it under ThreadSanitizer
+        run: |
+          set -euo pipefail
+          sudo sysctl -w vm.mmap_rnd_bits=28 || true
+          if ./build-tsan/tests/test_session_threads; then exit 0; fi
+          # A kernel that refuses the sysctl can still run the same test with ASLR off for this one process; a real
+          # race fails this second run too, with the report that names it.
+          setarch "$(uname -m)" -R ./build-tsan/tests/test_session_threads
+
   # ---- the rolling test build the phone installs ------------------------------------------------------------------
   # ONE fixed URL that always serves the newest APK, as Thunder Plus's own Android test link does:
   #   https://github.com/matthettich/thunder-perform-/releases/download/android-test/thunder-perform-test.apk

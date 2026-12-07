@@ -18,56 +18,75 @@ double clampBpm(double bpm) {
   return std::min(kMaxBpm, std::max(kMinBpm, bpm));
 }
 
+double clampNudge(double nudge) {
+  if (!std::isfinite(nudge)) return 1.0;
+  return std::min(kMaxNudge, std::max(kMinNudge, nudge));
+}
+
 }  // namespace
 
 void Transport::init(int sampleRate, double bpm) {
-  sampleRate_ = sampleRate >= 1000 ? sampleRate : 48000;
-  bpm_ = clampBpm(bpm);
-  nudge_ = 1.0;
-  playing_ = false;
-  frame_ = 0;
-  beat_ = 0.0;
+  sampleRate_.store(sampleRate >= 1000 ? sampleRate : 48000, std::memory_order_relaxed);
+  bpm_.store(clampBpm(bpm), std::memory_order_relaxed);
+  nudge_.store(1.0, std::memory_order_relaxed);
+  playing_.store(false, std::memory_order_relaxed);
+  restart_.store(false, std::memory_order_relaxed);
+  frame_.store(0, std::memory_order_relaxed);
+  beat_.store(0.0, std::memory_order_relaxed);
   anchorFrame_ = 0;
   anchorBeat_ = 0.0;
+  appliedBpm_ = clampBpm(bpm);
+  appliedNudge_ = 1.0;
   taps_.clear();
 }
 
 void Transport::start() {
-  if (playing_) return;
-  playing_ = true;
-  beat_ = 0.0;   // the musical grid starts here; the frame keeps counting the audio timeline
-  anchorBeat_ = 0.0;
-  anchorFrame_ = frame_;
+  if (playing_.load(std::memory_order_acquire)) return;
+  playing_.store(true, std::memory_order_release);
+  // The musical grid goes back to zero at the top of the next block, where the anchor is. Until then beat() answers
+  // 0, because that is where the grid a launch would be measured against begins.
+  restart_.store(true, std::memory_order_release);
 }
 
-void Transport::stop() {
-  playing_ = false;
+void Transport::stop() { playing_.store(false, std::memory_order_release); }
+
+void Transport::applyRequests() {
+  const double bpm = bpm_.load(std::memory_order_acquire);
+  const double nudge = nudge_.load(std::memory_order_acquire);
+  if (restart_.exchange(false, std::memory_order_acq_rel)) {
+    anchorFrame_ = frame_.load(std::memory_order_relaxed);
+    anchorBeat_ = 0.0;
+    beat_.store(0.0, std::memory_order_relaxed);
+  } else if (bpm != appliedBpm_ || nudge != appliedNudge_) {
+    // A tempo change keeps the musical position: the beat stays where it is and the frames before it are counted at
+    // the tempo they were played at.
+    anchorFrame_ = frame_.load(std::memory_order_relaxed);
+    anchorBeat_ = beat_.load(std::memory_order_relaxed);
+  }
+  appliedBpm_ = bpm;
+  appliedNudge_ = nudge;
 }
 
 void Transport::advance(int64_t frames) {
   if (frames <= 0) return;
-  frame_ += frames;
-  if (playing_) beat_ = anchorBeat_ + (double)(frame_ - anchorFrame_) / framesPerBeat();
+  applyRequests();
+  const int64_t frame = frame_.load(std::memory_order_relaxed) + frames;
+  frame_.store(frame, std::memory_order_relaxed);
+  if (!playing_.load(std::memory_order_acquire)) return;
+  const double beat = anchorBeat_ + (double)(frame - anchorFrame_) / framesPerBeatAt(appliedBpm_, appliedNudge_);
+  beat_.store(beat, std::memory_order_relaxed);
 }
 
-void Transport::setBpm(double bpm) {
-  bpm_ = clampBpm(bpm);
-  anchorFrame_ = frame_;
-  anchorBeat_ = beat_;
-}
+void Transport::setBpm(double bpm) { bpm_.store(clampBpm(bpm), std::memory_order_release); }
 
-void Transport::setNudge(double factor) {
-  if (!std::isfinite(factor)) factor = 1.0;
-  nudge_ = std::min(kMaxNudge, std::max(kMinNudge, factor));
-  anchorFrame_ = frame_;
-  anchorBeat_ = beat_;
-}
+void Transport::setNudge(double factor) { nudge_.store(clampNudge(factor), std::memory_order_release); }
 
 double Transport::tap(int64_t frame) {
   if (frame < 0) frame = 0;
+  const int sampleRate = sampleRate_.load(std::memory_order_relaxed);
   if (!taps_.empty()) {
     const int64_t gap = frame - taps_.back();
-    const double reset = (double)kTapResetFrames * (double)sampleRate_ / 48000.0;
+    const double reset = (double)kTapResetFrames * (double)sampleRate / 48000.0;
     if (gap <= 0 || (double)gap > reset) taps_.clear();
   }
   taps_.push_back(frame);
@@ -77,7 +96,7 @@ double Transport::tap(int64_t frame) {
   std::vector<double> bpm;
   bpm.reserve(taps_.size() - 1);
   for (size_t i = 1; i < taps_.size(); i++) {
-    const double seconds = (double)(taps_[i] - taps_[i - 1]) / (double)sampleRate_;
+    const double seconds = (double)(taps_[i] - taps_[i - 1]) / (double)sampleRate;
     if (seconds <= 0.0) continue;
     const double b = 60.0 / seconds;
     if (b >= 30.0 && b <= 300.0) bpm.push_back(b);
@@ -93,16 +112,28 @@ void Transport::clearTaps() { taps_.clear(); }
 
 TimePoint Transport::now() const {
   TimePoint t;
-  t.frame = frame_;
-  t.beat = beat_;
-  t.bpm = bpm_;
-  t.nudge = nudge_;
-  t.sampleRate = sampleRate_;
-  t.playing = playing_;
+  t.frame = frame();
+  t.beat = beat();
+  t.bpm = bpm();
+  t.nudge = nudge();
+  t.sampleRate = sampleRate_.load(std::memory_order_relaxed);
+  t.playing = playing();
   return t;
 }
 
-double Transport::framesPerBeat() const { return (double)sampleRate_ * 60.0 / (bpm_ * nudge_); }
+double Transport::beat() const {
+  // A start that has not been committed yet begins the grid at zero; a transient higher value from the old grid would
+  // make a queued launch look like it belonged to a seek.
+  if (restart_.load(std::memory_order_acquire)) return 0.0;
+  return beat_.load(std::memory_order_acquire);
+}
+
+double Transport::framesPerBeat() const { return framesPerBeatAt(bpm(), nudge()); }
+
+double Transport::framesPerBeatAt(double bpm, double nudge) const {
+  const int sampleRate = sampleRate_.load(std::memory_order_relaxed);
+  return (double)sampleRate * 60.0 / (bpm * nudge);
+}
 
 }  // namespace session
 }  // namespace tp

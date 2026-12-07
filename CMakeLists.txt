@@ -20,6 +20,19 @@ set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 option(TP_BUILD_TESTS "Build the app's tests (ctest)" ON)
 option(THUNDER_BUILD_SHELLS "Build the GUI shells (Win32/D3D11, Cocoa/Metal)" OFF)
 
+# ThreadSanitizer for the session core's thread contract (tests/test_session_threads.cpp). A separate build on purpose:
+# the sanitizer and the engine are strangers, and the session compiles without the engine, so
+# `cmake -S . -B build-tsan -DTP_TSAN=ON && cmake --build build-tsan --target test_session_threads` instruments only
+# what the test runs. GCC and Clang only (MSVC has no TSan).
+option(TP_TSAN "Build with ThreadSanitizer (the session threads test; GCC/Clang)" OFF)
+if(TP_TSAN)
+  if(MSVC)
+    message(FATAL_ERROR "TP_TSAN needs GCC or Clang: MSVC has no ThreadSanitizer")
+  endif()
+  add_compile_options(-fsanitize=thread -fno-omit-frame-pointer -g)
+  add_link_options(-fsanitize=thread)
+endif()
+
 # ---------------------------------------------------------------------------------------------------------------------
 # The engine, from the submodule, with the app's policy: this build and the Android one both take it from
 # cmake/engine.cmake (THUNDER_ENGINE_FULL is the one knob), so the two cannot drift apart.

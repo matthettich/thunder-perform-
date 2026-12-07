@@ -19,3 +19,9 @@ tp_test(test_launcher)
 target_link_libraries(test_session PRIVATE tp_session)
 target_link_libraries(test_transport PRIVATE tp_session)
 target_link_libraries(test_launcher PRIVATE tp_session)
+
+# The session core's thread contract: the UI thread presses while the audio thread advances. It links the session only
+# (no engine, no device), so the ThreadSanitizer build can run it on its own: -DTP_TSAN=ON, then this target.
+add_executable(test_session_threads test_session_threads.cpp)
+target_link_libraries(test_session_threads PRIVATE tp_session Threads::Threads)
+add_test(NAME test_session_threads COMMAND test_session_threads)

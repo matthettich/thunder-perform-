@@ -21,6 +21,11 @@ namespace session {
 // grid in quarter notes, in 4/4: none = 0, a 1/16 = 0.25, a 1/8 = 0.5, a 1/4 = 1, a 1/2 = 2, a bar = 4.
 enum class Quantize { Inherit = -1, None = 0, Sixteenth, Eighth, Quarter, Half, Bar1, Bar2, Bar4, Bar8 };
 
+// A set's bounds, in one place: the engine's mixer has 32 tracks (mix.h, THUNDER_LIVE_TRACKS), and 256 scenes keeps a
+// grid sensible. The launcher's fixed per-track arrays are sized by kMaxTracks too.
+constexpr int kMaxTracks = 32;
+constexpr int kMaxScenes = 256;
+
 const char* quantizeName(Quantize q);
 bool parseQuantize(const std::string& text, Quantize* out);
 double quantizeBeats(Quantize q);   // 0 for None and Inherit

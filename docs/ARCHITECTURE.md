@@ -39,6 +39,53 @@ The meters are atomics written on the audio thread and read on the UI thread (`p
 Everything else that crosses a thread goes through the engine's own single-producer / single-consumer rings
 (`thunder_post` / `thunder_poll`): that is the whole reason the engine is used rather than a fresh audio graph.
 
+## The session core across threads
+
+The phase 1 session sits on both of those threads, so its contract is written down here and enforced by a test. It is
+the same shape as the engine rings — one producer, one consumer, no locks — because the audio thread may not wait for
+anything and may not allocate.
+
+| Call | Thread | What the other side sees |
+|---|---|---|
+| `Launcher::requestLaunch` / `requestStop` / `requestScene` / `release` | UI — one thread, the first press claims it | A bounded lock-free press queue; the audio thread drains it at the top of the next block |
+| `Launcher::advance`, `Launcher::events` | Audio only (the events are valid until the next `advance`) | Nothing: the buffer is the launcher's own |
+| `Launcher::playing*` / `queued*` | Any thread | The state `advance()` published, at most one block old; the queue itself is only readable by the pressing thread (see below) |
+| `Launcher::setSet` / `reset` / `set` | Control thread, with the audio thread **stopped** | `setSet` copies and therefore allocates; the host stops the device first, as `HostCore::stop` does |
+| `Transport::advance` | Audio only | — |
+| `Transport::start` / `stop` / `setBpm` / `setNudge` | UI | Stored as requests and committed at the top of the next `advance`, where the beat is re-anchored. A start reports `beat()` 0 at once (that is where the new grid begins) |
+| `Transport::tap` / `clearTaps` | UI only (it owns the taps) | — |
+| `Transport::frame` / `beat` / `bpm` / `nudge` / `now` / `playing` | Any thread | Atomics published by the audio thread |
+| `Transport::init` | Control thread, before the first callback | — |
+| Reads of the `Set` | Both | Safe because nobody writes it while the audio thread runs |
+
+**The press queue.** `kQueueCapacity` (256) presses, a fixed array with an atomic head and tail: the UI writes at the
+tail and publishes it with a release store, the audio thread copies the entry out and moves the head with a release
+store, and the full check is `tail - head >= capacity`. A full queue **refuses** the press (`requestLaunch` returns
+-1 with a reason) rather than waiting: the audio thread may never wait for the UI, and the UI may not stall on the
+audio thread either. A press is applied at the moment it was pressed, carried in the queue, so the boundary it aims at
+is the one the person saw. A block whose clock is behind the newest press (a transport restart, or a seek the UI has
+already seen) drops the queued presses with the old grid they were measured against.
+
+**Reading the queue back.** `queued()` answers from the queue before it answers from the published state, so a pad
+lights as queued on the press rather than a block later. Only the pressing thread may do that: a slot is recycled for
+the next press as soon as the audio thread has taken it, and nothing orders a *third* thread's read against that
+reuse. ThreadSanitizer found exactly that when the test's reader thread called `queued()` — the fix is the check you
+see in `newestPress`, and the contract above. In the app the pressing thread and the drawing thread are the same one.
+
+**What the audio thread never does** in `app/session`: allocate, lock, wait, log or touch a file. `advance()` drains a
+fixed queue into a fixed event buffer, sorts it in place and publishes six atomics per track; `test_launcher` counts
+every `operator new` in the process across 800 blocks and requires zero.
+
+**How it is checked.** `tests/test_session_threads` runs the three threads the session will really have — the UI
+pressing and changing tempo, the audio thread advancing transport and launcher, a reader drawing the state — and
+asserts the events stay in frame order and inside the buffers, then that a press after the storm still lands on the
+frame it named. The sanitizer run is a separate build, so it instruments the session and not the engine:
+
+```
+cmake -S . -B build-tsan -DTP_TSAN=ON && cmake --build build-tsan --target test_session_threads -j
+./build-tsan/tests/test_session_threads          # CI runs this on Linux; add `setarch -R` on a kernel with high ASLR entropy
+```
+
 ## The audio graph (phase 0)
 
 ```
@@ -69,13 +116,15 @@ window in it:
   file's frames and rate, and `lengthFrames()` is a rate conversion, not a tempo change.
 - **`Transport`**: the (frame, beat) position the launcher quantizes against. The beat is derived from the frames
   since the last tempo change rather than accumulated per block, so a long set cannot drift; tempo, nudge and tap
-  tempo live here.
-- **`Launcher`**: the launch state machine and the exact frames it fires on. A press is resolved to one device frame
-  the moment it is queued (a tempo change retimes the queued launches from their beat), and `advance(blockStart,
-  frames)` fills the launcher's own buffer with the launches and stops due inside one audio block — in frame order,
-  each with its frame and, for legato, the offset into the new clip — and returns how many there are. That buffer and
-  the per-track state the call compares against are sized once, so it allocates nothing and can run in the device's
-  callback. Modes are trigger, gate, toggle and repeat, and a repeat's re-triggers are `Retrigger` events rather than
+  tempo live here. The UI's changes (start, stop, tempo, nudge) are requests committed at the top of the next block,
+  so the anchor arithmetic has one writer; the position is published as atomics for the UI to read.
+- **`Launcher`**: the launch state machine and the exact frames it fires on. The UI's presses go into a bounded
+  lock-free queue and are applied at the moment they were pressed when `advance(blockStart, frames)` drains it at the
+  top of the block (a tempo change retimes the queued launches from their beat). `advance` then fills the launcher's
+  own buffer with the launches and stops due inside that block — in frame order, each with its frame and, for legato,
+  the offset into the new clip — and returns how many there are. That buffer and the per-track state the call
+  compares against are sized once, so it allocates nothing, takes no lock and can run in the device's callback; the
+  state the grid draws is published from there as atomics (see "The session core across threads"). Modes are trigger, gate, toggle and repeat, and a repeat's re-triggers are `Retrigger` events rather than
   launches of a new clip; scene launches and stop slots are in the same scheduler, and a scene launch holds nothing
   down, so a gate or repeat clip in its row plays once instead of waiting for a release that can never come.
 

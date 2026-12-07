@@ -12,8 +12,6 @@ namespace tp {
 namespace session {
 namespace {
 
-constexpr int kMaxTracks = 32;    // the engine's mixer (mix.h, THUNDER_LIVE_TRACKS)
-constexpr int kMaxScenes = 256;
 constexpr int kMinRate = 8000;
 constexpr int kMaxRate = 384000;
 
