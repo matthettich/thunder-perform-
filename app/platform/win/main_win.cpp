@@ -2,15 +2,17 @@
 // host (engine + WASAPI audio) in the same process. There is no web view and no page: the UI is app/ui/ui.cpp,
 // compiled into every shell.
 //
-//   ThunderPerform.exe [--selftest [--seconds N] [--report FILE]] [--null-audio]
+//   ThunderPerform.exe [--selftest [--seconds N] [--report FILE]] [--null-audio] [--set FILE.tpset]
 //
 // `--selftest` is the phase 0 gate without a window: the engine's test tone through the host's audio path, then the
 // silence after it, written as JSON. CI runs it (with the null output: a runner has no sound card). `--null-audio`
-// without `--selftest` opens the window with the null output, for a machine with no sound card.
+// without `--selftest` opens the window with the null output, for a machine with no sound card. `--set` opens a
+// .tpset instead of the starter set; its folder is what the set's stored audio paths are relative to.
 #include <windows.h>
 
 #include <d3d11.h>
 
+#include <cstdio>
 #include <cstdlib>
 #include <string>
 
@@ -49,6 +51,8 @@ std::string toUtf8(const wchar_t* s) {
   return out;
 }
 
+std::wstring gSetPath;   // --set FILE.tpset: the set to open in the window
+
 // Returns the process exit code when the command line asked for a headless run, -1 to open the window.
 // `--null-audio` sets *nullAudio for either kind of run: a windowless one always uses the null output, and a windowed
 // one uses it when asked, which is what showing the UI on a machine with no sound card needs (review finding #12 noted
@@ -67,6 +71,8 @@ int runHeadless(int argc, wchar_t** argv, bool* nullAudio) {
       seconds = _wtof(argv[++i]);
     } else if (a == L"--report" && i + 1 < argc) {
       report = toUtf8(argv[++i]);
+    } else if (a == L"--set" && i + 1 < argc) {
+      gSetPath = argv[++i];
     }
   }
   if (!selftest) return -1;
@@ -181,6 +187,12 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
   ImGui_ImplDX11_Init(g_device, g_context);
 
   tp::ui::Ui ui(host);
+  if (!gSetPath.empty()) {
+    std::string why;
+    if (!ui.loadSet(toUtf8(gSetPath.c_str()), &why)) {
+      std::fprintf(stderr, "Thunder Perform: could not open the set: %s\n", why.c_str());
+    }
+  }
   ui.start();
 
   const float clear[4] = {tp::ui::kBackground[0], tp::ui::kBackground[1], tp::ui::kBackground[2], 1.0f};

@@ -2,8 +2,10 @@
 // CoreAudio) in the same process. No web view, no page: the UI is app/ui/ui.cpp, compiled into every shell.
 //
 //   Thunder Perform.app/Contents/MacOS/Thunder Perform [--selftest [--null-audio] [--seconds N] [--report FILE]]
+//                                                    [--set FILE.tpset]
 //
 // `--selftest` is the phase 0 gate without a window (CI runs it: a runner has no sound card).
+// `--set` opens a .tpset instead of the starter set; its folder is what the set's stored audio paths are relative to.
 #import <Cocoa/Cocoa.h>
 #import <Metal/Metal.h>
 #import <MetalKit/MetalKit.h>
@@ -29,8 +31,9 @@
 namespace {
 
 // `--null-audio` for the windowed app too: it is what showing the UI on a machine with no sound card needs, and a
-// windowless run always uses the null output anyway.
+// windowless run always uses the null output anyway. `--set` names a .tpset to open instead of the starter set.
 bool gNullAudio = false;
+std::string gSetPath;
 
 // Returns the process exit code when the command line asked for a headless run, -1 to open the window.
 int runHeadless(int argc, char** argv) {
@@ -41,6 +44,7 @@ int runHeadless(int argc, char** argv) {
     const std::string a = argv[i];
     if (a == "--selftest") selftest = true;
     else if (a == "--null-audio") gNullAudio = true;
+    else if (a == "--set" && i + 1 < argc) gSetPath = argv[++i];
     else if (a == "--seconds" && i + 1 < argc) seconds = std::atof(argv[++i]);
     else if (a == "--report" && i + 1 < argc) report = argv[++i];
   }
@@ -90,6 +94,13 @@ int runHeadless(int argc, char** argv) {
   tp::ui::init(display);
 
   _ui.reset(new tp::ui::Ui(*_host));
+  if (!gSetPath.empty()) {
+    std::string why;
+    if (!_ui->loadSet(gSetPath, &why)) {
+      // the reason is in the window's state line; the starter set stays open
+      NSLog(@"Thunder Perform: could not open %s: %s", gSetPath.c_str(), why.c_str());
+    }
+  }
   return self;
 }
 

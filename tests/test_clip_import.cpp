@@ -309,6 +309,30 @@ int main() {
           "Windows separators are stored as slashes, so a set written there reads here");
   }
 
+  // ---- the path a set's stored file names: the folder it lives in, and where a stored path resolves to
+  {
+    check(s::setFolderFor("/sets/night/show.tpset") == "/sets/night", "the set's folder is the file's folder");
+    check(s::setFolderFor("shows/night/show.tpset") == "shows/night", "and a relative set path keeps its folder");
+    check(s::setFolderFor("show.tpset") == "", "a set with no folder in its path has none ("
+                                               + s::setFolderFor("show.tpset") + ")");
+    check(s::setFolderFor("/show.tpset") == "/", "a set at the root of a volume keeps the root");
+    check(s::setFolderFor("C:/sets/show.tpset") == "C:/sets", "a drive letter keeps its folders");
+    check(s::setFolderFor("C:/show.tpset") == "C:/", "and a bare drive keeps its slash");
+    check(s::setFolderFor("C:\\sets\\show.tpset") == "C:/sets", "Windows separators read the same");
+    check(s::setFolderFor("/sets/night/") == "/sets", "a trailing slash is not a folder of its own");
+
+    check(s::resolveSetPath("/sets/night", "media/loop.wav") == "/sets/night/media/loop.wav",
+          "a stored relative path resolves against the set's folder");
+    check(s::resolveSetPath("/sets/night/", "media/loop.wav") == "/sets/night/media/loop.wav",
+          "a trailing slash on the folder changes nothing");
+    check(s::resolveSetPath("", "media/loop.wav") == "media/loop.wav",
+          "no set folder, the path is the path");
+    check(s::resolveSetPath("/sets/night", "/elsewhere/loop.wav") == "/elsewhere/loop.wav",
+          "an absolute stored path is left alone");
+    check(s::resolveSetPath("/sets/night", "C:/elsewhere/loop.wav") == "C:/elsewhere/loop.wav",
+          "and so is one with a drive letter");
+  }
+
   // ---- the whole way: the set's own file keeps the length the file gave it
   {
     const std::string path = wavNamed("media/round trip.wav", Wav{2, 44100, 24, false, 44100});

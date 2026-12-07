@@ -1,5 +1,6 @@
 #include "audiofile.h"
 
+#include <cctype>
 #include <cstdio>
 #include <cstring>
 #include <fstream>
@@ -51,6 +52,26 @@ std::string withoutTrailingSlashes(std::string path) {
 }
 
 }  // namespace
+
+std::string setFolderFor(const std::string& setPath) {
+  const std::string p = withoutTrailingSlashes(withSlashes(setPath));
+  const size_t slash = p.find_last_of('/');
+  if (slash == std::string::npos) return "";
+  if (slash == 0) return "/";
+  std::string dir = p.substr(0, slash);
+  if (dir.size() == 2 && dir[1] == ':') dir += '/';   // "C:/file.tpset" -> the drive root, not "C:"
+  return dir;
+}
+
+std::string resolveSetPath(const std::string& setDir, const std::string& stored) {
+  const std::string path = withSlashes(stored);
+  const bool absolute = !path.empty() &&
+                        (path[0] == '/' || (path.size() >= 3 && std::isalpha((unsigned char)path[0]) && path[1] == ':' &&
+                                            path[2] == '/'));
+  if (absolute) return path;
+  const std::string dir = withoutTrailingSlashes(withSlashes(setDir));
+  return dir.empty() ? path : dir + "/" + path;
+}
 
 std::string setRelativePath(const std::string& setDir, const std::string& file) {
   const std::string dir = withoutTrailingSlashes(withSlashes(setDir));

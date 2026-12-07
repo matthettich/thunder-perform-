@@ -5,7 +5,10 @@
 // is the grid's own click handling — the release of a gate clip stopping it — which calling Perform::press cannot
 // prove. No display, no GPU, no window on a CI runner.
 #include <chrono>
+#include <cstdint>
 #include <cstdio>
+#include <cstring>
+#include <filesystem>
 #include <string>
 #include <thread>
 #include <vector>
@@ -31,6 +34,35 @@ void frame(tp::ui::Ui& ui, int count = 1) {
     ImGui::NewFrame();
     ui.frame();
     ImGui::Render();
+  }
+}
+
+// A real WAV on disk — 16-bit mono silence, 48000 frames a second — because the import path is the same one a user's
+// file takes: a header is read, the clip takes the file's length, and a missing file is refused.
+void writeWav(const std::string& path, int frames48k) {
+  std::vector<unsigned char> v;
+  auto put16 = [&v](unsigned x) { v.push_back((unsigned char)(x & 0xff)); v.push_back((unsigned char)((x >> 8) & 0xff)); };
+  auto put32 = [&v](uint32_t x) { for (int i = 0; i < 4; i++) v.push_back((unsigned char)((x >> (8 * i)) & 0xff)); };
+  auto tag = [&v](const char* t) { v.insert(v.end(), t, t + 4); };
+  const uint32_t dataBytes = (uint32_t)(frames48k * 2);
+  tag("RIFF");
+  put32(36 + dataBytes);
+  tag("WAVE");
+  tag("fmt ");
+  put32(16);
+  put16(1);        // PCM
+  put16(1);        // mono
+  put32(48000);
+  put32(48000 * 2);
+  put16(2);
+  put16(16);
+  tag("data");
+  put32(dataBytes);
+  v.insert(v.end(), dataBytes, 0);
+  std::FILE* f = std::fopen(path.c_str(), "wb");
+  if (f) {
+    std::fwrite(v.data(), 1, v.size(), f);
+    std::fclose(f);
   }
 }
 
@@ -254,6 +286,99 @@ int main() {
     }
     check(stoppedAtBar, "with its stop reported at frame 96000");
     check(pointer.perform().frameMismatches() == 0, "and the clock never left the block's timeline");
+  }
+
+  // ---- loading a set from disk: what a shell's --set does (Perform::loadSet, the folder kept for stored paths)
+  {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    const fs::path dir = fs::temp_directory_path(ec) / "tp-ui-import-test";
+    fs::remove_all(dir, ec);
+    fs::create_directories(dir / "media", ec);
+
+    tp::session::Set diskSet;
+    diskSet.reset(2, 2);
+    diskSet.name = "disk";
+    diskSet.bpm = 100.0;
+    tp::session::Clip dc;
+    dc.name = "from disk";
+    dc.frames = 48000;
+    dc.rate = 48000;
+    diskSet.addClip(0, 0, dc);
+    const std::string setPath = (dir / "show.tpset").string();
+    std::string why;
+    const bool saved = tp::session::saveSet(diskSet, setPath, &why);
+    check(saved, "the test writes a set to disk" + (why.empty() ? std::string() : ": " + why));
+
+    tp::ui::Ui fromDisk(host);
+    check(fromDisk.setFolder().empty(), "a starter-set UI has no folder");
+    const bool loaded = fromDisk.loadSet(setPath, &why);
+    check(loaded, "the set on disk loads the way --set loads it" + (why.empty() ? std::string() : ": " + why));
+    check(fromDisk.setFolder() == dir.string(), "and the folder it lives in is kept for its stored paths");
+    check(fromDisk.perform().set().name == "disk" && fromDisk.perform().set().trackCount() == 2,
+          "the loaded set is the open one");
+    check(!fromDisk.loadSet((dir / "nope.tpset").string(), &why), "a missing set is refused");
+    check(!why.empty() && !fromDisk.error().empty(), "with the reason said out loud");
+    check(fromDisk.perform().set().name == "disk", "and the set that was open stays open");
+
+    // ---- the import footer's call: the file goes into the pad picked last
+    writeWav((dir / "media" / "loop.wav").string(), 24000);   // half a second at 48 kHz mono
+
+    tp::session::Set set;
+    set.reset(2, 2);
+    set.name = "import";
+    set.bpm = 120.0;
+    tp::session::Clip clip;
+    clip.name = "loop";
+    clip.frames = 48000;   // the starter-set placeholder: the import must overwrite it with the file's length
+    clip.rate = 48000;
+    const int clipIndex = set.addClip(0, 0, clip);
+
+    tp::ui::Ui imp(host, set, dir.string());
+    imp.perform().anchorClock(48000, 120.0);
+    frame(imp);
+
+    check(!imp.importSelected((dir / "media" / "loop.wav").string(), &why),
+          "an import with no pad picked is refused before any file is touched");
+    check(!why.empty(), "and says so");
+
+    // pick the pad with a real mouse press, the way the footer's user does
+    const tp::ui::Ui::CellBox box = imp.cellBox(0, 0);
+    check(box.valid, "the pad to import into is where the UI drew it");
+    const ImVec2 middle((box.min.x + box.max.x) * 0.5f, (box.min.y + box.max.y) * 0.5f);
+    ImGuiIO& in = ImGui::GetIO();
+    in.AddMousePosEvent(middle.x, middle.y);
+    frame(imp);
+    in.AddMouseButtonEvent(0, true);
+    frame(imp);
+    in.AddMouseButtonEvent(0, false);
+    frame(imp);
+
+    const bool imported = imp.importSelected((dir / "media" / "loop.wav").string(), &why);
+    check(imported, "the import lands in the picked pad" + (why.empty() ? std::string() : ": " + why));
+    const tp::session::Clip* now = imp.perform().set().clip(clipIndex);
+    check(now && now->frames == 24000 && now->rate == 48000,
+          "the clip takes the file's length and rate, not the placeholder's");
+    check(now && now->audio == "media/loop.wav",
+          "and the set stores the path relative to its folder (" + (now ? now->audio : std::string("?")) + ")");
+
+    check(!imp.importSelected((dir / "media" / "gone.wav").string(), &why), "a file that is not there is refused");
+    check(!why.empty(), "with a reason to show");
+    check(imp.perform().set().clip(clipIndex)->frames == 24000,
+          "and the clip keeps the length the last good file gave it");
+
+    // an empty cell picks as a pad but holds no clip to import into
+    const tp::ui::Ui::CellBox empty = imp.cellBox(1, 1);
+    in.AddMousePosEvent((empty.min.x + empty.max.x) * 0.5f, (empty.min.y + empty.max.y) * 0.5f);
+    frame(imp);
+    in.AddMouseButtonEvent(0, true);
+    frame(imp);
+    in.AddMouseButtonEvent(0, false);
+    frame(imp);
+    check(!imp.importSelected((dir / "media" / "loop.wav").string(), &why),
+          "a picked pad with no clip holds no import either");
+
+    fs::remove_all(dir, ec);
   }
 
   tp::ui::shutdown();

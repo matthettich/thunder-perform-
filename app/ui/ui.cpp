@@ -17,6 +17,7 @@
 
 #include "host.h"
 #include "imgui.h"
+#include "audiofile.h"   // importClipAudio, resolveSetPath: the footer's one call and its stored-file check
 #include "transport.h"   // tp::session::kMinBpm/kMaxBpm: the whole app's one tempo range
 
 namespace tp {
@@ -188,7 +189,8 @@ void shutdown() {
 
 // ---- Ui -------------------------------------------------------------------------------------------------------
 
-Ui::Ui(HostCore& host, session::Set set) : host_(host), perform_(host, std::move(set)) {
+Ui::Ui(HostCore& host, session::Set set, std::string setFolder)
+    : host_(host), perform_(host, std::move(set)), setFolder_(std::move(setFolder)) {
   lastMeter_ = nowSeconds();
   bpm_ = perform_.bpm();
   note(perform_.playing() ? "grid: running" : "grid: press a pad or PLAY");
@@ -197,6 +199,65 @@ Ui::Ui(HostCore& host, session::Set set) : host_(host), perform_(host, std::move
 void Ui::note(const std::string& text) {
   log_.push_back(text.size() > 160 ? text.substr(0, 157) + "..." : text);
   if (log_.size() > 8) log_.erase(log_.begin(), log_.begin() + (long)(log_.size() - 8));
+}
+
+bool Ui::loadSet(const std::string& path, std::string* error) {
+  std::string why;
+  if (!perform_.loadSet(path, &why)) {
+    error_ = why.empty() ? "the set did not load" : why;
+    note("set: " + error_);
+    if (error) *error = error_;
+    return false;
+  }
+  // The set's own folder is what its stored audio paths are relative to; only a set that loaded may name it.
+  setFolder_ = session::setFolderFor(path);
+  fileCheckFor_.clear();   // the footer's file check ran against the old set's folder
+  bpm_ = perform_.bpm();   // the tempo control shows the tempo the loaded set opened at
+  error_.clear();
+  const session::Set& loaded = perform_.set();
+  char b[160];
+  std::snprintf(b, sizeof b, "set: %s (%d tracks x %d scenes)", loaded.name.c_str(), loaded.trackCount(),
+                loaded.sceneCount());
+  note(b);
+  if (error) error->clear();
+  return true;
+}
+
+bool Ui::importSelected(const std::string& path, std::string* error) {
+  auto fail = [&](const std::string& why) {
+    error_ = why;
+    note("import: " + why);
+    if (error) *error = why;
+    return false;
+  };
+  if (selectedTrack_ < 0 || selectedScene_ < 0) return fail("press a pad first; the import goes into the pad you pressed last");
+  if (path.find_first_not_of(" \t") == std::string::npos) return fail("type a path to a file first");
+  const session::Set& cur = perform_.set();
+  const session::Cell cell = cur.cell(selectedTrack_, selectedScene_);
+  if (cell.kind != session::CellKind::Clip) return fail("that pad holds no clip to import into");
+  const session::Clip* clip = cur.clip(cell.clip);
+  if (!clip) return fail("that clip is missing from the set");
+  // The launcher reads the set on the audio thread, so the import happens on a copy and the performance adopts it:
+  // the audio stops and starts again around the swap, exactly as loading a set does.
+  session::Set copy = cur;
+  copy.bpm = perform_.bpm();   // a tempo change since the load belongs to the performance, not to the import
+  session::Clip* targetClip = copy.clip(cell.clip);
+  if (!targetClip) return fail("that clip is missing from the set");
+  std::string why;
+  if (!session::importClipAudio(targetClip, setFolder_, path, &why)) {
+    return fail(why.empty() ? "the file did not import" : why);
+  }
+  if (!perform_.setSet(copy, &why)) return fail(why.empty() ? "the imported set did not start" : why);
+  bpm_ = perform_.bpm();
+  error_.clear();
+  fileCheckFor_.clear();   // the stored path may have changed; the footer re-checks it
+  const session::Clip* now = perform_.set().clip(cell.clip);
+  char b[192];
+  std::snprintf(b, sizeof b, "imported '%s' - %lld frames at %d Hz", now ? now->name.c_str() : "?",
+                now ? (long long)now->frames : 0, now ? now->rate : 0);
+  note(b);
+  if (error) error->clear();
+  return true;
 }
 
 void Ui::handleLine(const std::string& line) {
@@ -398,7 +459,7 @@ void Ui::frame() {
     const float sceneW = std::min(S(112), std::max(S(38), width * 0.14f));
     const float cellW = std::max(S(44), (width - sceneW - gap * (float)(tracks - 1)) / (float)tracks);
     // The grid takes what is left after the meter, the state line and the log.
-    const float reserve = S(196);
+    const float reserve = S(238);   // the meter, the state lines, the import footer and the log
     const float room = std::max(S(120), ImGui::GetContentRegionAvail().y - reserve);
     const float cellH = std::min(S(78), std::max(S(38), room / (float)(scenes + 2) - gap));
     const float headerH = std::min(S(18), cellH * 0.42f);
@@ -462,6 +523,12 @@ void Ui::frame() {
         const bool deactivated = ImGui::IsItemDeactivated();
         const bool hovered = ImGui::IsItemHovered();
         ImGui::PopID();
+        if (activated) {   // the pad the footer's import goes into
+          selectedTrack_ = t;
+          selectedScene_ = s;
+        }
+        if (t == selectedTrack_ && s == selectedScene_)   // a white hairline: this is the pad the footer edits
+          dl->AddRect(p, ImVec2(p.x + cellW, p.y + cellH), IM_COL32(231, 233, 238, 220), S(7), 0, S(2));
 
         const ImVec2 q(p.x + size.x, p.y + size.y);
         const float round = S(7);
@@ -535,6 +602,53 @@ void Ui::frame() {
     }
 
     ImGui::SetCursorScreenPos(ImVec2(origin.x, gridBottom + S(10)));
+  }
+
+  // ---- the import footer: a path in, onto the pad picked last (decision 26: the stored file is re-checked here,
+  // where a person can act on the answer, and nowhere on the audio path)
+  {
+    const session::Cell sel = (selectedTrack_ >= 0 && selectedScene_ >= 0) ? set.cell(selectedTrack_, selectedScene_)
+                                                                         : session::Cell{};
+    const session::Clip* target = sel.kind == session::CellKind::Clip ? set.clip(sel.clip) : nullptr;
+    if (target) {
+      ImGui::TextDisabled("import into");
+      ImGui::SameLine();
+      ImGui::TextUnformatted((set.tracks[(size_t)selectedTrack_].name + " / " + target->name).c_str());
+    } else {
+      ImGui::TextDisabled(selectedTrack_ < 0 ? "import: press a pad to choose the clip"
+                                             : "import: that pad holds no clip");
+    }
+    if (target && !target->audio.empty()) {
+      // The stored file's state, re-checked only when the selected clip (or its stored path) changes — never per
+      // frame, and never on the audio thread. A missing file is said here, where the fix (pick it again) is one
+      // button away; the set still opens and the pad still does what the set says.
+      const std::string resolved = session::resolveSetPath(setFolder_, target->audio);
+      if (fileCheckFor_ != resolved) {
+        fileCheckFor_ = resolved;
+        fileCheckState_ = fileExists(resolved.c_str()) ? 1 : 2;
+      }
+      if (fileCheckState_ == 1) {
+        ImGui::TextDisabled("file: %s", target->audio.c_str());
+      } else {
+        ImGui::PushStyleColor(ImGuiCol_Text, kErrorText);
+        ImGui::Text("file missing: %s", target->audio.c_str());
+        ImGui::PopStyleColor();
+      }
+    } else if (target) {
+      ImGui::TextDisabled("no file stored yet");
+    }
+    const float button = S(96);
+    ImGui::SetNextItemWidth(std::max(S(120), width - button - ImGui::GetStyle().ItemSpacing.x));
+    const bool entered = ImGui::InputTextWithHint("##importpath", "path to a .wav file", importPath_,
+                                                  sizeof importPath_, ImGuiInputTextFlags_EnterReturnsTrue);
+    ImGui::SameLine();
+    ImGui::BeginDisabled(target == nullptr);
+    const bool clicked = ImGui::Button("IMPORT", ImVec2(button, 0));
+    ImGui::EndDisabled();
+    if (entered || clicked) {
+      std::string why;
+      importSelected(importPath_, &why);   // the reason lands in error_, which the state block shows in red
+    }
   }
 
   ImGui::Dummy(ImVec2(0, S(2)));

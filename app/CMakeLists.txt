@@ -93,7 +93,7 @@ tp_warnings(tp_ui)
 # ---- Linux: the headless harness (CI's test tone, a console demo, and the UI's offscreen renderer) --------------
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   add_executable(thunder_perform_dev dev/main_linux.cpp)
-  target_link_libraries(thunder_perform_dev PRIVATE tp_host)
+  target_link_libraries(thunder_perform_dev PRIVATE tp_host tp_perform)
   target_compile_definitions(thunder_perform_dev PRIVATE TP_APP_VERSION="${TP_APP_VERSION_STRING}")
 
   # A developer tool: renders the window to a PPM with a tiny software rasteriser, so the UI can be looked at on a

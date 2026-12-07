@@ -6,10 +6,12 @@
 // `ImGui::Render()`. The shell never draws anything itself.
 //
 // Phase 1's window is the clip grid: a column per track, a row per scene, a scene launch button on the left, a stop
-// button per track underneath, the transport and the tempo above. A press becomes `perform::Perform::press()`, which
-// timestamps a launch at the moment the finger landed; the pads light from the state the audio thread published
-// (docs/ARCHITECTURE.md, "The session in the host"). The engine's test tone is still there, behind a small button:
-// it is the one thing that proves the audio path end to end until the engine's pad start makes a clip audible.
+// button per track underneath, the transport and the tempo above, and an import footer under the grid that takes a
+// WAV path into the clip on the pad picked last (decision 26: the stored file is re-checked there and nowhere on the
+// audio path). A press becomes `perform::Perform::press()`, which timestamps a launch at the moment the finger
+// landed; the pads light from the state the audio thread published (docs/ARCHITECTURE.md, "The session in the host").
+// The engine's test tone is still there, behind a small button: it is the one thing that proves the audio path end to
+// end until the engine's pad start makes a clip audible.
 #ifndef TP_UI_H
 #define TP_UI_H
 
@@ -56,8 +58,9 @@ void shutdown();
 // drawing.
 class Ui {
  public:
-  // Takes the host and the set the app opens with (session::starterSet() when nothing was loaded).
-  explicit Ui(HostCore& host, session::Set set = session::starterSet());
+  // Takes the host and the set the app opens with (session::starterSet() when nothing was loaded); `setFolder` is the
+  // folder that set lives in, which its stored audio paths are relative to (empty for the starter set).
+  explicit Ui(HostCore& host, session::Set set = session::starterSet(), std::string setFolder = {});
 
   // Opens the audio output (if it is not open) and starts the grid at zero: the PLAY button.
   void start();
@@ -77,6 +80,16 @@ class Ui {
 
   // The last command's failure, "" when there is none. The UI shows it; tests read it.
   const std::string& error() const { return error_; }
+  // Loads a .tpset the way a shell's `--set` does: Perform::loadSet (the audio stops first), and the folder the file
+  // lives in becomes the base its stored audio paths resolve against. False with the reason in error() when the file
+  // will not load; the set that was open stays open.
+  bool loadSet(const std::string& path, std::string* error = nullptr);
+  const std::string& setFolder() const { return setFolder_; }
+  // The footer's IMPORT: `path` into the clip on the pad picked last (a pad press selects it). The import runs on a
+  // copy of the set, which the performance then adopts (setSet: the audio stops, the grid restarts) — the launcher
+  // reads the set on the audio thread, so the swap is the safe way to change a clip. The reason is in error() on
+  // failure. This is the same call the footer's button and Enter key make.
+  bool importSelected(const std::string& path, std::string* error = nullptr);
   const std::vector<std::string>& log() const { return log_; }
 
   perform::Perform& perform() { return perform_; }
@@ -114,6 +127,12 @@ class Ui {
   HostCore& host_;
   perform::Perform perform_;
   double bpm_ = 120.0;          // what the tempo controls show (the transport's request)
+  std::string setFolder_;       // the folder the open set lives in; its stored audio paths resolve against it
+  int selectedTrack_ = -1;      // the pad picked last (a press selects it): the footer imports into its clip
+  int selectedScene_ = -1;
+  char importPath_[512] = "";   // the footer's path field, kept between frames
+  std::string fileCheckFor_;    // the stored path the footer's file check last ran on ("" = never)
+  int fileCheckState_ = 0;      // 0 = not checked, 1 = the file is there, 2 = it is gone
   bool tonePlaying_ = false;
   float level_ = 0.0f;          // the meter, fast attack and a slow decay
   float hold_ = 0.0f;           // the peak tick, slower still

@@ -428,3 +428,41 @@ leaves a file outside the set at the absolute path it was given rather than pret
 the length the file had when it was imported, so a replaced file leaves a stale length until it is imported again.
 Phase 1 accepts that — the alternative is reading every clip's header every time a set opens, on the launch path —
 and the mixer slice is where a clip's missing file gets reported.
+
+## 26. A stored file is re-checked where a person can act on the answer — never on the audio path, never per frame
+
+**Decision.** Nobody re-checks a set's stored `audio` path except the two places a person is looking at it, and neither
+is on the launch path:
+
+- **The set opens without checking.** `loadSet` reads the JSON and stops there. A set whose files are all gone opens
+  exactly as it did before, with the lengths it stored at import time. Decision 25's "what it costs" stands: no header
+  is read at open, on any thread.
+- **The grid re-checks it where the fix is.** The import footer — the one control that can repair a stale path — checks
+  the stored file of the clip on the selected pad with one `fopen`, and only when the selection or the stored path
+  changes, never per frame. A missing file is shown next to the field, in red, naming the path the set holds; importing
+  again is the fix and is one button away. A present file is shown greyed-out as the path it holds.
+- **The import re-reads the header anyway.** `importClipAudio` stats nothing it does not open: the header read is the
+  check, so a file that went missing between the footer's check and the import is reported by the import itself, with
+  its reason, and the clip keeps its old length.
+- **Not on the audio thread, ever, and not on a timer.** The launcher does not learn about missing files; a clip whose
+  file is gone launches with the length and rate the set stores, exactly as any unwarped clip does. When the engine's
+  scheduled pad start (decision 19) can fail to open a file mid-performance, that failure is an engine-side event and is
+  for the pad-start slice to report, not this one.
+- **Not in `saveSet` either.** Saving writes what the set says; it does not audit the media folder.
+
+What this deliberately is not: a set-wide audit. "Which of these 32 clips have gone missing?" is a report a person
+asks for, not something the launch path volunteers; if it is wanted, the mixer slice is the place for it (decision 25
+left it there, and it stays there).
+
+**Why.** Decision 25 left the question open on purpose: checking at every play is the launch path paying for a
+filesystem that may be networked or simply absent, and checking at open turns "the set is gone" into a slow file-
+flicker on every launch for a set that was fine yesterday. The footer's check is the one place a person is already
+about to replace a file, so it is the one place the answer changes what they do next — and it costs one `fopen` per
+selection, not per frame. An import that re-reads the header makes its own check unconditional, so the footer's
+cached answer can never be the reason a bad file gets in.
+
+**What it costs.** A stale answer is possible between the cache write and the next selection change: delete the file
+while the footer is showing it as present and the footer keeps saying "present" until the selection or the stored
+path changes. The import still refuses it, and the next selection re-checks — this is bounded by one click, not by a
+frame, and it is why the import never trusts the footer's check. A replaced file that kept the same length and rate
+still plays as the old one until it is re-imported; that is decision 25's accepted cost and is unchanged.

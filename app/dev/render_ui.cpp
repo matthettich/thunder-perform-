@@ -1,7 +1,9 @@
 // A developer tool, not part of the app: builds the app's window headlessly and writes it to a PPM image, so the
 // layout and the text can be looked at on a machine with no display (CI, a Linux box, the agent that wrote it).
 //
-//   thunder_perform_shot --out shot.ppm [--playing] [--seconds N]
+//   thunder_perform_shot --out shot.ppm [--playing] [--seconds N] [--set FILE.tpset]
+//
+// `--set` opens a .tpset instead of the starter set; its folder is what the set's stored audio paths are relative to.
 //
 // It is a small software rasteriser for ImGui's draw lists (triangles, vertex colours, the font atlas): exactly what
 // the GPU backends do, in a few hundred lines of C++.
@@ -137,17 +139,19 @@ bool writePpm(const std::string& path, const Canvas& c) {
 
 int main(int argc, char** argv) {
   std::string out = "ui.ppm";
+  std::string setPath;
   bool playing = false;
   double seconds = 0.6;
   int width = 1280, height = 800;
   for (int i = 1; i < argc; i++) {
     const std::string a = argv[i];
     if (a == "--out" && i + 1 < argc) out = argv[++i];
+    else if (a == "--set" && i + 1 < argc) setPath = argv[++i];
     else if (a == "--playing") playing = true;
     else if (a == "--seconds" && i + 1 < argc) seconds = std::atof(argv[++i]);
     else if (a == "--size" && i + 2 < argc) { width = std::atoi(argv[++i]); height = std::atoi(argv[++i]); }
     else if (a == "--help" || a == "-h") {
-      std::printf("usage: %s --out shot.ppm [--playing] [--seconds N] [--size W H]\n", argv[0]);
+      std::printf("usage: %s --out shot.ppm [--playing] [--seconds N] [--size W H] [--set FILE.tpset]\n", argv[0]);
       return 0;
     }
   }
@@ -171,6 +175,10 @@ int main(int argc, char** argv) {
   io.Fonts->SetTexID((ImTextureID)(intptr_t)1);
 
   tp::ui::Ui ui(host);
+  if (!setPath.empty()) {
+    std::string why;
+    if (!ui.loadSet(setPath, &why)) std::fprintf(stderr, "set did not load: %s\n", why.c_str());
+  }
   ui.start();
   if (playing) {
     // The second scene's row, so the shot shows a launcher mid-set: every track queued or playing. The presses land on

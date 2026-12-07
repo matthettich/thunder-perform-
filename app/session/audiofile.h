@@ -35,6 +35,15 @@ struct AudioFileInfo {
 // with a reason, so the UI can say why a file did not import.
 bool readAudioFileInfo(const std::string& path, AudioFileInfo* out, std::string* error = nullptr);
 
+// The folder a .tpset lives in: `setFolderFor("/sets/night/show.tpset")` is `/sets/night`, forward slashes. This is
+// what a set's stored audio paths are relative to. A path with no folder part answers "" (the set sits next to where
+// the app happens to be started), and a bare drive letter keeps its slash ("C:/show.tpset" -> "C:/").
+std::string setFolderFor(const std::string& setPath);
+
+// The file a stored `audio` names, given the set's folder: `folder + '/' + stored`, unless `stored` is absolute
+// (leading '/', a drive letter or a UNC share), in which case it is the file as stored. Forward slashes throughout.
+std::string resolveSetPath(const std::string& setDir, const std::string& stored);
+
 // The folder a set keeps its audio in, named in a clip's `audio` ("media/sweep.wav").
 constexpr const char* kMediaFolder = "media";
 
