@@ -146,6 +146,12 @@ void Launcher::release(int track, const TimePoint& now) {
     return;
   }
   if (clip->mode == LaunchMode::Repeat) {
+    // Hold-to-loop: a release before the first launch landed never starts, like a gate. Once it plays, the pending
+    // entry is the next re-trigger, so a release queues the stop instead of cancelling that.
+    if (pending_[track].active && !pending_[track].stop && !playing_[track].active) {
+      pending_[track] = Pending();
+      return;
+    }
     if (playing_[track].active) {
       const double at = nextBoundary(now.beat, quantizeBeats(set_.quantize));
       pending_[track] = Pending{true, true, at, frameFor(now, at), -1};

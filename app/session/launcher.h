@@ -57,8 +57,8 @@ class Launcher {
   // given, gets one estimate per track (-1 where nothing was queued).
   void requestScene(int scene, const TimePoint& now, std::vector<int64_t>* frames = nullptr);
 
-  // The finger came up: a gate cancels a launch that has not landed, or stops at the next boundary; repeat stops
-  // at the next boundary.
+  // The finger came up: a gate or repeat cancels a launch that has not landed; one that is playing stops at the
+  // next boundary.
   void release(int track, const TimePoint& now);
 
   // The audio clock: give it the block's start and length; it returns every change due inside the block, in frame

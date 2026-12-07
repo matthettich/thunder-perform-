@@ -229,8 +229,8 @@ version protects a newer file from being saved back without the fields this buil
 press is handled. The frame is what the audio side fires on; a tempo or nudge change retimes queued launches from
 their beat before the next block. The quantize grid is in quarter notes (1/16 = 0.25 beats, a bar = 4); the boundary
 is the first grid line at or after the press, so a press exactly on the line is immediate. A one-shot (`trigger`)
-stops at its clip's length (a rate conversion, never a tempo change), `gate` cancels a launch released before its
-line and stops at the next line when released while playing, `toggle` makes the second press a queued stop, and
+stops at its clip's length (a rate conversion, never a tempo change), `gate` and `repeat` cancel a launch released before its
+line and stop at the next line when released while playing, `toggle` makes the second press a queued stop, and
 `repeat` re-triggers on the clip's own grid while held. Legato reports the offset into the new clip (the position the
 old one had reached); a scene launch starts every clip in its row and does not toggle a playing clip off.
 

@@ -330,6 +330,20 @@ int main() {
     check(!anyAt(stopped, 96000, EventKind::Launch, 4, cf), "no re-trigger after the release");
   }
 
+  // ---- repeat: a release before the first launch lands cancels it too
+  {
+    Rig r;
+    r.set = base;
+    r.ready();
+    r.seek(12000);   // beat 0.5; the repeat's own 1/4 grid puts it on beat 1 (frame 24000)
+    check(r.launcher.requestLaunch(4, 0, r.t) == 24000, "the repeat is queued for beat 1");
+    r.launcher.release(4, r.t);   // still before the line, and nothing is playing yet
+    check(!r.launcher.queued(4), "the release cancelled the queued repeat");
+    const auto ev = r.runTo(96000 + 128);
+    check(ev.empty(), "a repeat cancelled before its first launch never sounds");
+    check(!r.launcher.playing(4), "the repeat's track stays silent");
+  }
+
   // ---- a tempo change moves the frame, not the musical boundary
   {
     Rig r;
