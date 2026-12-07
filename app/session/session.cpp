@@ -488,6 +488,14 @@ bool fromJson(const std::string& text, Set* out, std::string* error) {
 }
 
 bool saveSet(const Set& set, const std::string& path, std::string* error) {
+  // A set the reader would refuse must never reach the disk. JSON has no nan or inf: a non-finite tempo, crossfader
+  // or gain is written as `nan`/`inf`, which fromJson cannot parse at all, so the file would be unloadable. Checking
+  // valid() first keeps save and load symmetric, and it runs before the file is opened, so nothing is truncated.
+  std::string why;
+  if (!set.valid(&why)) {
+    if (error) *error = "cannot save " + path + ": " + why;
+    return false;
+  }
   std::ofstream f(path, std::ios::binary | std::ios::trunc);
   if (!f) {
     if (error) *error = "cannot write " + path;

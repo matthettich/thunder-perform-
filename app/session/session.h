@@ -113,6 +113,9 @@ struct Set {
 // an unknown format or a newer major version is refused with a reason.
 std::string toJson(const Set& set);
 bool fromJson(const std::string& text, Set* out, std::string* error = nullptr);
+// Writes the set. A set that valid() refuses is refused here too, before the file is touched: writing it would put a
+// non-finite tempo, crossfader or gain on disk as nan/inf, and JSON has no such literal, so the file could never be
+// read back. A refused save never creates or truncates the file.
 bool saveSet(const Set& set, const std::string& path, std::string* error = nullptr);
 bool loadSet(const std::string& path, Set* out, std::string* error = nullptr);
 

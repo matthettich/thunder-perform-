@@ -216,7 +216,9 @@ slice (decision 19).
 crossfader and curve, 1–32 tracks, 1–256 scenes, the clips, and the grid. A new set is 8 tracks × 8 scenes. A grid
 cell is `null` (empty), a clip index, or `"stop"`; one row per track, one column per scene. Unknown fields are
 ignored on load, a `version` above 1 is refused, and a cell that names a missing clip is an error rather than being
-silently emptied. Save and load live in `app/session/session.cpp`; `.tpsetz` (a zipped set and its media) is later.
+silently emptied. Saving refuses a set the reader would refuse — it runs `valid()` before the file is opened — so a
+non-finite tempo, crossfader or gain can never be written as `nan`/`inf` and leave an unloadable file. Save and load
+live in `app/session/session.cpp`; `.tpsetz` (a zipped set and its media) is later.
 
 **Why.** The plan says JSON next to a media folder, and one file that a person can read and diff is the smallest
 shape that meets it. Clip indices in the grid, rather than an inline clip per cell, keep a clip's settings in one

@@ -2,6 +2,7 @@
 // crossfader laws. No device, no window (plan section 0: tests next to the code they cover).
 #include <cmath>
 #include <cstdio>
+#include <limits>
 #include <string>
 
 #include "session.h"
@@ -96,6 +97,37 @@ int main() {
   check(loadSet(path, &fromFile, &error), "loadSet reads it" + (error.empty() ? std::string() : ": " + error));
   check(fromFile.cell(4, 5).kind == CellKind::Stop, "the file round trip keeps the grid");
   std::remove(path.c_str());
+
+  // ---- a set with nan or inf is never written: the file could not be read back
+  {
+    Set s = set;
+    s.bpm = std::nan("");
+    const std::string nanPath = "test-session-nan.tpset";
+    std::remove(nanPath.c_str());
+    check(!saveSet(s, nanPath, &error), "a set with a nan tempo is not written");
+    check(error.find("tempo") != std::string::npos, "and the save says why: " + error);
+    std::FILE* f = std::fopen(nanPath.c_str(), "rb");
+    check(f == nullptr, "and no file is left behind");
+    if (f) std::fclose(f);
+  }
+  {
+    Set s = set;
+    s.clips[0].gainDb = std::numeric_limits<double>::infinity();
+    check(!saveSet(s, "test-session-nonfinite.tpset", &error), "a set with an infinite clip gain is not written");
+    s.clips[0].gainDb = 0.0;
+    s.crossfader = std::nan("");
+    check(!saveSet(s, "test-session-nonfinite.tpset", &error), "a set with a nan crossfader is not written");
+    s.crossfader = 0.0;
+    check(saveSet(s, "test-session-nonfinite.tpset", &error), "the same set saves once its values are finite");
+    std::remove("test-session-nonfinite.tpset");
+  }
+  // ---- and what it does write always reads back
+  {
+    Set s = set;
+    const std::string finite = toJson(s);
+    check(finite.find("nan") == std::string::npos && finite.find("inf") == std::string::npos,
+          "a valid set's JSON holds no nan or inf");
+  }
 
   // ---- what must be refused
   {
