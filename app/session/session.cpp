@@ -278,6 +278,12 @@ Quantize Set::effectiveQuantize(int clipIndex) const {
 }
 
 std::string toJson(const Set& set) {
+  // JSON has no nan and no inf. saveSet validates before it calls this, but the writer is the last place a non-finite
+  // number could become a file nothing can read, so it refuses one here too — returning nothing, not a truncated
+  // document (the session core's review, finding 3).
+  std::string why;
+  if (!set.valid(&why)) return std::string();
+
   json::Value root = json::Value::objectOf();
   root.set("format", json::Value::of(std::string("thunder-perform-set")));
   root.set("version", json::Value::of(1));
@@ -504,6 +510,12 @@ bool saveSet(const Set& set, const std::string& path, std::string* error) {
     return false;
   }
   const std::string text = toJson(set);
+  if (text.empty()) {
+    // Unreachable while valid() above and toJson's own check agree; if they ever stop agreeing, a refused set must not
+    // leave an empty (or truncated) file behind.
+    if (error) *error = "cannot save " + path + ": the set has no JSON form";
+    return false;
+  }
   f.write(text.data(), (std::streamsize)text.size());
   if (!f) {
     if (error) *error = "cannot write " + path;

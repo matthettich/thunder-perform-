@@ -117,6 +117,11 @@ struct Set {
 
 // The file: {"format":"thunder-perform-set","version":1,...}. Reading accepts a bare object with the same fields;
 // an unknown format or a newer major version is refused with a reason.
+//
+// toJson returns "" for a set that valid() refuses: JSON has no nan and no inf, so a non-finite tempo, crossfader or
+// gain would be written as a literal fromJson cannot read. valid() runs first, which is why the writer's own guard is
+// a check of its input and not a second validation pass. A caller that writes the text itself must check for "":
+// saveSet does, before it touches the file (the session core's review, finding 3).
 std::string toJson(const Set& set);
 bool fromJson(const std::string& text, Set* out, std::string* error = nullptr);
 // Writes the set. A set that valid() refuses is refused here too, before the file is touched: writing it would put a
