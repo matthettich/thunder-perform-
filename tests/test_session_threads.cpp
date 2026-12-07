@@ -76,10 +76,13 @@ int main() {
 
   std::thread ui([&] {
     unsigned seed = 12345;
-    // The presses run until the audio thread has really run: a UI that finished before the first callback would test
-    // nothing at all. One loop per press, and the audio side is what ends it.
+    // The presses run until the audio thread has really run and the UI has really pressed: a UI that finished before
+    // the first callback, or a callback that outran the UI on a busy single core, would test nothing at all. The count
+    // of presses, not the loop index, is what ends it — the loop index is one ahead of the presses it has made, and
+    // ending on it left exactly 1000 presses whenever the audio thread won the race.
     for (int i = 0; i < 2000000; i++) {
-      if (audioBlocks.load(std::memory_order_relaxed) >= 5000 && i >= 1000) break;
+      if (audioBlocks.load(std::memory_order_relaxed) >= 5000 &&
+          uiBlocks.load(std::memory_order_relaxed) >= 5000) break;
       seed = seed * 1103515245u + 12345u;
       const int track = (int)((seed >> 16) % 8u);
       const int scene = (int)((seed >> 20) % 3u);   // scene 2 is empty, so it also exercises the refusals
