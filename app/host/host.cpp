@@ -166,6 +166,9 @@ void HostCore::onAudio(float* interleaved, int frames) {
     if (frames > 0) std::memset(interleaved, 0, sizeof(float) * 2 * (size_t)frames);
     return;
   }
+  // The block's first frame on the host's timeline: what the session's clock and the engine's `at` both name. Read
+  // before the counter moves, so a sink that advances a transport by `frames` stays on the same timeline as `frames()`.
+  const int64_t blockStart = frames_.load(std::memory_order_relaxed);
   double ss = 0.0;
   float pk = 0.0f;
   for (int done = 0; done < frames;) {
@@ -187,6 +190,11 @@ void HostCore::onAudio(float* interleaved, int frames) {
   }
   frames_.fetch_add(frames, std::memory_order_relaxed);
   windowFrames_.fetch_add(frames, std::memory_order_relaxed);
+
+  // The session's clock: one block of transport and launcher, through the reading the block started at. One acquire
+  // load, and the pointer is only replaced with the audio stopped, so a callback either sees a sink that outlives it
+  // or none at all.
+  if (BlockSink* sink = sink_.load(std::memory_order_acquire)) sink->onBlock(blockStart, frames);
 }
 
 void HostCore::resetMeters() {

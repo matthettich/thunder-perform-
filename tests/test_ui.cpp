@@ -100,8 +100,14 @@ int main() {
   }
   check(host.frames() > 0, "frames reach the engine's audio path");
 
-  ui.togglePlay();
-  check(ui.playing(), "the pad starts the test tone" + (ui.error().empty() ? std::string() : ": " + ui.error()));
+  bool sawHello = false;
+  for (const std::string& line : ui.log()) {
+    if (line.find("\"t\":\"hello\"") != std::string::npos) sawHello = true;
+  }
+  check(sawHello, "the host's hello line reached the log");
+
+  ui.toggleTone();
+  check(ui.tonePlaying(), "the tone button starts the test tone" + (ui.error().empty() ? std::string() : ": " + ui.error()));
   for (int i = 0; i < 20; i++) {
     frame(ui);
     std::this_thread::sleep_for(std::chrono::milliseconds(5));
@@ -118,23 +124,43 @@ int main() {
   ui.setBpm(200);
   check(ui.error().empty(), "no error from the tempo command");
 
-  ui.togglePlay();
+  ui.toggleTone();
   frame(ui, 3);
-  check(!ui.playing(), "the pad stops the test tone");
+  check(!ui.tonePlaying(), "the tone button stops the test tone");
 
-  bool sawHello = false;
-  for (const std::string& line : ui.log()) {
-    if (line.find("\"t\":\"hello\"") != std::string::npos) sawHello = true;
+  // ---- the grid: a press is the performance's, and the launch comes back into the log with its frame
+  {
+    ui.setBpm(400);   // a bar is 600 ms at 400 BPM: the press lands inside this test's patience
+    std::string why;
+    const int64_t at = ui.perform().press(0, 0, &why);
+    check(at >= 0, "a press on the grid is accepted" + (why.empty() ? std::string() : ": " + why));
+    const int64_t framesBefore = host.frames();
+    for (int i = 0; i < 400 && !ui.perform().trackPlaying(0); i++) {
+      frame(ui);
+      std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    check(host.frames() > framesBefore, "the audio clock runs while the grid waits for its boundary");
+    check(ui.perform().trackPlaying(0), "the pad lights when the launch lands");
+    check(ui.perform().playingClip(0) == 0, "with the clip the cell holds");
+    // The launch lands between two UI frames as often as not: the pad lights from a published atomic, the log line
+    // comes from the pad ring, which the next pump drains. Two frames is the UI's own delay, not a missing event.
+    frame(ui, 2);
+    bool sawLaunch = false;
+    for (const std::string& line : ui.log()) {
+      if (line.find("DRUMS / Intro Beat @") != std::string::npos) sawLaunch = true;
+    }
+    check(sawLaunch, "and the launch is in the log with its frame");
+    check(ui.perform().padEventsDropped() == 0, "no pad event was dropped");
   }
-  check(sawHello, "the host's hello line reached the log");
+
   check(!ui.log().empty(), "the log has the commands in it");
 
   // ---- the host stopped underneath the UI: Android's pause destroys the engine (review finding #6)
-  ui.togglePlay();
-  check(ui.playing(), "the pad plays again before the host is stopped");
+  ui.toggleTone();
+  check(ui.tonePlaying(), "the tone plays again before the host is stopped");
   host.stop();
   ui.onHostStopped();
-  check(!ui.playing(), "a host stop puts the pad back to PLAY instead of a stale STOP");
+  check(!ui.tonePlaying(), "a host stop puts the tone back to off instead of a stale ON");
 
   tp::ui::shutdown();
 

@@ -185,6 +185,42 @@ void Set::reset(int trackCount, int sceneCount) {
   cells.assign((size_t)(trackCount * sceneCount), Cell());
 }
 
+Set starterSet() {
+  // The demo the app opens with (session.h). Names and colours only: nothing here has audio yet, and the grid says so
+  // by drawing a clip that was never imported in a dimmer ink.
+  struct Row {
+    const char* track;
+    const char* color;
+    const char* clips[3];
+  };
+  static const Row rows[4] = {
+      {"DRUMS", "#ffb020", {"Intro Beat", "Four Floor", "Break"}},
+      {"BASS", "#4ade80", {"Sub Intro", "Rolling Bass", "Bass Drop"}},
+      {"KEYS", "#60a5fa", {"Pad Swell", "Stabs", "Chord Wash"}},
+      {"VOX", "#f472b6", {"Vox Chop", "Hook", "Vox Out"}},
+  };
+  static const char* const scenes[4] = {"INTRO", "GROOVE", "BREAK", "OUTRO"};
+
+  Set set;
+  set.reset(4, 4);
+  set.name = "First Set";
+  for (int s = 0; s < 4; s++) set.scenes[(size_t)s].name = scenes[s];
+  for (int t = 0; t < 4; t++) {
+    set.tracks[(size_t)t].name = rows[t].track;
+    set.tracks[(size_t)t].crossfader = t < 2 ? CrossfaderAssign::A : CrossfaderAssign::B;
+    for (int s = 0; s < 3; s++) {
+      Clip clip;
+      clip.name = rows[t].clips[s];
+      clip.color = rows[t].color;
+      clip.frames = 96000;   // one bar at 120 BPM and 48 kHz; the file will set the real length
+      clip.rate = 48000;
+      set.addClip(t, s, clip);
+    }
+    set.setStopCell(t, 3);
+  }
+  return set;
+}
+
 bool Set::valid(std::string* error) const {
   auto bad = [&](const std::string& why) {
     if (error) *error = why;

@@ -1,15 +1,23 @@
 // The app's interface: one native window, drawn in C++ with Dear ImGui (MIT) by the platform's own renderer.
-// No web view, no HTML, no JavaScript: the UI calls the host directly, in process.
+// No web view, no HTML, no JavaScript: the UI calls the performance directly, in process.
 //
 // The same file draws on all three targets. A shell (app/platform/<os>) owns the window, the GPU context and the
 // event loop; it creates the ImGui context through `init()` and calls `Ui::frame()` between `ImGui::NewFrame()` and
 // `ImGui::Render()`. The shell never draws anything itself.
+//
+// Phase 1's window is the clip grid: a column per track, a row per scene, a scene launch button on the left, a stop
+// button per track underneath, the transport and the tempo above. A press becomes `perform::Perform::press()`, which
+// timestamps a launch at the moment the finger landed; the pads light from the state the audio thread published
+// (docs/ARCHITECTURE.md, "The session in the host"). The engine's test tone is still there, behind a small button:
+// it is the one thing that proves the audio path end to end until the engine's pad start makes a clip audible.
 #ifndef TP_UI_H
 #define TP_UI_H
 
 #include <cstdint>
 #include <string>
 #include <vector>
+
+#include "perform.h"
 
 namespace tp {
 
@@ -43,41 +51,51 @@ void init(const Display& display);
 // Destroys the context (Android does this when its surface goes away).
 void shutdown();
 
-// The phase 0 window: the engine's state, the test-tone pad, the tempo, the output meter, the event log.
-// One frame is `pump()` (drain the host, read the meter) then the drawing.
+// The window. One frame is `pump()` (the host's events, the pads the audio thread decided, the meter) then the
+// drawing.
 class Ui {
  public:
-  explicit Ui(HostCore& host);
+  // Takes the host and the set the app opens with (session::starterSet() when nothing was loaded).
+  explicit Ui(HostCore& host, session::Set set = session::starterSet());
 
-  // Opens the audio output and starts the engine at the UI's tempo. Idempotent; `start()` calls it.
+  // Opens the audio output (if it is not open) and starts the grid at zero: the PLAY button.
   void start();
-  // What the big pad does: start the engine's test pattern, or stop it.
-  void togglePlay();
-  void setBpm(double bpm);
+  // The STOP button: the grid stops, and whatever the pads were told to play stops with it.
+  void stopGrid();
 
-  // The host was stopped underneath the UI (Android pauses the activity, which stops the audio): whatever was playing
-  // went with the engine, so the pad goes back to PLAY and the meter falls (review finding #6).
+  // The engine's own test pattern, the phase 0 proof that the audio path works. Unrelated to the grid.
+  void toggleTone();
+  bool tonePlaying() const { return tonePlaying_; }
+
+  void setBpm(double bpm);
+  double bpm() const { return perform_.bpm(); }
+
+  // The host was stopped underneath the UI (Android pauses the activity, which stops the audio): the tone is gone,
+  // the clock goes back to zero, and the meter falls (review finding #6).
   void onHostStopped();
 
-  double bpm() const { return bpm_; }
-  bool playing() const { return playing_; }
   // The last command's failure, "" when there is none. The UI shows it; tests read it.
   const std::string& error() const { return error_; }
   const std::vector<std::string>& log() const { return log_; }
 
-  void pump();    // host events + meters; frame() calls it first, the tests call it themselves
+  perform::Perform& perform() { return perform_; }
+  const perform::Perform& perform() const { return perform_; }
+
+  void pump();    // host events, pad events and the meter; frame() calls it first, the tests call it themselves
   void frame();   // one frame of the whole window
 
  private:
   void handleLine(const std::string& line);
   void note(const std::string& text);
   std::string send(const std::string& command);
+  void notePads();   // what the audio thread decided since the last frame, into the log
 
-  tp::HostCore& host_;
-  double bpm_ = 120.0;
-  bool playing_ = false;
-  float level_ = 0.0f;   // the meter, fast attack and a slow decay
-  float hold_ = 0.0f;    // the peak tick, slower still
+  HostCore& host_;
+  perform::Perform perform_;
+  double bpm_ = 120.0;          // what the tempo controls show (the transport's request)
+  bool tonePlaying_ = false;
+  float level_ = 0.0f;          // the meter, fast attack and a slow decay
+  float hold_ = 0.0f;           // the peak tick, slower still
   double lastMeter_ = 0.0;
   std::string error_;
   std::vector<std::string> log_;   // oldest first, at most 8

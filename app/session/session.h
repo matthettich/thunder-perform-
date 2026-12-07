@@ -115,6 +115,12 @@ struct Set {
   Quantize effectiveQuantize(int clipIndex) const;
 };
 
+// The set the app opens: four tracks and four scenes of named clips, so the grid has something to press before clip
+// import lands (and a shot of the app shows the launcher, not an empty grid). The clips have no audio file yet —
+// `audio` is empty — and `frames` is one bar at 120 BPM and 48 kHz, a nominal length the scheduler can loop and stop
+// at until a real file sets it. The fourth scene is each track's stop cell.
+Set starterSet();
+
 // The file: {"format":"thunder-perform-set","version":1,...}. Reading accepts a bare object with the same fields;
 // an unknown format or a newer major version is refused with a reason.
 std::string toJson(const Set& set);

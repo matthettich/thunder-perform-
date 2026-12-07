@@ -69,12 +69,23 @@ target_include_directories(tp_session SYSTEM PRIVATE
 target_compile_features(tp_session PUBLIC cxx_std_17)
 tp_warnings(tp_session)
 
+# ---- The performance: the session on the host's clock ------------------------------------------------------------
+# The layer the grid presses. It owns the transport and the launcher, is the host's BlockSink (one session block per
+# audio callback) and hands each event to a PadOutput, which is the engine's scheduled pad start (docs/DECISIONS.md
+# item 19). It links the host (the device and the block) and the session (the model and the timing); the UI links this
+# and nothing lower.
+add_library(tp_perform STATIC perform/perform.cpp)
+target_include_directories(tp_perform PUBLIC perform)
+target_link_libraries(tp_perform PUBLIC tp_host tp_session)
+target_compile_features(tp_perform PUBLIC cxx_std_17)
+tp_warnings(tp_perform)
+
 # ---- The interface: Dear ImGui (MIT) and one UI file for all three targets ---------------------------------------
 include("${CMAKE_CURRENT_SOURCE_DIR}/../cmake/imgui.cmake")
 
 add_library(tp_ui STATIC ui/ui.cpp)
 target_include_directories(tp_ui PUBLIC ui)
-target_link_libraries(tp_ui PUBLIC tp_host tp_session tp_imgui)
+target_link_libraries(tp_ui PUBLIC tp_perform tp_imgui)
 target_compile_features(tp_ui PUBLIC cxx_std_17)
 tp_warnings(tp_ui)
 

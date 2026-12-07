@@ -19,6 +19,19 @@ namespace tp {
 
 class AudioOut;
 
+// A per-block observer on the audio thread: the clock the session's transport and launcher run on. Called once per
+// device callback, with the callback's first frame on the host's timeline and its length, after the engine has
+// rendered and before the meters are published. It runs in the device callback, so it may not allocate, lock, wait,
+// log or do I/O — the same rules as the engine itself (docs/ARCHITECTURE.md, "The threads").
+//
+// Installed before start() and replaced only with the audio stopped; the pointer crosses threads as an atomic, so a
+// callback that is already in flight finishes against the old one.
+class BlockSink {
+ public:
+  virtual ~BlockSink() = default;
+  virtual void onBlock(int64_t blockStart, int frames) = 0;
+};
+
 struct HostOptions {
   int blockFrames = 256;    // the audio callback's block (the engine's max_block)
   int sampleRate = 0;       // 0: the device's own rate
@@ -42,6 +55,11 @@ class HostCore {
   int sampleRate() const { return sampleRate_.load(std::memory_order_acquire); }
   int blockFrames() const { return block_; }
   const HostOptions& options() const { return options_; }
+
+  // The audio thread's per-block sink (see BlockSink). nullptr removes it. Call with the audio stopped when the sink
+  // object is about to go away; a sink that outlives the host is the caller's business.
+  void setBlockSink(BlockSink* sink) { sink_.store(sink, std::memory_order_release); }
+  BlockSink* blockSink() const { return sink_.load(std::memory_order_acquire); }
 
   // UI thread, a UI -> host message: one JSON object with a "t" (see docs/CORE-BRIDGE.md).
   // Returns the reply line ("" when the command needs no reply). One thread (the window's) is the contract: replies
@@ -89,6 +107,7 @@ class HostCore {
   // rather than a plain pointer so the first callback cannot read a half-published value, and the guarantee does not
   // rest on miniaudio's stop semantics (docs/ARCHITECTURE.md, "The threads"). Lock-free: asserted in host.cpp.
   std::atomic<thunder_core*> core_{nullptr};
+  std::atomic<BlockSink*> sink_{nullptr};
   std::atomic<bool> running_{false};
   // The engine's test tone: set by test.play/test.stop, cleared when the audio stops. This is what `stats` reports
   // as "playing" — not `running_`, which only says the output is open.

@@ -21,6 +21,11 @@ target_link_libraries(test_session PRIVATE tp_session)
 target_link_libraries(test_transport PRIVATE tp_session)
 target_link_libraries(test_launcher PRIVATE tp_session)
 
+# The session on the host's clock: the wires from the device callback to the transport, the launcher and the pads the
+# engine is told about, checked on the exact frames (offline) and through a real null-video device.
+tp_test(test_host_session)
+target_link_libraries(test_host_session PRIVATE tp_perform)
+
 # The session core's thread contract: the UI thread presses while the audio thread advances. It links the session only
 # (no engine, no device), so the ThreadSanitizer build can run it on its own: -DTP_TSAN=ON, then this target.
 add_executable(test_session_threads test_session_threads.cpp)

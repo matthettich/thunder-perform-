@@ -172,7 +172,12 @@ int main(int argc, char** argv) {
 
   tp::ui::Ui ui(host);
   ui.start();
-  if (playing) ui.togglePlay();
+  if (playing) {
+    // The second scene's row, so the shot shows a launcher mid-set: every track queued or playing. The presses land on
+    // the next bar line, which is why a shot of this wants --seconds longer than one bar.
+    std::string why;
+    for (int t = 0; t < ui.perform().set().trackCount(); t++) ui.perform().press(t, 1, &why);
+  }
 
   const auto deadline = std::chrono::steady_clock::now() + std::chrono::duration<double>(seconds);
   while (std::chrono::steady_clock::now() < deadline) {

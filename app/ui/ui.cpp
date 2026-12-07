@@ -1,12 +1,19 @@
 // The app's interface, drawn in C++ with Dear ImGui (MIT) on every platform. See ui.h for the contract with the
 // shells. Everything here is UI-thread only, and the host calls are the same JSON commands the headless harness
 // sends (docs/CORE-BRIDGE.md), so there is exactly one way into the engine.
+//
+// Phase 1's window is the clip grid (docs/ARCHITECTURE.md, "The session in the host"): a press is
+// `perform::Perform::press()`, and everything that lights up is the state the audio thread published. Nothing is
+// drawn from a guess — a pad that says "queued" is a launch waiting on its boundary, and one that says "playing" is a
+// track the scheduler says is running.
 #include "ui.h"
 
 #include <algorithm>
+#include <cfloat>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 
 #include "host.h"
 #include "imgui.h"
@@ -108,7 +115,37 @@ const ImU32 kEdge = IM_COL32(90, 96, 110, 255);
 const ImU32 kMeterBg = IM_COL32(30, 33, 40, 255);
 const ImU32 kMeterFill = IM_COL32(120, 220, 140, 255);
 const ImU32 kMeterHold = IM_COL32(255, 176, 32, 255);
+const ImU32 kText = IM_COL32(230, 233, 238, 255);
+const ImU32 kTextDim = IM_COL32(122, 130, 144, 255);
 const ImVec4 kErrorText(1.0f, 0.45f, 0.40f, 1.0f);   // the state line's and the error text's red
+
+// A clip's own colour (`#rrggbb` in the set) at an alpha. Anything unreadable falls back to the accent, so a clip a
+// person typed by hand can never make a pad invisible.
+ImU32 hexColor(const std::string& text, int alpha) {
+  unsigned r = 0x40, g = 0x46, b = 0x52;
+  if (text.size() == 7 && text[0] == '#') {
+    char* end = nullptr;
+    const unsigned long v = std::strtoul(text.c_str() + 1, &end, 16);
+    if (end && *end == '\0') {
+      r = (v >> 16) & 0xFF;
+      g = (v >> 8) & 0xFF;
+      b = v & 0xFF;
+    }
+  }
+  return IM_COL32(r, g, b, alpha);
+}
+
+// `text` cut to fit `maxWidth` in `font` at `size`, with an ellipsis when it did not fit.
+std::string fit(const std::string& text, ImFont* font, float size, float maxWidth) {
+  if (maxWidth <= 0.0f || font->CalcTextSizeA(size, FLT_MAX, 0.0f, text.c_str()).x <= maxWidth) return text;
+  std::string cut = text;
+  while (!cut.empty()) {
+    cut.pop_back();
+    const std::string tryIt = cut + "...";
+    if (font->CalcTextSizeA(size, FLT_MAX, 0.0f, tryIt.c_str()).x <= maxWidth) return tryIt;
+  }
+  return std::string();
+}
 
 }  // namespace
 
@@ -151,7 +188,11 @@ void shutdown() {
 
 // ---- Ui -------------------------------------------------------------------------------------------------------
 
-Ui::Ui(HostCore& host) : host_(host) { lastMeter_ = nowSeconds(); }
+Ui::Ui(HostCore& host, session::Set set) : host_(host), perform_(host, std::move(set)) {
+  lastMeter_ = nowSeconds();
+  bpm_ = perform_.bpm();
+  note(perform_.playing() ? "grid: running" : "grid: press a pad or PLAY");
+}
 
 void Ui::note(const std::string& text) {
   log_.push_back(text.size() > 160 ? text.substr(0, 157) + "..." : text);
@@ -177,45 +218,76 @@ std::string Ui::send(const std::string& command) {
 }
 
 void Ui::start() {
-  if (host_.running()) return;
-  std::string err;
-  if (!host_.start(&err)) {
-    error_ = err.empty() ? "the audio did not start" : err;
+  std::string why;
+  if (!perform_.play(&why)) {
+    error_ = why.empty() ? "the audio did not start" : why;
     note("audio: " + error_);
     return;
   }
   error_.clear();
+  if (tonePlaying_) toggleTone();   // a fresh engine has nothing playing: the tone button goes back to off
   char b[96];
-  std::snprintf(b, sizeof b, "audio started at %d Hz", host_.sampleRate());
+  std::snprintf(b, sizeof b, "grid: running at %d Hz", host_.sampleRate());
   note(b);
 }
 
-void Ui::togglePlay() {
+void Ui::stopGrid() {
+  perform_.stop();
+  note("grid: stopped");
+}
+
+void Ui::toggleTone() {
   if (!host_.running()) start();
   if (!host_.running()) return;
   char b[96];
-  if (playing_) {
-    if (jsonString(send("{\"t\":\"test.stop\"}"), "t") != "error") playing_ = false;
+  if (tonePlaying_) {
+    if (jsonString(send("{\"t\":\"test.stop\"}"), "t") != "error") tonePlaying_ = false;
   } else {
     std::snprintf(b, sizeof b, "{\"t\":\"test.play\",\"bpm\":%d}", (int)std::lround(bpm_));
-    if (jsonString(send(b), "t") != "error") playing_ = true;
+    if (jsonString(send(b), "t") != "error") tonePlaying_ = true;
   }
 }
 
 void Ui::onHostStopped() {
   // The engine is gone (Android pauses the activity and stops the audio), so nothing is playing any more: a pad left
   // on STOP would send `test.stop` to a fresh engine and go on lying about it (review finding #6).
-  playing_ = false;
+  tonePlaying_ = false;
   level_ = 0.0f;
   hold_ = 0.0f;
+  perform_.hostStopped();
 }
 
 void Ui::setBpm(double bpm) {
-  bpm_ = std::min(session::kMaxBpm, std::max(session::kMinBpm, bpm));
+  perform_.setBpm(bpm);
+  bpm_ = perform_.bpm();
   if (!host_.running()) return;
   char b[96];
   std::snprintf(b, sizeof b, "{\"t\":\"bpm\",\"bpm\":%d}", (int)std::lround(bpm_));
   send(b);
+}
+
+void Ui::notePads() {
+  // What the audio thread decided since the last frame: the launches, re-triggers and stops with the frame each one
+  // lands on. This is the grid's honesty — a pad that lights up here is a frame the engine was told about (or will be,
+  // once docs/DECISIONS.md item 19's pad start lands).
+  perform::PadEvent events[16];
+  const int n = perform_.drainPadEvents(events, 16);
+  const session::Set& set = perform_.set();
+  for (int i = 0; i < n; i++) {
+    const perform::PadEvent& e = events[i];
+    const std::string track =
+        e.track >= 0 && e.track < set.trackCount() ? set.tracks[(size_t)e.track].name : std::string("track ?");
+    char b[192];
+    if (e.kind == session::Launcher::EventKind::Stop) {
+      std::snprintf(b, sizeof b, "- %s @ %lld", track.c_str(), (long long)e.frame);
+    } else {
+      const session::Clip* clip = set.clip(e.clip);
+      const char* mark = e.kind == session::Launcher::EventKind::Retrigger ? "~" : ">";
+      std::snprintf(b, sizeof b, "%s %s / %s @ %lld", mark, track.c_str(), clip ? clip->name.c_str() : "?",
+                    (long long)e.frame);
+    }
+    note(b);
+  }
 }
 
 void Ui::pump() {
@@ -236,6 +308,8 @@ void Ui::pump() {
     handleLine(lines.substr(from, end - from));
     from = end + 1;
   }
+
+  notePads();
 }
 
 void Ui::frame() {
@@ -251,56 +325,64 @@ void Ui::frame() {
 
   ImDrawList* dl = ImGui::GetWindowDrawList();
   const float width = ImGui::GetContentRegionAvail().x;
+  const session::Set& set = perform_.set();
+  const float bodySize = gFont->FontSize * io.FontGlobalScale;
+  const float smallSize = bodySize * 0.82f;
 
   // ---- header
   {
     ImGui::PushFont(gBig);
     ImGui::TextUnformatted("THUNDER PERFORM");
     ImGui::PopFont();
-    const std::string sub = std::string("a native clip launcher  ·  phase 0  ·  ") + gDisplay.platform +
+    const std::string sub = std::string("a native clip launcher  ·  phase 1  ·  ") + gDisplay.platform +
                             "  ·  engine " + host_.options().enginePin;
     ImGui::TextDisabled("%s", sub.c_str());
-    ImGui::Dummy(ImVec2(0, S(6)));
+    ImGui::Dummy(ImVec2(0, S(4)));
     ImGui::Separator();
-    ImGui::Dummy(ImVec2(0, S(10)));
+    ImGui::Dummy(ImVec2(0, S(6)));
   }
 
-  // ---- the test-tone pad: the whole width, tall enough to hit with a thumb on the Fold
+  // ---- transport: PLAY/STOP, the position, the tone (a separate row: a phone is narrow)
   {
-    const float h = std::min(S(180), std::max(S(96), width * 0.28f));
-    const ImVec2 p = ImGui::GetCursorScreenPos();
-    const bool pressed = ImGui::InvisibleButton("##pad", ImVec2(width, h));
-    const bool hovered = ImGui::IsItemHovered();
-    if (pressed) togglePlay();
-
-    const ImU32 bg = playing_ ? kPadPlaying : (hovered ? kPadHover : kPadIdle);
-    const ImU32 ink = playing_ ? kInk : IM_COL32(230, 233, 238, 255);
-    dl->AddRectFilled(p, ImVec2(p.x + width, p.y + h), bg, S(10));
-    if (!playing_) dl->AddRect(p, ImVec2(p.x + width, p.y + h), kEdge, S(10), 0, S(1.5f));
-
-    const char* label = playing_ ? "STOP" : "PLAY TEST TONE";
-    const float fs = gBig->FontSize * io.FontGlobalScale;
-    const ImVec2 ts = gBig->CalcTextSizeA(fs, FLT_MAX, 0.0f, label);
-    dl->AddText(gBig, fs, ImVec2(p.x + (width - ts.x) * 0.5f, p.y + (h - ts.y) * 0.5f), ink, label);
-
-    if (playing_) {
-      const char* hint = "the engine's own click pattern, 1.8 kHz at the tempo below";
-      const float hf = gFont->FontSize * io.FontGlobalScale;
-      const ImVec2 hs = gFont->CalcTextSizeA(hf, FLT_MAX, 0.0f, hint);
-      dl->AddText(gFont, hf, ImVec2(p.x + (width - hs.x) * 0.5f, p.y + h - hs.y - S(14)), kInk, hint);
+    const bool playing = perform_.playing();
+    const float bh = S(46);
+    ImGui::PushStyleColor(ImGuiCol_Button, playing ? ImVec4(1.0f, 0.69f, 0.125f, 1.0f) : ImVec4(0.149f, 0.165f, 0.200f, 1.0f));
+    // The playing button is the accent, with dark ink on it; the stopped one is a plain button.
+    ImGui::PushStyleColor(ImGuiCol_Text, playing ? ImVec4(0.07f, 0.08f, 0.10f, 1.0f)
+                                                 : ImVec4(0.906f, 0.914f, 0.933f, 1.0f));
+    if (ImGui::Button(playing ? "STOP" : "PLAY", ImVec2(S(104), bh))) {
+      if (playing) stopGrid();
+      else start();
     }
-  }
+    ImGui::PopStyleColor(2);
 
-  ImGui::Dummy(ImVec2(0, S(14)));
+    // The bar and the beat inside it, in 4/4: where a queued launch is counting down to.
+    const double beat = perform_.beat();
+    const int bar = (int)(beat / 4.0) + 1;
+    const int inBar = (int)std::floor(beat - (double)(bar - 1) * 4.0) + 1;
+    ImGui::SameLine();
+    char pos[64];
+    std::snprintf(pos, sizeof pos, "%d.%d", bar, inBar < 1 ? 1 : (inBar > 4 ? 4 : inBar));
+    ImGui::AlignTextToFramePadding();
+    ImGui::PushFont(gBig);
+    ImGui::TextUnformatted(pos);
+    ImGui::PopFont();
+
+    // The engine's tone: the phase 0 proof that the audio path works, not a clip and not the grid.
+    ImGui::SameLine(width - S(96));
+    if (ImGui::Button(tonePlaying_ ? "TONE ON" : "TONE", ImVec2(S(96), bh))) toggleTone();
+  }
 
   // ---- tempo
   {
-    const float bh = S(52);
-    const float bw = S(56);
+    const float bh = S(44);
+    const float bw = S(50);
     if (ImGui::Button("-", ImVec2(bw, bh))) setBpm(bpm_ - 1.0);
     ImGui::SameLine();
     int bpm = (int)std::lround(bpm_);
-    ImGui::SetNextItemWidth(std::max(S(120), width - 2.0f * (bw + ImGui::GetStyle().ItemSpacing.x)));
+    // A slider the width of a desk is a slider nobody can aim at: it stops at 320 points and the rest of the row is
+    // left empty until the mixer (phase 1's next slice) needs it.
+    ImGui::SetNextItemWidth(std::max(S(120), std::min(S(320), width - 2.0f * (bw + ImGui::GetStyle().ItemSpacing.x))));
     if (ImGui::SliderInt("##bpm", &bpm, (int)session::kMinBpm, (int)session::kMaxBpm, "%d BPM")) setBpm((double)bpm);
     ImGui::SameLine();
     if (ImGui::Button("+", ImVec2(bw, bh))) setBpm(bpm_ + 1.0);
@@ -308,9 +390,149 @@ void Ui::frame() {
 
   ImGui::Dummy(ImVec2(0, S(10)));
 
+  // ---- the grid: a scene button per row, a pad per track, a stop button under each track
+  {
+    const int tracks = set.trackCount();
+    const int scenes = set.sceneCount();
+    const float gap = S(4);
+    const float sceneW = std::min(S(112), std::max(S(38), width * 0.14f));
+    const float cellW = std::max(S(44), (width - sceneW - gap * (float)(tracks - 1)) / (float)tracks);
+    // The grid takes what is left after the meter, the state line and the log.
+    const float reserve = S(196);
+    const float room = std::max(S(120), ImGui::GetContentRegionAvail().y - reserve);
+    const float cellH = std::min(S(78), std::max(S(38), room / (float)(scenes + 2) - gap));
+    const float headerH = std::min(S(18), cellH * 0.42f);
+    const float stopH = std::min(S(30), cellH * 0.5f);
+
+    const ImVec2 origin = ImGui::GetCursorScreenPos();
+    const float gridBottom = origin.y + headerH + gap + (float)scenes * (cellH + gap) + stopH;
+
+    // Track names, above the pads.
+    for (int t = 0; t < tracks; t++) {
+      const float x = origin.x + sceneW + gap + (float)t * (cellW + gap);
+      const std::string name = fit(set.tracks[(size_t)t].name, gFont, smallSize, cellW);
+      dl->AddText(gFont, smallSize, ImVec2(x, origin.y + (headerH - smallSize) * 0.5f), kTextDim, name.c_str());
+    }
+
+    // Scene buttons: the row's play button, with the scene's name when the column is wide enough.
+    for (int s = 0; s < scenes; s++) {
+      const ImVec2 p(origin.x, origin.y + headerH + gap + (float)s * (cellH + gap));
+      const ImVec2 size(sceneW, cellH);
+      ImGui::SetCursorScreenPos(p);
+      ImGui::PushID(900 + s);
+      ImGui::InvisibleButton("##scene", size);
+      const bool launch = ImGui::IsItemActivated();
+      const bool hovered = ImGui::IsItemHovered();
+      ImGui::PopID();
+      if (launch) perform_.launchScene(s);
+
+      dl->AddRectFilled(p, ImVec2(p.x + size.x, p.y + size.y), hovered ? kPadHover : kPadIdle, S(7));
+      // A play triangle, drawn rather than typed: the atlas is Latin text only.
+      const float cy = p.y + size.y * 0.5f;
+      const float tx = p.x + S(12), ty = size.y * 0.26f;
+      dl->AddTriangleFilled(ImVec2(tx, cy - ty), ImVec2(tx, cy + ty), ImVec2(tx + ty * 1.7f, cy), kText);
+      const float nameX = tx + ty * 1.7f + S(8);
+      const std::string name = fit(set.scenes[(size_t)s].name, gFont, smallSize, p.x + size.x - nameX - S(6));
+      if (!name.empty()) {
+        dl->AddText(gFont, smallSize, ImVec2(nameX, cy - smallSize * 0.5f), kTextDim, name.c_str());
+      }
+    }
+
+    // The pads.
+    for (int s = 0; s < scenes; s++) {
+      for (int t = 0; t < tracks; t++) {
+        const ImVec2 p(origin.x + sceneW + gap + (float)t * (cellW + gap),
+                       origin.y + headerH + gap + (float)s * (cellH + gap));
+        const ImVec2 size(cellW, cellH);
+        const session::Cell cell = set.cell(t, s);   // a copy: the set is not written while the audio runs
+
+        ImGui::SetCursorScreenPos(p);
+        ImGui::PushID(10000 + s * 64 + t);
+        ImGui::InvisibleButton("##pad", size);
+        const bool activated = ImGui::IsItemActivated();
+        const bool deactivated = ImGui::IsItemDeactivated();
+        const bool hovered = ImGui::IsItemHovered();
+        ImGui::PopID();
+
+        const ImVec2 q(p.x + size.x, p.y + size.y);
+        const float round = S(7);
+        if (cell.kind == session::CellKind::Empty) {
+          dl->AddRectFilled(p, q, hovered ? kPadIdle : kMeterBg, round);
+          dl->AddRect(p, q, IM_COL32(70, 76, 90, 255), round);
+          if (activated) note("that cell is empty");
+          continue;
+        }
+        if (cell.kind == session::CellKind::Stop) {
+          // A stop slot is not an empty one: it is a cell with a job, drawn as a square in a hollow box.
+          dl->AddRectFilled(p, q, hovered ? kPadHover : kPadIdle, round);
+          dl->AddRect(p, q, kEdge, round);
+          const float side = std::min(size.x, size.y) * 0.28f;
+          dl->AddRectFilled(ImVec2(p.x + (size.x - side) * 0.5f, p.y + (size.y - side) * 0.5f),
+                            ImVec2(p.x + (size.x + side) * 0.5f, p.y + (size.y + side) * 0.5f), kText, S(2));
+          if (activated) {
+            if (perform_.stopTrack(t) < 0) note("the stop was refused");
+          }
+          continue;
+        }
+
+        const session::Clip* clip = set.clip(cell.clip);
+        const ImU32 tint = hexColor(clip ? clip->color : std::string(), 255);
+        const bool playing = perform_.playingClip(t) == cell.clip;
+        const bool queued = perform_.trackQueued(t) && perform_.queuedClip(t) == cell.clip;
+
+        ImU32 fill = kPadIdle;
+        ImU32 ink = kText;
+        if (playing) {
+          fill = tint;
+          ink = kInk;
+        } else if (queued) {
+          fill = hexColor(clip ? clip->color : std::string(), 70);
+          ink = kText;
+        } else if (hovered) {
+          fill = kPadHover;
+        }
+        dl->AddRectFilled(p, q, fill, round);
+        if (queued || playing) dl->AddRect(p, q, tint, round, 0, S(2));
+        // The clip's colour, as a bar along the top: the pad is legible in a dark room without being a wall of colour.
+        if (!playing) dl->AddRectFilled(ImVec2(p.x + S(8), p.y + S(7)), ImVec2(p.x + S(8) + S(22), p.y + S(7) + S(3)), tint, S(2));
+
+        if (clip) {
+          const std::string name = fit(clip->name, gFont, bodySize, size.x - S(16));
+          dl->AddText(gFont, bodySize, ImVec2(p.x + (size.x - gFont->CalcTextSizeA(bodySize, FLT_MAX, 0.0f, name.c_str()).x) * 0.5f,
+                                             p.y + (size.y - bodySize) * 0.5f),
+                      ink, name.c_str());
+        }
+
+        if (activated) {
+          std::string why;
+          if (perform_.press(t, s, &why) < 0 && !why.empty()) note(why);
+        }
+        if (deactivated) perform_.release(t);   // a gate or a repeat stops at its next line; others ignore it
+      }
+    }
+
+    // The stop row: one per track, under its column.
+    for (int t = 0; t < tracks; t++) {
+      const ImVec2 p(origin.x + sceneW + gap + (float)t * (cellW + gap),
+                     origin.y + headerH + gap + (float)scenes * (cellH + gap));
+      const ImVec2 size(cellW, stopH);
+      const std::string label = "STOP##" + std::to_string(t);
+      ImGui::SetCursorScreenPos(p);
+      ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, S(6));
+      if (ImGui::Button(label.c_str(), size)) {
+        if (perform_.stopTrack(t) < 0) note("the stop was refused");
+      }
+      ImGui::PopStyleVar();
+    }
+
+    ImGui::SetCursorScreenPos(ImVec2(origin.x, gridBottom + S(10)));
+  }
+
+  ImGui::Dummy(ImVec2(0, S(2)));
+
   // ---- output meter
   {
-    const float h = S(14);
+    const float h = S(12);
     const ImVec2 p = ImGui::GetCursorScreenPos();
     dl->AddRectFilled(p, ImVec2(p.x + width, p.y + h), kMeterBg, S(4));
     const float frac = std::min(1.0f, std::max(0.0f, level_));
@@ -319,8 +541,6 @@ void Ui::frame() {
     dl->AddLine(ImVec2(holdX, p.y), ImVec2(holdX, p.y + h), kMeterHold, S(2));
     ImGui::Dummy(ImVec2(width, h));
   }
-
-  ImGui::Dummy(ImVec2(0, S(10)));
 
   // ---- state
   {
@@ -332,6 +552,8 @@ void Ui::frame() {
       ImGui::TextDisabled("audio %d Hz  ·  block %d  ·  %llu frames", host_.sampleRate(), host_.blockFrames(),
                           (unsigned long long)host_.frames());
     }
+    ImGui::TextDisabled("set %s  ·  %d tracks x %d scenes  ·  %d launches", set.name.c_str(), set.trackCount(),
+                        set.sceneCount(), (int)perform_.padEventsApplied());
     if (!error_.empty()) {
       ImGui::PushStyleColor(ImGuiCol_Text, kErrorText);
       ImGui::TextWrapped("%s", error_.c_str());
@@ -339,11 +561,11 @@ void Ui::frame() {
     }
   }
 
-  ImGui::Dummy(ImVec2(0, S(12)));
+  ImGui::Dummy(ImVec2(0, S(4)));
   ImGui::Separator();
-  ImGui::Dummy(ImVec2(0, S(6)));
+  ImGui::Dummy(ImVec2(0, S(4)));
 
-  // ---- the log: the last commands and events, newest last
+  // ---- the log: the last commands, the last launches and the errors, newest last
   {
     ImGui::TextDisabled("events");
     ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.62f, 0.66f, 0.72f, 1.0f));
