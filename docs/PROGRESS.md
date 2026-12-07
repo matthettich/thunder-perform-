@@ -10,7 +10,8 @@ open review findings and the next slice. The full history is under **Done**.
 
 ## Picking up tomorrow (last session: 7 Dec 2026)
 
-**Where the work is.** Branch `phase1/session-core`, pushed, HEAD `25ee4f3`, working tree clean. It is stacked on
+**Where the work is.** Branch `phase1/session-core`, pushed; `25ee4f3` is the code state it is at, and this note is a
+docs commit on top of it. Working tree clean. It is stacked on
 `phase0/native-ui` (`65a8cee`), not on `dev` and not on the input spike (decision 16), so the phase 0 PRs land before
 this one. Nothing is merged, and nothing is merged by the agent: one item per branch, PRs into `dev` only.
 
