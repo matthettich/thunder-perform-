@@ -181,11 +181,6 @@ int main() {
     set.name = "pointer";
     set.bpm = 120.0;
     set.quantize = tp::session::Quantize::Bar1;
-    Clip oneShot;
-    oneShot.name = "one shot";
-    oneShot.frames = 96000;   // one bar at 120 BPM and 48 kHz
-    oneShot.rate = 48000;
-    set.addClip(0, 0, oneShot);
     Clip gate;
     gate.name = "hold me";
     gate.frames = 96000;
