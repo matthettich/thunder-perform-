@@ -1,74 +1,95 @@
 # Progress
 
-Updated after every PR (plan, section 0). **Phase 0: repo reset, engine submodule, architecture, native UI, CI — work complete,
-waiting on review** (`docs/REVIEW-PHASE-0.md`). **Phase 1: the set, the transport, the launch scheduler and now the
-grid on the audio clock** (`phase1/session-core`, then `phase1/host-session`); a launch is exact and visible but not
-yet audible — the engine's scheduled pad start is the open PR, and clip import and the mixer follow it.
+Updated after every PR (plan, section 0). **Phase 0: repo reset, engine submodule, architecture, native UI, CI — work
+complete, waiting on review** (`docs/REVIEW-PHASE-0.md`). **Phase 1: the set, the transport, the launch scheduler, the
+grid on the audio clock, and now a clip's length read from its own file** (`phase1/session-core`, then
+`phase1/host-session`, then `phase1/clip-import`); a launch is exact and visible but not yet audible — the engine's
+scheduled pad start is the open PR — and nothing in the app chooses a file yet, so the grid still opens the starter
+set's audio-less clips.
 
-**Picking this up in a new session?** Read "Picking up tomorrow" first: it names the branch, the commit, the checks, the
-open review findings and the next slice. The full history is under **Done**.
+**Picking this up in a new session?** Read "Picking up tomorrow" first: it names the branches, the commits, the
+checks, the gotchas that cost time and the next slice in order. The full history is under **Done**.
 
 ## Picking up tomorrow (last session: 7 Dec 2026, latest)
 
-**Where the work is.** Branch `phase1/host-session` at `0254303`, pushed, stacked on `phase1/session-core`
-(`90bc4eb`), which is stacked on the phase 0 branches (decision 16). Nothing is merged, and nothing is merged by the
-agent: one item per branch, PRs into `dev` only. Working tree clean.
+**Where the work is.** Two phase 1 branches hold everything, both pushed:
+`phase1/host-session` at `6f8d19d` (the grid on the audio clock) and `phase1/clip-import` at `57258e7` (a clip's
+length from its file), which is stacked on it. Under them: `phase1/session-core` (`90bc4eb`) and the phase 0 branches
+(decision 16). Nothing is merged, and the agent cannot merge: one item per branch, PRs into `dev` only, no force-push.
+The working tree is clean. In a new workspace, `git fetch origin` and start from `phase1/clip-import` — it holds
+everything the others do.
 
-**What this session added** — the phase 1 "next slice" item 2, the host wiring:
+**What the last session added.**
 
-| Commit | What it settled |
-|---|---|
-| `0254303` | A host that restarts under the session (a reopened device, a resume that skipped `hostStopped()`) takes the clock with it: a block behind the clock re-anchors the transport to zero, catches it up and restarts the grid if it was running, instead of scheduling launches into frames the engine has passed. `frameMismatches()` counts the block, and `test_host_session` drives one. |
-| `2781725` | `tp_perform` (decision 24): the set, the transport and the launcher are the host's `BlockSink`, so exactly one session block runs per device callback (the clock taken before the transport advances, the block's frame equal to the transport's, counted by `frameMismatches()`). Every launcher event becomes a `PadEvent` handed to `PadOutput` at the frame it lands on — the seam for the engine's scheduled pad start (item 19). The app runs `NullPads`; the tests run a recorder and assert the frames. The window is the clip grid: a scene button per row, a pad per track, a stop row, PLAY/STOP, the tempo, and a launch log with the frame of each one; a press starts the transport, and the app opens `session::starterSet()` (four tracks, four scenes, no audio yet). `anchorClock()` is the offline path. `tests/test_ui` also drives a real mouse press on a pad — ImGui's own input events, aimed with `Ui::cellBox()` — from queued to playing to a gate's stop at frame 96000. `docs/images/ui-phase1-grid.png` is the window, rendered by `thunder_perform_shot --playing`. |
+| Commit | Branch | What it settled |
+|---|---|---|
+| `57258e7` | `phase1/clip-import` | A clip's length comes from its file (decision 25): `app/session/audiofile.{h,cpp}` reads a WAV's RIFF/WAVE header — frames, rate, channels, bits, float or PCM — with no decode and no samples, and `importClipAudio()` writes those onto a clip and stores its path through `setRelativePath()` (relative to the set's folder inside it, forward slashes, unchanged outside). PCM 8/16/24/32, float 32/64 and `WAVE_FORMAT_EXTENSIBLE`, chunks in any order; a compressed codec, a streamed file with no length, a file cut short, a data chunk that is not whole frames, no channels and a rate outside `kMinRate..kMaxRate` are refused with a reason, and a refused file leaves the clip untouched. `tests/test_clip_import` writes the WAVs itself. |
+| `6f8d19d` | `phase1/host-session` | The pointer test's set holds only the pad it presses: the unused one-shot clip is gone, so the gate clip it aims at is index 0. |
+| `d89e8dd` | `phase1/host-session` | The grid's own click handling is tested, not just `Perform::press`: `Ui::cellBox(track, scene)` answers where the last frame drew a pad, from the same arithmetic the drawing uses, and `tests/test_ui` aims a real mouse press at it through ImGui's own input events (a position, a button down, a frame; a button up, a frame), following the gate clip from queued to playing to its stop at frame 96000. |
 
-**Checks that were green at `0254303`** — run the same before the next push (this workspace starts without cmake,
-ninja or the venv: `python3 -m venv ~/.venv && ~/.venv/bin/pip install cmake ninja`, and the submodule needs
-`git submodule update --init`):
+Before those, `phase1/host-session` added `2781725` (`tp_perform`, the clip grid and `session::starterSet()`) and
+`0254303` (the host-restart guard); both are described under **Done**.
+
+**Checks that were green at `57258e7`** — run the same before the next push (this workspace starts without cmake,
+ninja or the venv):
 
 ```
+python3 -m venv ~/.venv && ~/.venv/bin/pip install cmake ninja
+git submodule update --init --depth 1        # the engine is pinned; do not move it
 export PATH="$HOME/.venv/bin:$PATH"
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo
-cmake --build build -j 6 && ctest --test-dir build --output-on-failure    # 9/9
+cmake --build build -j 6 && ctest --test-dir build --output-on-failure    # 10/10
 localedef -i de_DE -f UTF-8 /tmp/loc/de_DE.UTF-8
-LOCPATH=/tmp/loc ctest --test-dir build      # the comma-locale lines of test_session
+LOCPATH=/tmp/loc ctest --test-dir build      # 10/10, the comma-locale lines of test_session
 # The session's thread contract, under the sanitizer (its own build, session target only):
 cmake -S . -B build-tsan -DTP_TSAN=ON -DCMAKE_BUILD_TYPE=RelWithDebInfo
 cmake --build build-tsan --target test_session_threads -j 6
 setarch $(uname -m) -R ./build-tsan/tests/test_session_threads   # setarch: this kernel's ASLR entropy trips TSan
-# The window, headlessly: a PPM that the docs' PNG was made from.
+# The window, headlessly: the PPM the docs' PNG was made from.
 ./build/app/thunder_perform_shot --out /tmp/ui.ppm --playing --seconds 3 --size 1280 800
 ```
 
-The nine targets are `test_tone`, `test_bridge`, `test_report`, `test_ui`, `test_session`, `test_transport`,
-`test_launcher`, `test_session_threads` and the new `test_host_session` (33 checks: exact frames offline, and the
-real null-device callback). `test_session` is 74 checks and `test_launcher` 63; none of them need a network, an audio
-device or a window. The TSan run was clean at `42ac002` and CI has a `tsan` job for it; this session did not touch the
-session core, so it was not re-run.
+The ten targets are `test_tone`, `test_bridge`, `test_report` (10 checks), `test_ui` (37), `test_session` (74),
+`test_transport` (30), `test_launcher` (63), `test_session_threads` (9), `test_host_session` (37) and
+`test_clip_import` (49). None of them needs a network, a window or a real audio device: the two that touch a device use
+the null one. TSan was re-run at `57258e7` and is clean (9/9, 0 failures).
 
-**The session core's review findings are built**, one branch each and pushed, so they can be merged on their own:
+**Where a new session should start, in order.**
 
-1. `phase1/session-test-links` — the session's tests link the session, not the engine (`ctest` 8/8 on
-   `phase1/session-core`).
-2. `phase1/tap-reset` — the tap reset is three seconds, written as seconds.
-3. `phase1/tojson-guard` — `toJson` refuses a set `valid()` refuses instead of writing `"bpm":nan`, and `saveSet`
-   writes nothing if it ever comes back empty.
+1. **The engine's scheduled pad start** (decision 19) as a small PR into `thunder-plus/native` — the one thing between
+   the grid and a sound, with `PadOutput::padEvent` as its single plug-in point. The agent cannot open or merge that
+   PR, so a session can draft it and hand it over, but nothing is audible until it lands.
+2. **Clip import's app side.** The model is built; what is missing is how a file is chosen, and the app has no set
+   file of its own yet — `Perform::loadSet(path)`/`saveSet(path)` exist and are tested, but no shell or the UI calls
+   them, so there is no set folder for a relative path to be relative to. The smallest honest order is: (a) give the
+   app a set path — a `--set <file.tpset>` argument in the dev harness and the two desktop shells, `Perform::loadSet`
+   (it stops the device first), the folder = the file's parent, `starterSet()` when there is none; (b) a path field in
+   the grid's footer that runs `importClipAudio(&set.clip(i), setFolder, path, &why)` on the selected pad and shows
+   `why` when it fails — one `InputText` and one call, works on all three shells including the phone; (c) the polish:
+   a native dialog per shell (Win32 `GetOpenFileName`, Cocoa `NSOpenPanel`) and, on Android, a `SAF` picker through
+   JNI. Decide the "a stored file may be gone" question from decision 25's "what it costs" while doing (b), and write
+   the decision down as 26. Whatever lands needs its own test, the way `tests/test_clip_import` has one.
+3. **The phase 1 reviews** (`docs/PR-PHASE-1.md`, six branches now): the session core first, the three review fixes
+   independently after it, then `phase1/host-session` and `phase1/clip-import` in either order.
+4. **The mixer and crossfader UI**, then the Fold's touch results for the grid and the Android input decision.
 
-All five phase 1 branches (the session core, those three, and this session's host wiring) are described, with their
-merge order and what to look at, in `docs/PR-PHASE-1.md`.
+**Gotchas that cost time here** — each is already written into the code or a doc; they are repeated because each one
+looks like a bug the first time:
 
-**Android build.** `app/platform/android/app/src/main/cpp/CMakeLists.txt` now compiles `app/session` and
-`app/perform` into its one shared library, with the submodule's `third_party` as a SYSTEM include for `fast_float`
-(decision 22). Before this session it carried `app/session` as an include path only, which is why `e5ce8e1`'s shared
-tempo range broke that build and CI's Android job is what said so. That file has never been built in this workspace —
-there is no NDK here — so the Android CI job is its first build, and the desktop build of the same sources and the
-same include paths is the only evidence that it is close.
-
-**Next slice, in order.** (1) The engine's scheduled pad start as a small PR into `thunder-plus/native` (decision 19)
-— the one thing that makes a clip audible, and it needs a merge the agent cannot do. (2) The phase 1 reviews
-(`docs/PR-PHASE-1.md`): the session core, then this branch, with the three review-fix branches independently after the
-first. (3) Clip file import: the model half is built (`phase1/clip-import`) — a WAV's header read into a clip's `audio`,
-`frames` and `rate` — so what is left is how the app chooses a file. Then the mixer and crossfader UI, then the
-Fold's touch results for the grid.
+- **A gate's release is not a queued change** on the frame the finger comes up: `trackQueued()` stays false and
+  `trackPlaying()` true until the audio thread has applied it; one block later the queued entry is a stop
+  (`queuedClip() == -1`) and the event carries the next line's frame. That is the launcher's rule, not a lag.
+- **Exact frames need `Perform::anchorClock()`.** Through the real null device a launch lands on the block boundary,
+  not on the frame you named; `test_host_session` keeps both paths for that reason, and `test_ui`'s pointer section
+  drives `advanceBlock()` itself.
+- **Clip indices move** when a clip is added or removed: use the index `Set::addClip` returns, never assume the second
+  clip is 1 (that is what `6f8d19d` was about).
+- **Push** with `cloud_git push branch=<the branch that should move>`: commits are made on the chat's own branch and
+  pushed onto the phase branch.
+- **The Android CMake root lists `app/` sources by hand** (no glob): a new file in `app/session` or `app/perform` has to
+  be added there too, or CI's Android job is the first to notice.
+- **A file's length belongs to `importClipAudio()`**: do not write `clip.frames` or `clip.audio` by hand, and do not
+  parse a file in the UI — the model reads headers, the UI only shows what the set says.
 
 ## Now
 
@@ -157,8 +178,8 @@ Fold's touch results for the grid.
   stop slot at 384000, the transport's frame equal to each block's start (0 mismatches), and a launch from the real
   null-device callback on a 1/16 line. `tests/test_ui` presses through the grid and finds the launch in the log, and its last
   section drives a real mouse press on a pad (a position, a button down, a frame; a button up, a frame) aimed at
-  `Ui::cellBox()`, from a queued launch to playing to a gate clip's stop at frame 96000; `ctest` 9/9. Not yet audible: nothing is handed to the engine until the pad-start PR lands, and the Android CMake
-  root does not link `tp_perform` yet.
+  `Ui::cellBox()`, from a queued launch to playing to a gate clip's stop at frame 96000; `ctest` 9/9. Not yet audible: nothing is handed to the engine until the pad-start PR lands. The Android CMake
+  root compiles `app/perform`'s sources into its one library rather than linking `tp_perform`.
 
 - **`phase1/clip-import` (phase 1, a clip's length from its file).** `app/session/audiofile.{h,cpp}`, part of
   `tp_session`: `readAudioFileInfo()` reads a WAV's RIFF/WAVE header — the chunks' sizes, no samples and no decode —
@@ -177,11 +198,12 @@ Fold's touch results for the grid.
 
 1. The engine's scheduled pad start as a small PR into `thunder-plus/native` (`docs/DECISIONS.md` 19) — the one thing
    between the grid and a sound. `PadOutput::padEvent` is the single place it plugs in.
-2. The phase 1 reviews: `docs/PR-PHASE-1.md` names the five branches and their order; #1–#4 merge independently of
-   #5.
+2. The phase 1 reviews: `docs/PR-PHASE-1.md` names the six branches and their order; #1–#4 merge independently of
+   #5 and #6.
 3. Clip import's app side: the model reads a WAV header into a clip's `audio`, `frames` and `rate`
-   (`phase1/clip-import`), so what is left is how a file is chosen — a dialog on the desktop, a file the phone hands
-   over — then the mixer and crossfader UI, then the Fold's touch results for the grid and the Android input decision.
+   (`phase1/clip-import`), so what is left is a set path for the app (it has never opened a `.tpset`), a way to choose a
+   file, and a native dialog later — the order is in "Picking up tomorrow", step 2. Then the mixer and crossfader UI,
+   then the Fold's touch results for the grid and the Android input decision.
 4. Review phase 0 (branches above, into `dev` in that order; `phase0/review-fixes` goes after `phase0/native-ui`,
    since it is the phase 0 code the review was about, and `phase1/session-core` after both). Every finding has now been
    acted on; #11, #12 and the rest of the second pass live in the platform shells, which this workspace cannot
@@ -206,6 +228,10 @@ Fold's touch results for the grid.
 - **CI on the lower branches**: `ci.yml` arrives with `phase0/ci`, so the two PRs under it will show no checks at all
   (no workflow in their trees, and `dev` has none for `pull_request`); they are stacked and the green run on
   `phase0/ci` builds the same host, audio and test code. Expected, not a failure.
+- **How a clip file is chosen, and whether a set re-checks one**: decision 25 stores the length a file had when it
+  was imported, so a replaced or moved file leaves a stale length until it is imported again. Deciding who checks that
+  (the mixer slice, a "relink" action, or an open-time scan of every clip) is a product call, not an implementation
+  detail, and the next session should not invent it.
 - **Review of the UI choice**: the app is native (Dear ImGui) rather than web views like the native port
   (`docs/DECISIONS.md` item 15). If the reviewer wants platform-native widgets instead, that is a phase 0 decision to
   reopen, not a phase 1 detail.
