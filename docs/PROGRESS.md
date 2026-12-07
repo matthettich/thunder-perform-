@@ -4,25 +4,26 @@ Updated after every PR (plan, section 0). **Phase 0: repo reset, engine submodul
 complete, waiting on review** (`docs/REVIEW-PHASE-0.md`). **Phase 1: the set, the transport, the launch scheduler, the
 grid on the audio clock, and now a clip's length read from its own file** (`phase1/session-core`, then
 `phase1/host-session`, then `phase1/clip-import`); a launch is exact and visible but not yet audible — the engine's
-scheduled pad start is the open PR — and nothing in the app chooses a file yet, so the grid still opens the starter
-set's audio-less clips.
+scheduled pad start is the open PR — and the app now opens a `.tpset` and imports a WAV into a picked pad
+(`phase1/clip-import-app`, decision 26), so a clip's length can come from a file a person chose.
 
 **Picking this up in a new session?** Read "Picking up tomorrow" first: it names the branches, the commits, the
 checks, the gotchas that cost time and the next slice in order. The full history is under **Done**.
 
 ## Picking up tomorrow (last session: 7 Dec 2026, latest)
 
-**Where the work is.** Two phase 1 branches hold everything, both pushed:
-`phase1/host-session` at `6f8d19d` (the grid on the audio clock) and `phase1/clip-import` at `57258e7` (a clip's
-length from its file), which is stacked on it. Under them: `phase1/session-core` (`90bc4eb`) and the phase 0 branches
-(decision 16). Nothing is merged, and the agent cannot merge: one item per branch, PRs into `dev` only, no force-push.
-The working tree is clean. In a new workspace, `git fetch origin` and start from `phase1/clip-import` — it holds
-everything the others do.
+**Where the work is.** Three phase 1 branches hold everything, all pushed: `phase1/host-session` at `6f8d19d` (the
+grid on the audio clock), `phase1/clip-import` at `57258e7` (a clip's length from its file), and
+`phase1/clip-import-app` at `d567ba0` (the app's set path and import footer, on top of it). Under them:
+`phase1/session-core` (`90bc4eb`) and the phase 0 branches (decision 16). Nothing is merged, and the agent cannot
+merge: one item per branch, PRs into `dev` only, no force-push. The working tree is clean. In a new workspace,
+`git fetch origin` and start from `phase1/clip-import-app` — it holds everything the others do.
 
 **What the last session added.**
 
 | Commit | Branch | What it settled |
 |---|---|---|
+| `d567ba0` | `phase1/clip-import-app` | The app's side of clip import (decision 26): `--set FILE.tpset` in the dev harness, the shot tool and both desktop shells (`Perform::loadSet`, the folder = the file's parent, `starterSet()` without it), and the grid's footer — a path field that imports a WAV into the pad picked last through `importClipAudio()` and shows why a file is refused. The footer re-checks a stored file once per selection or stored-path change, never per frame and never on the audio path. `tests/test_clip_import` covers `setFolderFor()`/`resolveSetPath()`; `tests/test_ui` writes a real WAV and `.tpset` and drives load → pick → import → refusals. |
 | `57258e7` | `phase1/clip-import` | A clip's length comes from its file (decision 25): `app/session/audiofile.{h,cpp}` reads a WAV's RIFF/WAVE header — frames, rate, channels, bits, float or PCM — with no decode and no samples, and `importClipAudio()` writes those onto a clip and stores its path through `setRelativePath()` (relative to the set's folder inside it, forward slashes, unchanged outside). PCM 8/16/24/32, float 32/64 and `WAVE_FORMAT_EXTENSIBLE`, chunks in any order; a compressed codec, a streamed file with no length, a file cut short, a data chunk that is not whole frames, no channels and a rate outside `kMinRate..kMaxRate` are refused with a reason, and a refused file leaves the clip untouched. `tests/test_clip_import` writes the WAVs itself. |
 | `6f8d19d` | `phase1/host-session` | The pointer test's set holds only the pad it presses: the unused one-shot clip is gone, so the gate clip it aims at is index 0. |
 | `d89e8dd` | `phase1/host-session` | The grid's own click handling is tested, not just `Perform::press`: `Ui::cellBox(track, scene)` answers where the last frame drew a pad, from the same arithmetic the drawing uses, and `tests/test_ui` aims a real mouse press at it through ImGui's own input events (a position, a button down, a frame; a button up, a frame), following the gate clip from queued to playing to its stop at frame 96000. |
@@ -30,16 +31,17 @@ everything the others do.
 Before those, `phase1/host-session` added `2781725` (`tp_perform`, the clip grid and `session::starterSet()`) and
 `0254303` (the host-restart guard); both are described under **Done**.
 
-**Checks that were green at `57258e7`** — run the same before the next push (this workspace starts without cmake,
-ninja or the venv):
+**Checks that were green at `d567ba0`** — run the same before the next push (this workspace had no python3, cmake,
+ninja or C++ compiler; `apt-get update && apt-get install -y cmake ninja-build g++` was how they arrived, and the venv
+recipe below is what earlier workspaces used):
 
 ```
-python3 -m venv ~/.venv && ~/.venv/bin/pip install cmake ninja
+python3 -m venv ~/.venv && ~/.venv/bin/pip install cmake ninja   # or apt-get install cmake ninja-build g++
 git submodule update --init --depth 1        # the engine is pinned; do not move it
 export PATH="$HOME/.venv/bin:$PATH"
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo
 cmake --build build -j 6 && ctest --test-dir build --output-on-failure    # 10/10
-localedef -i de_DE -f UTF-8 /tmp/loc/de_DE.UTF-8
+mkdir -p /tmp/loc && localedef -i de_DE -f UTF-8 /tmp/loc/de_DE.UTF-8
 LOCPATH=/tmp/loc ctest --test-dir build      # 10/10, the comma-locale lines of test_session
 # The session's thread contract, under the sanitizer (its own build, session target only):
 cmake -S . -B build-tsan -DTP_TSAN=ON -DCMAKE_BUILD_TYPE=RelWithDebInfo
@@ -49,26 +51,22 @@ setarch $(uname -m) -R ./build-tsan/tests/test_session_threads   # setarch: this
 ./build/app/thunder_perform_shot --out /tmp/ui.ppm --playing --seconds 3 --size 1280 800
 ```
 
-The ten targets are `test_tone`, `test_bridge`, `test_report` (10 checks), `test_ui` (37), `test_session` (74),
+The ten targets are `test_tone`, `test_bridge`, `test_report` (10 checks), `test_ui` (55), `test_session` (74),
 `test_transport` (30), `test_launcher` (63), `test_session_threads` (9), `test_host_session` (37) and
-`test_clip_import` (49). None of them needs a network, a window or a real audio device: the two that touch a device use
-the null one. TSan was re-run at `57258e7` and is clean (9/9, 0 failures).
+`test_clip_import` (62). None of them needs a network, a window or a real audio device: the two that touch a device use
+the null one. TSan was re-run at `d567ba0` and is clean (9/9, 0 failures).
 
 **Where a new session should start, in order.**
 
 1. **The engine's scheduled pad start** (decision 19) as a small PR into `thunder-plus/native` — the one thing between
    the grid and a sound, with `PadOutput::padEvent` as its single plug-in point. The agent cannot open or merge that
    PR, so a session can draft it and hand it over, but nothing is audible until it lands.
-2. **Clip import's app side.** The model is built; what is missing is how a file is chosen, and the app has no set
-   file of its own yet — `Perform::loadSet(path)`/`saveSet(path)` exist and are tested, but no shell or the UI calls
-   them, so there is no set folder for a relative path to be relative to. The smallest honest order is: (a) give the
-   app a set path — a `--set <file.tpset>` argument in the dev harness and the two desktop shells, `Perform::loadSet`
-   (it stops the device first), the folder = the file's parent, `starterSet()` when there is none; (b) a path field in
-   the grid's footer that runs `importClipAudio(&set.clip(i), setFolder, path, &why)` on the selected pad and shows
-   `why` when it fails — one `InputText` and one call, works on all three shells including the phone; (c) the polish:
-   a native dialog per shell (Win32 `GetOpenFileName`, Cocoa `NSOpenPanel`) and, on Android, a `SAF` picker through
-   JNI. Decide the "a stored file may be gone" question from decision 25's "what it costs" while doing (b), and write
-   the decision down as 26. Whatever lands needs its own test, the way `tests/test_clip_import` has one.
+2. **Clip import's app side — done on `phase1/clip-import-app` (`d567ba0`).** `--set FILE.tpset` loads a set
+   (the folder = the file's parent, `starterSet()` without it), the grid's footer imports a WAV into the pad picked
+   last and shows why a file is refused, and decision 26 answers who re-checks a stored file. What is left of this
+   slice is (c): a native dialog per shell (Win32 `GetOpenFileName`, Cocoa `NSOpenPanel`) and, on Android, a `SAF`
+   picker through JNI — plus a Save action for the set, since an import changes the open set only (`saveSet` is still
+   not wired to a button).
 3. **The phase 1 reviews** (`docs/PR-PHASE-1.md`, six branches now): the session core first, the three review fixes
    independently after it, then `phase1/host-session` and `phase1/clip-import` in either order.
 4. **The mixer and crossfader UI**, then the Fold's touch results for the grid and the Android input decision.
@@ -90,13 +88,17 @@ looks like a bug the first time:
   be added there too, or CI's Android job is the first to notice.
 - **A file's length belongs to `importClipAudio()`**: do not write `clip.frames` or `clip.audio` by hand, and do not
   parse a file in the UI — the model reads headers, the UI only shows what the set says.
+- **Never edit a clip in the open set in place.** The launcher reads the set on the audio thread (a loop's length, a
+  clip's quantize), so the footer imports into a copy and `Perform::setSet` adopts it — which stops and restarts the
+  audio, as loading a set does. An import also changes the open set only: nothing saves it back to the `--set` file
+  yet, so a restart re-opens the file as it was.
 
 ## Now
 
 | Phase | Content | Percent complete | State |
 |---|---|---|---|
 | 0 | Repo reset, submodule, architecture doc, native UI, CI, test tone on 3 platforms | **100%** (review pending) | Reset, submodule, native app (Dear ImGui, no web view), tests and CI are pushed and CI is green on Linux/Windows/macOS; the tone is measured on Linux, the Windows and Mac apps pass their own self-test in CI, the phone needs the Fold |
-| 1 | Grid, scenes, launch quantization, mixer, crossfader, audio clips | **40%** | `phase1/session-core` + `phase1/host-session`: the set model and `.tpset`, the transport, the launch scheduler and the grid, all on the audio clock with exact-frame tests and a pad seam for the engine. `phase1/clip-import`: a clip's length read from a real audio file (decision 25). A clip is not audible yet (engine PR, decision 19); the app's way to choose a file, the mixer and the Fold's touch input are next |
+| 1 | Grid, scenes, launch quantization, mixer, crossfader, audio clips | **45%** | `phase1/session-core` + `phase1/host-session`: the set model and `.tpset`, the transport, the launch scheduler and the grid, all on the audio clock with exact-frame tests and a pad seam for the engine. `phase1/clip-import`: a clip's length read from a real audio file (decision 25). `phase1/clip-import-app`: the app opens a `.tpset` and imports a WAV into the pad picked last (decision 26). A clip is not audible yet (engine PR, decision 19); a native file dialog / Android SAF, a set Save action, the mixer and the Fold's touch input are next |
 | 2 | Stretch, tempo detection, warp markers, clip editor | 0% | — |
 | 3 | DJ EQ/filter, sends/returns, FX, cue output | 0% | — |
 | 4 | MIDI Learn, controller profiles | 0% | — |
@@ -194,16 +196,29 @@ looks like a bug the first time:
   done: nothing in the app chooses a file yet, so the grid still opens `starterSet()`'s audio-less clips, and nothing
   is audible (decision 19).
 
+- **`phase1/clip-import-app` (phase 1, the app's side of clip import; decision 26).** `--set FILE.tpset` in
+  `thunder_perform_dev`, `thunder_perform_shot` and both desktop shells loads the set through `Perform::loadSet`
+  (the audio stops first), keeps the file's folder as the base a set's stored audio paths resolve against, and opens
+  `starterSet()` without the flag. The grid has an import footer: pressing a pad picks it (a white hairline), the path
+  field and its IMPORT button run `importClipAudio()` on the clip with the set folder — on a copy of the set that
+  `Perform::setSet` adopts, because the launcher reads the set on the audio thread — and a refusal's reason appears in
+  the state line. Decision 26: the footer re-checks a stored file once per selection or stored-path change, never per
+  frame and never on the audio path, and the import re-reads the header, so the footer's cached answer can never let a
+  bad file in. `setFolderFor()`/`resolveSetPath()` live next to `setRelativePath()` in `app/session/audiofile`.
+  `tests/test_clip_import` covers both path helpers (62 checks); `tests/test_ui` writes a real WAV and `.tpset` and
+  drives load → pick with a mouse press → import → a missing file → a pad with no clip (55 checks); `ctest` 10/10 on
+  Linux and in a comma locale. Not done: a native dialog per shell, the Android `SAF` picker, and a Save action (the
+  import changes the open set only; `saveSet` is not wired to a button yet).
+
 ## Next
 
 1. The engine's scheduled pad start as a small PR into `thunder-plus/native` (`docs/DECISIONS.md` 19) — the one thing
    between the grid and a sound. `PadOutput::padEvent` is the single place it plugs in.
-2. The phase 1 reviews: `docs/PR-PHASE-1.md` names the six branches and their order; #1–#4 merge independently of
-   #5 and #6.
-3. Clip import's app side: the model reads a WAV header into a clip's `audio`, `frames` and `rate`
-   (`phase1/clip-import`), so what is left is a set path for the app (it has never opened a `.tpset`), a way to choose a
-   file, and a native dialog later — the order is in "Picking up tomorrow", step 2. Then the mixer and crossfader UI,
-   then the Fold's touch results for the grid and the Android input decision.
+2. The phase 1 reviews: `docs/PR-PHASE-1.md` names the seven branches and their order; #1–#4 merge independently of
+   #5, #6 and #7.
+3. Clip import's app side is done through the grid's footer (`phase1/clip-import-app`); what is left of that slice is
+   a native dialog per desktop shell and the Android `SAF` picker, plus a Save action for the imported set. Then the
+   mixer and crossfader UI, then the Fold's touch results for the grid and the Android input decision.
 4. Review phase 0 (branches above, into `dev` in that order; `phase0/review-fixes` goes after `phase0/native-ui`,
    since it is the phase 0 code the review was about, and `phase1/session-core` after both). Every finding has now been
    acted on; #11, #12 and the rest of the second pass live in the platform shells, which this workspace cannot
@@ -228,10 +243,11 @@ looks like a bug the first time:
 - **CI on the lower branches**: `ci.yml` arrives with `phase0/ci`, so the two PRs under it will show no checks at all
   (no workflow in their trees, and `dev` has none for `pull_request`); they are stacked and the green run on
   `phase0/ci` builds the same host, audio and test code. Expected, not a failure.
-- **How a clip file is chosen, and whether a set re-checks one**: decision 25 stores the length a file had when it
-  was imported, so a replaced or moved file leaves a stale length until it is imported again. Deciding who checks that
-  (the mixer slice, a "relink" action, or an open-time scan of every clip) is a product call, not an implementation
-  detail, and the next session should not invent it.
+- **How a clip's file is chosen, and whether a set re-checks one**: decided as 26 on `phase1/clip-import-app` — the
+  app has a `--set` path, the grid's footer types a path and imports it, and the stored file is re-checked only there,
+  once per selection, never per frame or on the audio path. What is still a product call for Matt is the polish: a
+  native file dialog per desktop shell, the Android `SAF` picker, and a Save action for the set (the import changes the
+  open set only today).
 - **Review of the UI choice**: the app is native (Dear ImGui) rather than web views like the native port
   (`docs/DECISIONS.md` item 15). If the reviewer wants platform-native widgets instead, that is a phase 0 decision to
   reopen, not a phase 1 detail.
