@@ -51,4 +51,7 @@ Do not use (the plan names them): aubio, Rubber Band, Essentia, QM-DSP, BTrack.
 3. Re-read `thunder-plus/THIRD_PARTY_NOTICES.md` at the submodule pin; it is the engine's own inventory and it moves
    with the pin.
 4. Keep the WebView2 SDK licence text with the Windows build.
-5. Fonts and skins: Thunder Plus's fonts are OFL (checked there); any new skin asset needs its licence here.
+5. Fonts and skins: Thunder Plus's fonts are OFL (checked there). This app bundles JetBrains Mono (Regular and
+   Bold, converted from the engine submodule's `fonts/` copies) under `app/fonts/` with its OFL 1.1 licence, and
+   embeds it in the binary; OFL fonts may ship with software of any licence and may not be sold by themselves.
+   Any further skin asset needs its licence recorded here.

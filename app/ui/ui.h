@@ -28,9 +28,10 @@ class HostCore;
 
 namespace ui {
 
-// The window's background, #14161A: the style's window colour, and the colour every shell clears its framebuffer to
-// before ImGui draws. One value for the whole app, not a copy of three floats in each renderer.
-inline constexpr float kBackground[3] = {0.078f, 0.086f, 0.102f};
+// The window's background, the IDM Pink & Green skin's paper (#E9E8E3): the style's window colour, and the colour
+// every shell clears its framebuffer to before ImGui draws. One value for the whole app, not a copy of three floats
+// in each renderer.
+inline constexpr float kBackground[3] = {0.9137f, 0.9098f, 0.8902f};
 
 // The tempo range is the session's (`tp::session::kMinBpm`/`kMaxBpm`, 20 .. 400 BPM, in session/transport.h): one pair
 // of constants for a `.tpset`, the transport and this window. The UI used to clamp 40 .. 240 and offer those, so it

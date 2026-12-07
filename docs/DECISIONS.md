@@ -466,3 +466,37 @@ while the footer is showing it as present and the footer keeps saying "present" 
 path changes. The import still refuses it, and the next selection re-checks — this is bounded by one click, not by a
 frame, and it is why the import never trusts the footer's check. A replaced file that kept the same length and rate
 still plays as the old one until it is re-imported; that is decision 25's accepted cost and is unchanged.
+
+## 27. The app wears Thunder Plus's IDM Pink & Green skin, and its font travels inside the binary
+
+**Decision.** The whole interface is drawn in Thunder Plus's **IDM Pink & Green** skin (`data-skin="idmpg"` in
+`thunder-plus/index.html`), not the default Minimal skin and not a new look of our own:
+
+- **Tokens, from the skin's own CSS.** Paper `#e9e8e3`, panel `#f2f1ec`, second panel `#dddcd5`, ink `#141414`,
+  muted `#505050`, dim `#bdbcb6`, inverse `#ffffff`; accents pink `#ff2d8a` (the skin's orange/red role: play, hot,
+  alert, the caret) and green `#1f9e5a` (its blue/bus role, reserved). One 1px ink line, no radius, no shadow, no
+  gradient, no glow: `WindowRounding`, `FrameRounding`, `GrabRounding` are 0, `FrameBorderSize` and `ChildBorderSize`
+  are 1, and every drawn rectangle takes the default corner.
+- **The states say what the skin says.** Playing pads and the running transport are pink with ink type (the skin's
+  `.tpon`); queued pads are the same pink at a quarter alpha; idle pads are panel on paper with an ink hairline; empty
+  cells are the dim hairline; a clip's own colour stays as a top bar. The meter runs ink and turns pink past three
+  quarters; its peak tick is pink. Selection is a 2px pink outline.
+- **Errors are a pink block and ink words.** The skin's alert colour is the same pink it uses for play, and pink on
+  paper is not readable as small type, so an error line draws a small pink block followed by ink text instead of
+  colouring the words.
+- **The font is bundled, not looked up.** The skin is set in JetBrains Mono everywhere (`--font` and `--mono` are the
+  same face). No platform ships it by default, so `app/fonts/` carries Regular and Bold (converted from the woff2
+  copies in the engine submodule's `fonts/`, OFL 1.1, licence alongside), and `cmake/embed_fonts.cmake` embeds the
+  TTFs into the binary at configure time. `AddFontFromMemoryTTF` is told the atlas does not own the static arrays.
+  Every target — Windows, macOS, Linux, Android, the shot tool and the tests — draws the same glyphs with no runtime
+  file and no platform asset pipeline.
+
+**Why.** The plan says "reuse the Thunder Plus skins (the IDM skins are the defaults)". The skin is a set of values,
+not an image: keeping the exact tokens is what makes the two apps read as siblings. Bundling the font is the only way
+to honour the skin on four platforms whose system fonts differ, and embedding it in the binary avoids inventing a
+per-platform asset lookup (the Android app is a NativeActivity with no assets at all).
+
+**What it costs.** About 0.5 MB in the binary for the two static font arrays. The wordmark's letterspacing (the
+skin's `.08em`) has no ImGui equivalent and is left out; the pink caret after the wordmark stands in for the skin's
+brand accent. Green is in the palette but no control needs a second accent yet — the first will be the mixer's
+edit/bus language, so the pair stays defined in one place.

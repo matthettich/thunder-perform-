@@ -7,14 +7,23 @@ grid on the audio clock, and now a clip's length read from its own file** (`phas
 scheduled pad start is the open PR — and the app now opens a `.tpset` and imports a WAV into a picked pad
 (`phase1/clip-import-app`, decision 26), so a clip's length can come from a file a person chose.
 
+**The skin (this branch, `phase1/idm-pg-skin`).** The whole UI now wears Thunder Plus's IDM Pink & Green skin
+(`data-skin="idmpg"`): paper `#e9e8e3`, panels `#f2f1ec`/`#dddcd5`, ink `#141414`, pink `#ff2d8a` for playing/hot and
+green `#1f9e5a` reserved; square corners, 1px ink lines, no shadows or gradients; JetBrains Mono everywhere, bundled
+in `app/fonts/` (OFL) and embedded in the binary at build time (`cmake/embed_fonts.cmake`). Playing pads and the
+running transport are pink with ink type; the meter runs ink and turns pink; errors are a pink block and ink words.
+Decision 27 has the mapping and what it costs. `ctest` 10/10 on Linux; the shot tool renders the new skin at
+1280x800 and at the Fold's 344-wide cover (`docs/images/ui-idm-pink-green.png`).
+
 **Picking this up in a new session?** Read "Picking up tomorrow" first: it names the branches, the commits, the
 checks, the gotchas that cost time and the next slice in order. The full history is under **Done**.
 
 ## Picking up tomorrow (last session: 7 Dec 2026, latest)
 
-**Where the work is.** Three phase 1 branches hold everything, all pushed: `phase1/host-session` at `6f8d19d` (the
-grid on the audio clock), `phase1/clip-import` at `57258e7` (a clip's length from its file), and
-`phase1/clip-import-app` at `d567ba0` (the app's set path and import footer, on top of it). Under them:
+**Where the work is.** Four phase 1 branches hold everything, all pushed: `phase1/host-session` at `6f8d19d` (the
+grid on the audio clock), `phase1/clip-import` at `57258e7` (a clip's length from its file),
+`phase1/clip-import-app` at `d567ba0` (the app's set path and import footer, on top of it), and
+`phase1/idm-pg-skin` on top of that (the IDM Pink & Green skin, decision 27; take its tip). Under them:
 `phase1/session-core` (`90bc4eb`) and the phase 0 branches (decision 16). Nothing is merged, and the agent cannot
 merge: one item per branch, PRs into `dev` only, no force-push. The working tree is clean. In a new workspace,
 `git fetch origin` and start from `phase1/clip-import-app` — it holds everything the others do.

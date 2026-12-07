@@ -81,11 +81,29 @@ target_link_libraries(tp_perform PUBLIC tp_host tp_session)
 target_compile_features(tp_perform PUBLIC cxx_std_17)
 tp_warnings(tp_perform)
 
+# ---- The bundled font (IDM Pink & Green is set in JetBrains Mono; OFL, see fonts/README.md) ----------------------
+# Embedded at configure time, so no platform needs a font file at runtime: one code path on Windows, macOS, Linux and
+# Android. The generated header is picked up by tp_ui only.
+set(TP_FONT_GEN "${CMAKE_CURRENT_BINARY_DIR}/generated")
+file(MAKE_DIRECTORY "${TP_FONT_GEN}")
+add_custom_command(OUTPUT "${TP_FONT_GEN}/tp_font_regular.h"
+  COMMAND "${CMAKE_COMMAND}" -DINPUT="${CMAKE_CURRENT_SOURCE_DIR}/fonts/JetBrainsMono-Regular.ttf"
+          -DSYMBOL=tp_font_jetbrains_mono_regular -DOUT="${TP_FONT_GEN}/tp_font_regular.h"
+          -P "${CMAKE_CURRENT_SOURCE_DIR}/../cmake/embed_fonts.cmake"
+  DEPENDS fonts/JetBrainsMono-Regular.ttf "${CMAKE_CURRENT_SOURCE_DIR}/../cmake/embed_fonts.cmake")
+add_custom_command(OUTPUT "${TP_FONT_GEN}/tp_font_bold.h"
+  COMMAND "${CMAKE_COMMAND}" -DINPUT="${CMAKE_CURRENT_SOURCE_DIR}/fonts/JetBrainsMono-Bold.ttf"
+          -DSYMBOL=tp_font_jetbrains_mono_bold -DOUT="${TP_FONT_GEN}/tp_font_bold.h"
+          -P "${CMAKE_CURRENT_SOURCE_DIR}/../cmake/embed_fonts.cmake"
+  DEPENDS fonts/JetBrainsMono-Bold.ttf "${CMAKE_CURRENT_SOURCE_DIR}/../cmake/embed_fonts.cmake")
+add_custom_target(tp_fonts DEPENDS "${TP_FONT_GEN}/tp_font_regular.h" "${TP_FONT_GEN}/tp_font_bold.h")
+
 # ---- The interface: Dear ImGui (MIT) and one UI file for all three targets ---------------------------------------
 include("${CMAKE_CURRENT_SOURCE_DIR}/../cmake/imgui.cmake")
 
 add_library(tp_ui STATIC ui/ui.cpp)
-target_include_directories(tp_ui PUBLIC ui)
+add_dependencies(tp_ui tp_fonts)
+target_include_directories(tp_ui PUBLIC ui PRIVATE ${TP_FONT_GEN})
 target_link_libraries(tp_ui PUBLIC tp_perform tp_imgui)
 target_compile_features(tp_ui PUBLIC cxx_std_17)
 tp_warnings(tp_ui)
@@ -133,3 +151,4 @@ if(APPLE AND THUNDER_BUILD_SHELLS)
     MACOSX_BUNDLE_BUNDLE_VERSION "${TP_APP_VERSION_STRING}"
     MACOSX_BUNDLE_INFO_STRING "Thunder Perform (phase 0 shell, unsigned)")
 endif()
+

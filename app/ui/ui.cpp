@@ -14,11 +14,14 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <cctype>
 
 #include "host.h"
 #include "imgui.h"
 #include "audiofile.h"   // importClipAudio, resolveSetPath: the footer's one call and its stored-file check
 #include "transport.h"   // tp::session::kMinBpm/kMaxBpm: the whole app's one tempo range
+#include "tp_font_regular.h"   // embedded at build time (see cmake/embed_fonts.cmake)
+#include "tp_font_bold.h"
 
 namespace tp {
 namespace ui {
@@ -43,87 +46,102 @@ bool fileExists(const char* path) {
   return true;
 }
 
-// The system's own UI font, so the app looks like the platform without shipping a font file. The first one that
-// opens wins; with none of them the built-in bitmap font is used (readable, not pretty).
-const char* const kFonts[] = {
-#if defined(_WIN32)
-    "C:\\Windows\\Fonts\\segoeui.ttf",
-    "C:\\Windows\\Fonts\\arial.ttf",
-#elif defined(__APPLE__)
-    "/System/Library/Fonts/SFNS.ttf",
-    "/System/Library/Fonts/SFNSDisplay.ttf",
-    "/System/Library/Fonts/Supplemental/Arial.ttf",
-    "/System/Library/Fonts/Helvetica.ttc",
-#elif defined(__ANDROID__)
-    "/system/fonts/Roboto-Regular.ttf",
-    "/system/fonts/Roboto-Medium.ttf",
-    "/system/fonts/DroidSans.ttf",
-#else
-    "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-    "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
-#endif
-    nullptr,
-};
-
-ImFont* loadFont(float pixels) {
-  for (int i = 0; kFonts[i]; i++) {
-    if (!fileExists(kFonts[i])) continue;
-    ImFontConfig cfg;
-    cfg.OversampleH = 2;
-    cfg.OversampleV = 2;
-    cfg.PixelSnapH = true;
-    if (ImFont* f = ImGui::GetIO().Fonts->AddFontFromFileTTF(kFonts[i], pixels, &cfg)) return f;
-  }
+// The IDM Pink & Green skin is set in JetBrains Mono on every platform, so the font travels with the app: the two
+// TTFs are embedded in the binary (cmake/embed_fonts.cmake) and nothing is read from the filesystem at runtime. The
+// atlas keeps our copies' ownership (FontDataOwnedByAtlas stays false), since they are static storage.
+ImFont* loadFont(const unsigned char* data, unsigned int size, float pixels) {
   ImFontConfig cfg;
-  cfg.SizePixels = pixels;
-  return ImGui::GetIO().Fonts->AddFontDefault(&cfg);
+  cfg.OversampleH = 2;
+  cfg.OversampleV = 2;
+  cfg.PixelSnapH = true;
+  cfg.FontDataOwnedByAtlas = false;
+  return ImGui::GetIO().Fonts->AddFontFromMemoryTTF(const_cast<unsigned char*>(data), static_cast<int>(size), pixels,
+                                                     &cfg);
 }
 
+// The IDM Pink & Green skin, ported from Thunder Plus (thunder-plus/index.html, [data-skin="idmpg"], built on the
+// shared "term" base and the IDM paper): paper #e9e8e3, panels #f2f1ec / #dddcd5, ink #141414, muted #505050, dim
+// #bdbcb6; pink #ff2d8a is the accent (play, hot, alert) and green #1f9e5a the second accent (edit, bus). Everything
+// square, 1px ink lines, flat fills — the skin has no radii, shadows, gradients or glows.
 void applyStyle() {
-  ImGui::StyleColorsDark();
+  ImGui::StyleColorsLight();
   ImGuiStyle& s = ImGui::GetStyle();
   s.WindowRounding = 0.0f;
+  s.ChildRounding = 0.0f;
+  s.PopupRounding = 0.0f;
+  s.GrabRounding = 0.0f;
+  s.ScrollbarRounding = 0.0f;
+  s.FrameRounding = 0.0f;
   s.WindowBorderSize = 0.0f;
-  s.ChildBorderSize = 0.0f;
-  s.FrameRounding = S(6);
-  s.GrabRounding = S(6);
+  s.ChildBorderSize = S(1);
+  s.PopupBorderSize = S(1);
+  s.FrameBorderSize = S(1);
   s.ScrollbarSize = S(12);
   s.ItemSpacing = ImVec2(S(10), S(10));
-  s.FramePadding = ImVec2(S(12), S(10));
+  s.FramePadding = ImVec2(S(12), S(9));
   s.WindowPadding = ImVec2(S(20), S(18));
 
   ImVec4* c = s.Colors;
-  c[ImGuiCol_WindowBg] = ImVec4(kBackground[0], kBackground[1], kBackground[2], 1.00f);   // #14161A
-  c[ImGuiCol_Text] = ImVec4(0.906f, 0.914f, 0.933f, 1.00f);       // #E7E9EE
-  c[ImGuiCol_TextDisabled] = ImVec4(0.478f, 0.510f, 0.565f, 1.00f);  // #7A8290
-  c[ImGuiCol_Separator] = ImVec4(0.149f, 0.165f, 0.196f, 1.00f);
-  c[ImGuiCol_FrameBg] = ImVec4(0.133f, 0.149f, 0.180f, 1.00f);    // #22262E
-  c[ImGuiCol_FrameBgHovered] = ImVec4(0.169f, 0.192f, 0.231f, 1.00f);
-  c[ImGuiCol_FrameBgActive] = ImVec4(0.200f, 0.227f, 0.275f, 1.00f);
-  c[ImGuiCol_Button] = ImVec4(0.149f, 0.165f, 0.200f, 1.00f);
-  c[ImGuiCol_ButtonHovered] = ImVec4(0.184f, 0.208f, 0.255f, 1.00f);
-  c[ImGuiCol_ButtonActive] = ImVec4(0.227f, 0.255f, 0.314f, 1.00f);
-  c[ImGuiCol_SliderGrab] = ImVec4(1.000f, 0.690f, 0.125f, 1.00f);  // #FFB020
-  c[ImGuiCol_SliderGrabActive] = ImVec4(1.000f, 0.760f, 0.300f, 1.00f);
-  c[ImGuiCol_CheckMark] = ImVec4(1.000f, 0.690f, 0.125f, 1.00f);
+  c[ImGuiCol_WindowBg] = ImVec4(0.9137f, 0.9098f, 0.8902f, 1.00f);   // paper #E9E8E3
+  c[ImGuiCol_ChildBg] = ImVec4(0.0f, 0.0f, 0.0f, 0.0f);               // bands draw their own fills
+  c[ImGuiCol_PopupBg] = ImVec4(0.9490f, 0.9451f, 0.9255f, 1.00f);    // panel #F2F1EC
+  c[ImGuiCol_Text] = ImVec4(0.0784f, 0.0784f, 0.0784f, 1.00f);       // ink #141414
+  c[ImGuiCol_TextDisabled] = ImVec4(0.3137f, 0.3137f, 0.3137f, 1.00f);  // muted #505050
+  c[ImGuiCol_Separator] = ImVec4(0.0784f, 0.0784f, 0.0784f, 1.00f);   // ink: the 1 px band rule
+  c[ImGuiCol_Border] = ImVec4(0.0784f, 0.0784f, 0.0784f, 1.00f);      // ink
+  c[ImGuiCol_FrameBg] = ImVec4(0.9490f, 0.9451f, 0.9255f, 1.00f);    // panel #F2F1EC
+  c[ImGuiCol_FrameBgHovered] = ImVec4(0.867f, 0.863f, 0.835f, 1.00f); // panel2 #DDDCD5
+  c[ImGuiCol_FrameBgActive] = ImVec4(0.820f, 0.815f, 0.788f, 1.00f);  // a deeper panel2
+  c[ImGuiCol_Button] = ImVec4(0.9490f, 0.9451f, 0.9255f, 1.00f);     // panel
+  c[ImGuiCol_ButtonHovered] = ImVec4(0.867f, 0.863f, 0.835f, 1.00f); // panel2
+  c[ImGuiCol_ButtonActive] = ImVec4(0.831f, 0.820f, 0.792f, 1.00f);   // deeper panel2
+  c[ImGuiCol_SliderGrab] = ImVec4(0.0784f, 0.0784f, 0.0784f, 1.00f);  // ink rectangle, per the skin's rails
+  c[ImGuiCol_SliderGrabActive] = ImVec4(1.000f, 0.176f, 0.541f, 1.00f);   // pink #FF2D8A
+  c[ImGuiCol_CheckMark] = ImVec4(0.0784f, 0.0784f, 0.0784f, 1.00f);   // ink tick on the inv panel
+  c[ImGuiCol_Header] = ImVec4(0.867f, 0.863f, 0.835f, 1.00f);         // panel2
+  c[ImGuiCol_HeaderHovered] = ImVec4(0.820f, 0.815f, 0.788f, 1.00f);
+  c[ImGuiCol_HeaderActive] = ImVec4(0.0784f, 0.0784f, 0.0784f, 1.00f);// ink fill, the skin's "on"
+  c[ImGuiCol_ScrollbarBg] = ImVec4(0.9137f, 0.9098f, 0.8902f, 1.00f); // paper
+  c[ImGuiCol_ScrollbarGrab] = ImVec4(0.7412f, 0.7373f, 0.7140f, 1.00f);  // dim #BDBCB6
+  c[ImGuiCol_ScrollbarGrabHovered] = ImVec4(0.3137f, 0.3137f, 0.3137f, 1.00f);  // muted
+  c[ImGuiCol_ScrollbarGrabActive] = ImVec4(0.0784f, 0.0784f, 0.0784f, 1.00f);   // ink
+  c[ImGuiCol_ResizeGrip] = ImVec4(0.0f, 0.0f, 0.0f, 0.0f);
+  c[ImGuiCol_ResizeGripHovered] = ImVec4(1.0f, 0.176f, 0.541f, 0.60f);
+  c[ImGuiCol_ResizeGripActive] = ImVec4(1.0f, 0.176f, 0.541f, 0.90f);
+  c[ImGuiCol_NavHighlight] = ImVec4(1.0f, 0.176f, 0.541f, 1.0f);      // pink
+  c[ImGuiCol_ModalWindowDimBg] = ImVec4(0.078f, 0.078f, 0.078f, 0.45f);
 }
 
-const ImU32 kPadIdle = IM_COL32(38, 42, 51, 255);
-const ImU32 kPadHover = IM_COL32(47, 53, 65, 255);
-const ImU32 kPadPlaying = IM_COL32(255, 176, 32, 255);
-const ImU32 kInk = IM_COL32(18, 20, 25, 255);
-const ImU32 kEdge = IM_COL32(90, 96, 110, 255);
-const ImU32 kMeterBg = IM_COL32(30, 33, 40, 255);
-const ImU32 kMeterFill = IM_COL32(120, 220, 140, 255);
-const ImU32 kMeterHold = IM_COL32(255, 176, 32, 255);
-const ImU32 kText = IM_COL32(230, 233, 238, 255);
-const ImU32 kTextDim = IM_COL32(122, 130, 144, 255);
-const ImVec4 kErrorText(1.0f, 0.45f, 0.40f, 1.0f);   // the state line's and the error text's red
+// The skin's palette as draw-list colours. Panel is the raised fill (paper is the window itself), ink the one line
+// and text colour, dim the quiet hairline, pink the hot state (play, hot meter, selection, the caret).
+const ImU32 kPanel = IM_COL32(0xF2, 0xF1, 0xEC, 255);
+const ImU32 kPanel2 = IM_COL32(0xDD, 0xDC, 0xD5, 255);
+const ImU32 kInk = IM_COL32(0x14, 0x14, 0x14, 255);
+const ImU32 kMuted = IM_COL32(0x50, 0x50, 0x50, 255);
+const ImU32 kDim = IM_COL32(0xBD, 0xBC, 0xB6, 255);
+const ImU32 kPink = IM_COL32(0xFF, 0x2D, 0x8A, 255);
+const ImVec4 kInkV(0.0784f, 0.0784f, 0.0784f, 1.0f);   // ink as ImVec4, for text pushes
 
-// A clip's own colour (`#rrggbb` in the set) at an alpha. Anything unreadable falls back to the accent, so a clip a
-// person typed by hand can never make a pad invisible.
+// An error line, the skin's way: a pink block and ink words (pink on paper is the skin's alert fill, but it is not
+// readable as small type).
+void errorLine(ImDrawList* dl, float width, const std::string& msg) {
+  const float lh = ImGui::GetTextLineHeight();
+  const ImVec2 p = ImGui::GetCursorScreenPos();
+  const float b = lh * 0.72f;
+  dl->AddRectFilled(ImVec2(p.x, p.y + (lh - b) * 0.5f), ImVec2(p.x + b, p.y + (lh + b) * 0.5f), kPink);
+  ImGui::Dummy(ImVec2(b + S(6), lh));
+  ImGui::SameLine(0.0f, 0.0f);
+  ImGui::PushStyleColor(ImGuiCol_Text, kInkV);
+  ImGui::PushTextWrapPos(p.x + width);
+  ImGui::TextUnformatted(msg.c_str());
+  ImGui::PopTextWrapPos();
+  ImGui::PopStyleColor();
+}
+
+// A clip's own colour (`#rrggbb` in the set) at an alpha. Anything unreadable falls back to the skin's dim tone, so
+// a clip a person typed by hand can never make a pad invisible.
 ImU32 hexColor(const std::string& text, int alpha) {
-  unsigned r = 0x40, g = 0x46, b = 0x52;
+  unsigned r = 0xBD, g = 0xBC, b = 0xB6;
   if (text.size() == 7 && text[0] == '#') {
     char* end = nullptr;
     const unsigned long v = std::strtoul(text.c_str() + 1, &end, 16);
@@ -170,8 +188,8 @@ void init(const Display& display) {
   // two must not be multiplied together (review finding #1 — that asked for 15 d^2 px and drew text d times too big
   // on Windows and Android).
   const float density = std::max(1.0f, display.d);
-  gFont = loadFont(15.0f * density);
-  gBig = loadFont(27.0f * density);
+  gFont = loadFont(tp_font_jetbrains_mono_regular, tp_font_jetbrains_mono_regularSize, 15.0f * density);
+  gBig = loadFont(tp_font_jetbrains_mono_bold, tp_font_jetbrains_mono_boldSize, 27.0f * density);
   if (display.unitsArePixels) {
     io.FontGlobalScale = 1.0f;
   } else {
@@ -390,13 +408,18 @@ void Ui::frame() {
   const float bodySize = gFont->FontSize * io.FontGlobalScale;
   const float smallSize = bodySize * 0.82f;
 
-  // ---- header
+  // ---- header: the wordmark in the skin's mono, with its terminal caret in pink
   {
     ImGui::PushFont(gBig);
     ImGui::TextUnformatted("THUNDER PERFORM");
+    const ImVec2 markEnd = ImGui::GetItemRectMax();
+    const float caretH = (markEnd.y - ImGui::GetItemRectMin().y) * 0.78f;
+    dl->AddRectFilled(ImVec2(markEnd.x + S(8), markEnd.y - caretH),
+                      ImVec2(markEnd.x + S(8) + caretH * 0.62f, markEnd.y), kPink);
     ImGui::PopFont();
-    const std::string sub = std::string("a native clip launcher  ·  phase 1  ·  ") + gDisplay.platform +
-                            "  ·  engine " + host_.options().enginePin;
+    std::string sub = std::string("A NATIVE CLIP LAUNCHER  ·  PHASE 1  ·  ") + gDisplay.platform +
+                      "  ·  ENGINE " + host_.options().enginePin;
+    for (char& ch : sub) ch = (char)std::toupper((unsigned char)ch);
     ImGui::TextDisabled("%s", sub.c_str());
     ImGui::Dummy(ImVec2(0, S(4)));
     ImGui::Separator();
@@ -407,15 +430,17 @@ void Ui::frame() {
   {
     const bool playing = perform_.playing();
     const float bh = S(46);
-    ImGui::PushStyleColor(ImGuiCol_Button, playing ? ImVec4(1.0f, 0.69f, 0.125f, 1.0f) : ImVec4(0.149f, 0.165f, 0.200f, 1.0f));
-    // The playing button is the accent, with dark ink on it; the stopped one is a plain button.
-    ImGui::PushStyleColor(ImGuiCol_Text, playing ? ImVec4(0.07f, 0.08f, 0.10f, 1.0f)
-                                                 : ImVec4(0.906f, 0.914f, 0.933f, 1.0f));
+    ImGui::PushStyleColor(ImGuiCol_Button,
+                          playing ? ImVec4(1.0f, 0.176f, 0.541f, 1.0f) : ImVec4(0.949f, 0.945f, 0.925f, 1.0f));
+    // Playing is the skin's hot pink with ink on it; stopped is a panel button with an ink border.
+    ImGui::PushStyleColor(ImGuiCol_Text, kInkV);
+    ImGui::PushStyleColor(ImGuiCol_ButtonHovered,
+                          playing ? ImVec4(1.0f, 0.30f, 0.60f, 1.0f) : ImVec4(0.867f, 0.863f, 0.835f, 1.0f));
     if (ImGui::Button(playing ? "STOP" : "PLAY", ImVec2(S(104), bh))) {
       if (playing) stopGrid();
       else start();
     }
-    ImGui::PopStyleColor(2);
+    ImGui::PopStyleColor(3);
 
     // The bar and the beat inside it, in 4/4: where a queued launch is counting down to.
     const double beat = perform_.beat();
@@ -482,7 +507,7 @@ void Ui::frame() {
     for (int t = 0; t < tracks; t++) {
       const float x = origin.x + sceneW + gap + (float)t * (cellW + gap);
       const std::string name = fit(set.tracks[(size_t)t].name, gFont, smallSize, cellW);
-      dl->AddText(gFont, smallSize, ImVec2(x, origin.y + (headerH - smallSize) * 0.5f), kTextDim, name.c_str());
+      dl->AddText(gFont, smallSize, ImVec2(x, origin.y + (headerH - smallSize) * 0.5f), kMuted, name.c_str());
     }
 
     // Scene buttons: the row's play button, with the scene's name when the column is wide enough.
@@ -497,15 +522,16 @@ void Ui::frame() {
       ImGui::PopID();
       if (launch) perform_.launchScene(s);
 
-      dl->AddRectFilled(p, ImVec2(p.x + size.x, p.y + size.y), hovered ? kPadHover : kPadIdle, S(7));
+      dl->AddRectFilled(p, ImVec2(p.x + size.x, p.y + size.y), hovered ? kPanel2 : kPanel);
+      dl->AddRect(p, ImVec2(p.x + size.x, p.y + size.y), kInk, 0.0f, 0, S(1));
       // A play triangle, drawn rather than typed: the atlas is Latin text only.
       const float cy = p.y + size.y * 0.5f;
       const float tx = p.x + S(12), ty = size.y * 0.26f;
-      dl->AddTriangleFilled(ImVec2(tx, cy - ty), ImVec2(tx, cy + ty), ImVec2(tx + ty * 1.7f, cy), kText);
+      dl->AddTriangleFilled(ImVec2(tx, cy - ty), ImVec2(tx, cy + ty), ImVec2(tx + ty * 1.7f, cy), kInk);
       const float nameX = tx + ty * 1.7f + S(8);
       const std::string name = fit(set.scenes[(size_t)s].name, gFont, smallSize, p.x + size.x - nameX - S(6));
       if (!name.empty()) {
-        dl->AddText(gFont, smallSize, ImVec2(nameX, cy - smallSize * 0.5f), kTextDim, name.c_str());
+        dl->AddText(gFont, smallSize, ImVec2(nameX, cy - smallSize * 0.5f), kMuted, name.c_str());
       }
     }
 
@@ -527,24 +553,23 @@ void Ui::frame() {
           selectedTrack_ = t;
           selectedScene_ = s;
         }
-        if (t == selectedTrack_ && s == selectedScene_)   // a white hairline: this is the pad the footer edits
-          dl->AddRect(p, ImVec2(p.x + cellW, p.y + cellH), IM_COL32(231, 233, 238, 220), S(7), 0, S(2));
+        if (t == selectedTrack_ && s == selectedScene_)   // a pink hairline: this is the pad the footer edits
+          dl->AddRect(p, ImVec2(p.x + cellW, p.y + cellH), kPink, 0.0f, 0, S(2));
 
         const ImVec2 q(p.x + size.x, p.y + size.y);
-        const float round = S(7);
         if (cell.kind == session::CellKind::Empty) {
-          dl->AddRectFilled(p, q, hovered ? kPadIdle : kMeterBg, round);
-          dl->AddRect(p, q, IM_COL32(70, 76, 90, 255), round);
+          if (hovered) dl->AddRectFilled(p, q, kPanel);
+          dl->AddRect(p, q, kDim);
           if (activated) note("that cell is empty");
           continue;
         }
         if (cell.kind == session::CellKind::Stop) {
           // A stop slot is not an empty one: it is a cell with a job, drawn as a square in a hollow box.
-          dl->AddRectFilled(p, q, hovered ? kPadHover : kPadIdle, round);
-          dl->AddRect(p, q, kEdge, round);
+          dl->AddRectFilled(p, q, hovered ? kPanel2 : kPanel);
+          dl->AddRect(p, q, kInk);
           const float side = std::min(size.x, size.y) * 0.28f;
           dl->AddRectFilled(ImVec2(p.x + (size.x - side) * 0.5f, p.y + (size.y - side) * 0.5f),
-                            ImVec2(p.x + (size.x + side) * 0.5f, p.y + (size.y + side) * 0.5f), kText, S(2));
+                            ImVec2(p.x + (size.x + side) * 0.5f, p.y + (size.y + side) * 0.5f), kInk);
           if (activated) {
             if (perform_.stopTrack(t) < 0) note("the stop was refused");
           }
@@ -556,21 +581,22 @@ void Ui::frame() {
         const bool playing = perform_.playingClip(t) == cell.clip;
         const bool queued = perform_.trackQueued(t) && perform_.queuedClip(t) == cell.clip;
 
-        ImU32 fill = kPadIdle;
-        ImU32 ink = kText;
+        // Playing is pink with ink type, queued is pink at a whisper, everything else is panel on paper; the clip's
+        // colour is a top bar so the grid stays legible without a wall of colour.
+        ImU32 fill = kPanel;
+        ImU32 ink = kInk;
         if (playing) {
-          fill = tint;
+          fill = kPink;
           ink = kInk;
         } else if (queued) {
-          fill = hexColor(clip ? clip->color : std::string(), 70);
-          ink = kText;
+          fill = IM_COL32(0xFF, 0x2D, 0x8A, 64);
+          ink = kInk;
         } else if (hovered) {
-          fill = kPadHover;
+          fill = kPanel2;
         }
-        dl->AddRectFilled(p, q, fill, round);
-        if (queued || playing) dl->AddRect(p, q, tint, round, 0, S(2));
-        // The clip's colour, as a bar along the top: the pad is legible in a dark room without being a wall of colour.
-        if (!playing) dl->AddRectFilled(ImVec2(p.x + S(8), p.y + S(7)), ImVec2(p.x + S(8) + S(22), p.y + S(7) + S(3)), tint, S(2));
+        dl->AddRectFilled(p, q, fill);
+        dl->AddRect(p, q, kInk);
+        if (!playing) dl->AddRectFilled(ImVec2(p.x + S(8), p.y + S(6)), ImVec2(p.x + S(8) + S(22), p.y + S(6) + S(4)), tint);
 
         if (clip) {
           const std::string name = fit(clip->name, gFont, bodySize, size.x - S(16));
@@ -594,11 +620,9 @@ void Ui::frame() {
       const ImVec2 size(cellW, stopH);
       const std::string label = "STOP##" + std::to_string(t);
       ImGui::SetCursorScreenPos(p);
-      ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, S(6));
       if (ImGui::Button(label.c_str(), size)) {
         if (perform_.stopTrack(t) < 0) note("the stop was refused");
       }
-      ImGui::PopStyleVar();
     }
 
     ImGui::SetCursorScreenPos(ImVec2(origin.x, gridBottom + S(10)));
@@ -611,12 +635,12 @@ void Ui::frame() {
                                                                          : session::Cell{};
     const session::Clip* target = sel.kind == session::CellKind::Clip ? set.clip(sel.clip) : nullptr;
     if (target) {
-      ImGui::TextDisabled("import into");
+      ImGui::TextDisabled("IMPORT INTO");
       ImGui::SameLine();
       ImGui::TextUnformatted((set.tracks[(size_t)selectedTrack_].name + " / " + target->name).c_str());
     } else {
-      ImGui::TextDisabled(selectedTrack_ < 0 ? "import: press a pad to choose the clip"
-                                             : "import: that pad holds no clip");
+      ImGui::TextDisabled(selectedTrack_ < 0 ? "IMPORT: PRESS A PAD TO CHOOSE THE CLIP"
+                                             : "IMPORT: THAT PAD HOLDS NO CLIP");
     }
     if (target && !target->audio.empty()) {
       // The stored file's state, re-checked only when the selected clip (or its stored path) changes — never per
@@ -630,9 +654,7 @@ void Ui::frame() {
       if (fileCheckState_ == 1) {
         ImGui::TextDisabled("file: %s", target->audio.c_str());
       } else {
-        ImGui::PushStyleColor(ImGuiCol_Text, kErrorText);
-        ImGui::Text("file missing: %s", target->audio.c_str());
-        ImGui::PopStyleColor();
+        errorLine(dl, width, "file missing: " + target->audio);
       }
     } else if (target) {
       ImGui::TextDisabled("no file stored yet");
@@ -657,31 +679,26 @@ void Ui::frame() {
   {
     const float h = S(12);
     const ImVec2 p = ImGui::GetCursorScreenPos();
-    dl->AddRectFilled(p, ImVec2(p.x + width, p.y + h), kMeterBg, S(4));
+    dl->AddRectFilled(p, ImVec2(p.x + width, p.y + h), kPanel2);   // the rail
     const float frac = std::min(1.0f, std::max(0.0f, level_));
-    if (frac > 0.001f) dl->AddRectFilled(p, ImVec2(p.x + width * frac, p.y + h), kMeterFill, S(4));
+    if (frac > 0.001f)
+      dl->AddRectFilled(p, ImVec2(p.x + width * frac, p.y + h), frac > 0.75f ? kPink : kInk);   // ink, pink when hot
     const float holdX = p.x + width * std::min(1.0f, std::max(0.0f, hold_));
-    dl->AddLine(ImVec2(holdX, p.y), ImVec2(holdX, p.y + h), kMeterHold, S(2));
+    dl->AddLine(ImVec2(holdX, p.y), ImVec2(holdX, p.y + h), kPink, S(2));
     ImGui::Dummy(ImVec2(width, h));
   }
 
   // ---- state
   {
     if (!host_.running()) {
-      ImGui::PushStyleColor(ImGuiCol_Text, kErrorText);
-      ImGui::TextUnformatted("audio: not running");
-      ImGui::PopStyleColor();
+      errorLine(dl, width, "audio: not running");
     } else {
       ImGui::TextDisabled("audio %d Hz  ·  block %d  ·  %llu frames", host_.sampleRate(), host_.blockFrames(),
                           (unsigned long long)host_.frames());
     }
     ImGui::TextDisabled("set %s  ·  %d tracks x %d scenes  ·  %d launches", set.name.c_str(), set.trackCount(),
                         set.sceneCount(), (int)perform_.padEventsApplied());
-    if (!error_.empty()) {
-      ImGui::PushStyleColor(ImGuiCol_Text, kErrorText);
-      ImGui::TextWrapped("%s", error_.c_str());
-      ImGui::PopStyleColor();
-    }
+    if (!error_.empty()) errorLine(dl, width, error_);
   }
 
   ImGui::Dummy(ImVec2(0, S(4)));
@@ -690,8 +707,8 @@ void Ui::frame() {
 
   // ---- the log: the last commands, the last launches and the errors, newest last
   {
-    ImGui::TextDisabled("events");
-    ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.62f, 0.66f, 0.72f, 1.0f));
+    ImGui::TextDisabled("EVENTS");
+    ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.3137f, 0.3137f, 0.3137f, 1.0f));   // muted
     if (log_.empty()) ImGui::TextUnformatted("(nothing yet)");
     for (const std::string& line : log_) {
       ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + width);
