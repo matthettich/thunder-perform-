@@ -290,3 +290,23 @@ opened on the phone, sent to someone else. The grammar costs a dozen lines and i
 (no leading zeros, no `1.`, no bare exponent), which is what a file format wants. The BOM is what a Windows editor
 writes by default; refusing a whole set over three bytes would be a bad trade, and `docs/ARCHITECTURE.md` already
 calls the parser the app's own small one.
+
+## 22. The set file's numbers are rounded right: our grammar, then the vendored fast_float
+
+**Decision.** `json::parse` still checks a number against the RFC 8259 grammar byte by byte — sign, integer,
+fraction, exponent, no leading zeros, no `1.`, no bare exponent — and then hands the whole token to
+`fast_float::from_chars`, the engine submodule's vendored header (MIT/Apache-2.0/BSL-1.0,
+`thunder-plus/native/core/third_party/PINS.md`), the same routine thunder-plus's own JSON reads numbers with. It
+replaces the `std::pow` scaling of decision 21; everything else recorded there stands.
+
+**Why.** Correct rounding. A save writes a double with 17 significant digits, and 17 digits name that double and no
+other, so reading them back has to land on the same double: otherwise the set drifts a digit every time it is loaded
+and saved. Scaling the digits by hand is only close enough while a `long double` is wider than a double, which is not
+true everywhere this app runs — on MSVC `long double` is a double, so a 17-digit mantissa loses its last bits before
+the scale is applied. With the same arithmetic in a double, 22,373 of 60,000 sampled doubles came back from the
+writer's own text as a different double — a crossfader of 0.03 came back as 0.030000000000000002, a gain of -59.9
+as -59.900000000000006 — so a set saved on Windows would not survive one load. fast_float is
+correctly rounded by construction, reads bytes rather than `LC_NUMERIC`, and returns the same bits on every platform,
+which is what a file format needs. It is header-only and already in the tree for the engine's JSON, so the app adds no
+dependency and no new licence. `tests/test_session` checks that `toJson` after `fromJson` is byte for byte the
+`toJson` before it, through `saveSet` and `loadSet` too.

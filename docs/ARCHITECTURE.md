@@ -62,9 +62,11 @@ window in it:
 
 - **`Set`** (`session.h`): the performance — tempo, launch quantization, tracks and their mixer values, scenes,
   clips, and the grid that binds them. A `.tpset` is this object as JSON, written and read by the app's small parser
-  (`app/session/json.cpp`; no third-party library). The parser reads numbers off the bytes and the writer forces `.`
-  as the decimal point, so neither depends on the process locale, and a leading UTF-8 BOM is skipped. Phase 1 clips are audio without warping: a clip keeps its file's
-  frames and rate, and `lengthFrames()` is a rate conversion, not a tempo change.
+  (`app/session/json.cpp`): it checks a number against JSON's grammar itself and converts it with the engine
+  submodule's vendored fast_float, so a set loads back to the very doubles it was saved from and a save -> load ->
+  save is byte for byte the same file. The writer forces `.` as the decimal point, so neither side depends on the
+  process locale, and a leading UTF-8 BOM is skipped. Phase 1 clips are audio without warping: a clip keeps its
+  file's frames and rate, and `lengthFrames()` is a rate conversion, not a tempo change.
 - **`Transport`**: the (frame, beat) position the launcher quantizes against. The beat is derived from the frames
   since the last tempo change rather than accumulated per block, so a long set cannot drift; tempo, nudge and tap
   tempo live here.

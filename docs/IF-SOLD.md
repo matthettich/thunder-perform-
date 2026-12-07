@@ -13,7 +13,7 @@ Do not use (the plan names them): aubio, Rubber Band, Essentia, QM-DSP, BTrack.
 | Thunder Plus engine (`thunder-plus/native/core`) | Thunder's own code | yes | The submodule, unchanged. |
 | miniaudio (`io/vendor/miniaudio`) | MIT-0 / public domain | yes | The audio device on all three platforms. |
 | stb_vorbis (`native/core/third_party`, fetched at configure) | MIT / public domain | yes | The SoundFont player's decoder; part of the engine. |
-| fast_float (`native/core/third_party/fast_float`) | Apache-2.0 / MIT / BSL-1.0 | yes | The engine's number parser. |
+| fast_float (`native/core/third_party/fast_float`) | Apache-2.0 / MIT / BSL-1.0 | yes | The engine's and the set file's number parser. |
 | WebView2 SDK (Windows) + WebView2Loader.dll | Microsoft's BSD-3-Clause-like SDK licence | yes (Windows) | The loader DLL ships next to the exe; the runtime is a system component. |
 | WKWebView / WebKit, Cocoa (macOS) | Apple system frameworks | system | Not redistributed. |
 | Android WebView | system | system | Not redistributed. |
