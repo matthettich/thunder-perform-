@@ -48,12 +48,32 @@ float windowDensity(android_app* app) {
   return std::min(3.5f, std::max(1.0f, (float)dpi / 160.0f));
 }
 
+// Gives back everything EGL has acquired so far, in the order the spec asks for, and leaves the globals empty so the
+// next APP_CMD_INIT_WINDOW starts from nothing. Every failure path below calls it: without this, a half-built display
+// was leaked, and the retry re-ran eglInitialize on a display that was still live (phase 0 code review, finding #11).
+void teardownEgl() {
+  if (gDisplay != EGL_NO_DISPLAY) {
+    eglMakeCurrent(gDisplay, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+    if (gContext != EGL_NO_CONTEXT) eglDestroyContext(gDisplay, gContext);
+    if (gSurface != EGL_NO_SURFACE) eglDestroySurface(gDisplay, gSurface);
+    eglTerminate(gDisplay);
+  }
+  gDisplay = EGL_NO_DISPLAY;
+  gContext = EGL_NO_CONTEXT;
+  gSurface = EGL_NO_SURFACE;
+}
+
 void initGraphics(android_app* app) {
   if (gInitialized) return;
 
   gDisplay = eglGetDisplay(EGL_DEFAULT_DISPLAY);
-  if (gDisplay == EGL_NO_DISPLAY || eglInitialize(gDisplay, nullptr, nullptr) != EGL_TRUE) {
+  if (gDisplay == EGL_NO_DISPLAY) {
     __android_log_print(ANDROID_LOG_ERROR, kTag, "EGL: no display");
+    return;
+  }
+  if (eglInitialize(gDisplay, nullptr, nullptr) != EGL_TRUE) {
+    __android_log_print(ANDROID_LOG_ERROR, kTag, "EGL: the display did not initialise");
+    gDisplay = EGL_NO_DISPLAY;   // nothing was acquired: no eglTerminate on a display that never came up
     return;
   }
   const EGLint attributes[] = {EGL_BLUE_SIZE, 8, EGL_GREEN_SIZE, 8, EGL_RED_SIZE, 8, EGL_DEPTH_SIZE, 24,
@@ -62,6 +82,7 @@ void initGraphics(android_app* app) {
   EGLint count = 0;
   if (eglChooseConfig(gDisplay, attributes, &config, 1, &count) != EGL_TRUE || count == 0) {
     __android_log_print(ANDROID_LOG_ERROR, kTag, "EGL: no config");
+    teardownEgl();
     return;
   }
   EGLint format = 0;
@@ -74,6 +95,7 @@ void initGraphics(android_app* app) {
   if (gContext == EGL_NO_CONTEXT || gSurface == EGL_NO_SURFACE ||
       eglMakeCurrent(gDisplay, gSurface, gSurface, gContext) != EGL_TRUE) {
     __android_log_print(ANDROID_LOG_ERROR, kTag, "EGL: no context or surface");
+    teardownEgl();
     return;
   }
 
@@ -102,15 +124,7 @@ void shutdownGraphics() {
   ImGui_ImplAndroid_Shutdown();
   tp::ui::shutdown();
 
-  if (gDisplay != EGL_NO_DISPLAY) {
-    eglMakeCurrent(gDisplay, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
-    if (gContext != EGL_NO_CONTEXT) eglDestroyContext(gDisplay, gContext);
-    if (gSurface != EGL_NO_SURFACE) eglDestroySurface(gDisplay, gSurface);
-    eglTerminate(gDisplay);
-  }
-  gDisplay = EGL_NO_DISPLAY;
-  gContext = EGL_NO_CONTEXT;
-  gSurface = EGL_NO_SURFACE;
+  teardownEgl();
   gInitialized = false;
 }
 

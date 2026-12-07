@@ -210,7 +210,7 @@ void Ui::onHostStopped() {
 }
 
 void Ui::setBpm(double bpm) {
-  bpm_ = std::min(240.0, std::max(40.0, bpm));
+  bpm_ = std::min(kMaxBpm, std::max(kMinBpm, bpm));
   if (!host_.running()) return;
   char b[96];
   std::snprintf(b, sizeof b, "{\"t\":\"bpm\",\"bpm\":%d}", (int)std::lround(bpm_));
@@ -300,7 +300,7 @@ void Ui::frame() {
     ImGui::SameLine();
     int bpm = (int)std::lround(bpm_);
     ImGui::SetNextItemWidth(std::max(S(120), width - 2.0f * (bw + ImGui::GetStyle().ItemSpacing.x)));
-    if (ImGui::SliderInt("##bpm", &bpm, 40, 240, "%d BPM")) setBpm((double)bpm);
+    if (ImGui::SliderInt("##bpm", &bpm, (int)kMinBpm, (int)kMaxBpm, "%d BPM")) setBpm((double)bpm);
     ImGui::SameLine();
     if (ImGui::Button("+", ImVec2(bw, bh))) setBpm(bpm_ + 1.0);
   }

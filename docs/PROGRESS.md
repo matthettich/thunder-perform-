@@ -30,7 +30,7 @@ and not on the input spike (decision 16), so the phase 0 PRs land before this on
 | `25ee4f3` | Decisions 20–22, the session paragraph of `ARCHITECTURE.md`, the fast_float row in `IF-SOLD.md` |
 | `42ac002` | The session core is safe across threads: presses go through a bounded lock-free queue into `advance()`, the scheduler's state is audio-thread only, the grid reads an atomic view, the transport's start/stop/tempo are requests committed at the top of the block. `tests/test_session_threads` + a `tsan` CI job, and the contract is in `ARCHITECTURE.md` |
 | `e1ffff3` | Decision 23: a loop restarts at its own length (a `Retrigger`), not on the musical grid, and phase 1 does not correct the drift |
-| merge `phase0/review-fixes` | The phase 0 code-review fixes (windowed RMS, escaped report, atomic engine pointer, font atlas, Android pause) are on this branch too: `tests/test_report` joins the suite, `ctest` 8/8 |
+| merge `phase0/review-fixes` | The phase 0 code-review fixes (windowed RMS, escaped report, atomic engine pointer, font atlas, Android pause) are on this branch too: `tests/test_report` joins the suite, `ctest` 8/8. A second merge (`4a04922`) brings the shells pass: Android EGL teardown, the Windows render target, `--null-audio`, the shared tempo range |
 
 **Checks that were green at `25ee4f3`** — run the same before the next push, in this workspace:
 
@@ -120,12 +120,21 @@ both assume that is the block's start.
     UI only exchanges it; C++17 has no `fetch_max`, and the loop is the portable form). #14 (the bridge scanner tolerates
     trailing junk and could match a key inside a string value; the format's flatness is already load-bearing, so a
     comment saying so is now in `host.cpp` rather than a parser rewrite).
-  - **Not done: #11, #12** (Android EGL teardown and the Windows null render target): both are real, both need a
-    platform that cannot be built from this workspace, and the task's scope put them outside the group asked for.
-  - **Checked here:** `cmake -S . -B build-p0 && cmake --build build-p0 -j 6`, `ctest` **4/4** (the new
-    `tests/test_report` covers #4 and #13), and the RMS test proven to fail against the old denominator (`0.0429` then
-    `0.0284`, ratio 0.66). **Not verified:** any Windows, macOS or Android build or device — the font fix and the
-    Android lifecycle fix are compiled only where this workspace can compile them (`app/ui` on Linux, headless).
+  - **Second pass: the platform shells.** #11 Android's EGL setup now gives back what it has acquired on every
+    failure path (`teardownEgl()`, also used by the surface teardown) instead of leaking it and re-running
+    `eglInitialize` on a live display; on the Mac the command queue is created after the device is checked. #12 the
+    Windows frame draws only when there is a render target, `GetBuffer`/`CreateRenderTargetView` are checked, and
+    `ALLOW_MODE_SWITCH` is gone (it is for exclusive fullscreen, not a window); `--null-audio` is honoured by a
+    windowed run on both desktop shells instead of being accepted and ignored. From "smaller items": the tempo range
+    is one pair of constants (`kMinBpm`/`kMaxBpm`, 20..400 — the range the host and a `.tpset` accept, where the UI
+    used to clamp 40..240), and the Mac stops the host on `applicationWillTerminate` too, so Cmd+Q closes the device
+    and destroys the engine in that order.
+  - **Checked here:** `cmake --build build-p0 -j 6` and `ctest` **4/4** (the new `tests/test_report` covers #4 and
+    #13, and `tests/test_ui` now checks the tempo clamp at both ends), and the RMS test proven to fail against the old
+    denominator (`0.0429` then `0.0284`, ratio 0.66). **Not verified:** Windows, macOS and Android — this workspace has
+    no toolchain for them, so the shell-side fixes (#11, #12 and the second pass) are compiled nowhere yet: CI's
+    three-platform job is their first build. #9 stays rejected (the CAS loop is correct and portable) and #14 stays a
+    comment on the scanner's load-bearing flatness.
 - **`phase1/session-core` (phase 1, partial).** `app/session/`: the set model and its JSON `.tpset` file, the
   transport (tempo, nudge, tap tempo, no per-block drift) and the launch scheduler (quantize, trigger/gate/toggle/
   repeat, legato, stop slots, scenes), with `tests/test_session`, `test_transport` and `test_launcher`; `ctest` 8/8 on
@@ -133,8 +142,8 @@ both assume that is the block's start.
   the locale, and reloads to the same bytes it was saved from; a held repeat reports `Retrigger` on every line after
   its first `Launch` (decisions 16–23). It is safe across threads: presses cross into the audio callback through a
   bounded lock-free queue, the scheduler's state has one owner, and the grid reads an atomic view (`ARCHITECTURE.md`,
-  `tests/test_session_threads`, the `tsan` CI job). It carries the phase 0 code-review fixes through the merge of
-  `phase0/review-fixes` (`47341ab`). Not yet audible and not yet on the grid: no engine publication,
+  `tests/test_session_threads`, the `tsan` CI job). It carries the phase 0 code-review fixes through the merges of
+  `phase0/review-fixes` (`47341ab`, then `4a04922` with the shells pass). Not yet audible and not yet on the grid: no engine publication,
   no clip import, no touch input, and decision 23's loop flag is decided but not built.
 
 ## Next
@@ -146,8 +155,9 @@ both assume that is the block's start.
    `thunder-plus/native` (`docs/DECISIONS.md` 19), then the host wiring (pads from the set, launcher events applied at
    their frames), clip file import, and the mixer/crossfader UI.
 4. Review phase 0 (branches above, into `dev` in that order; `phase0/review-fixes` goes after `phase0/native-ui`,
-   since it is the phase 0 code the review was about, and `phase1/session-core` after both). Findings #11 (Android EGL
-   teardown) and #12 (the Windows null render target) are the ones still open.
+   since it is the phase 0 code the review was about, and `phase1/session-core` after both). Every finding has now been
+   acted on; #11, #12 and the rest of the second pass live in the platform shells, which this workspace cannot
+   compile, so the three-platform CI run is their first build.
 
 ## Blocked / needs Matt
 

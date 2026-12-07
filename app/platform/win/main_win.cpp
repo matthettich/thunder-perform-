@@ -2,10 +2,11 @@
 // host (engine + WASAPI audio) in the same process. There is no web view and no page: the UI is app/ui/ui.cpp,
 // compiled into every shell.
 //
-//   ThunderPerform.exe [--selftest [--seconds N] [--report FILE]]
+//   ThunderPerform.exe [--selftest [--seconds N] [--report FILE]] [--null-audio]
 //
 // `--selftest` is the phase 0 gate without a window: the engine's test tone through the host's audio path, then the
-// silence after it, written as JSON. CI runs it (with the null output: a runner has no sound card).
+// silence after it, written as JSON. CI runs it (with the null output: a runner has no sound card). `--null-audio`
+// without `--selftest` opens the window with the null output, for a machine with no sound card.
 #include <windows.h>
 
 #include <d3d11.h>
@@ -49,7 +50,10 @@ std::string toUtf8(const wchar_t* s) {
 }
 
 // Returns the process exit code when the command line asked for a headless run, -1 to open the window.
-int runHeadless(int argc, wchar_t** argv) {
+// `--null-audio` sets *nullAudio for either kind of run: a windowless one always uses the null output, and a windowed
+// one uses it when asked, which is what showing the UI on a machine with no sound card needs (review finding #12 noted
+// the flag used to be accepted and ignored here).
+int runHeadless(int argc, wchar_t** argv, bool* nullAudio) {
   bool selftest = false;
   double seconds = 1.0;
   std::string report;
@@ -58,7 +62,7 @@ int runHeadless(int argc, wchar_t** argv) {
     if (a == L"--selftest") {
       selftest = true;
     } else if (a == L"--null-audio") {
-      continue;   // a windowless run always uses the null output
+      *nullAudio = true;
     } else if (a == L"--seconds" && i + 1 < argc) {
       seconds = _wtof(argv[++i]);
     } else if (a == L"--report" && i + 1 < argc) {
@@ -77,7 +81,9 @@ bool createDevice(HWND hwnd) {
   sd.BufferDesc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
   sd.BufferDesc.RefreshRate.Numerator = 60;
   sd.BufferDesc.RefreshRate.Denominator = 1;
-  sd.Flags = DXGI_SWAP_CHAIN_FLAG_ALLOW_MODE_SWITCH;
+  // No DXGI_SWAP_CHAIN_FLAG_ALLOW_MODE_SWITCH: it exists for exclusive-fullscreen mode changes, and a windowed app that
+  // sets it only loses some of the fullscreen-optimisation paths (review finding #12).
+  sd.Flags = 0;
   sd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
   sd.OutputWindow = hwnd;
   sd.SampleDesc.Count = 1;
@@ -95,11 +101,11 @@ bool createDevice(HWND hwnd) {
   if (FAILED(hr)) return false;
 
   ID3D11Texture2D* back = nullptr;
-  g_swapChain->GetBuffer(0, IID_PPV_ARGS(&back));
-  if (!back) return false;
-  g_device->CreateRenderTargetView(back, nullptr, &g_target);
+  hr = g_swapChain->GetBuffer(0, IID_PPV_ARGS(&back));
+  if (FAILED(hr) || !back) return false;
+  hr = g_device->CreateRenderTargetView(back, nullptr, &g_target);
   back->Release();
-  return true;
+  return SUCCEEDED(hr) && g_target != nullptr;
 }
 
 void destroyDevice() {
@@ -133,7 +139,8 @@ LRESULT WINAPI wndProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
 int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
   int argc = 0;
   wchar_t** argv = CommandLineToArgvW(GetCommandLineW(), &argc);
-  const int headless = runHeadless(argc, argv);
+  bool nullAudio = false;
+  const int headless = runHeadless(argc, argv, &nullAudio);
   if (headless >= 0) {
     LocalFree(argv);
     return headless;
@@ -160,6 +167,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
   tp::HostOptions options;
   options.platform = TP_APP_PLATFORM;
   options.enginePin = TP_ENGINE_PIN;
+  options.nullAudio = nullAudio;
   tp::HostCore host(options);
 
   tp::ui::Display display;
@@ -210,9 +218,13 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
     ui.frame();
     ImGui::Render();
 
-    g_context->OMSetRenderTargets(1, &g_target, nullptr);
-    g_context->ClearRenderTargetView(g_target, clear);
-    ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
+    // A resize whose GetBuffer/CreateRenderTargetView failed leaves no target: drawing into null would crash, and the
+    // next WM_SIZE that does produce one clears this and draws again (review finding #12).
+    if (g_target) {
+      g_context->OMSetRenderTargets(1, &g_target, nullptr);
+      g_context->ClearRenderTargetView(g_target, clear);
+      ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
+    }
     g_swapChainOccluded = g_swapChain->Present(1, 0) == DXGI_STATUS_OCCLUDED;
   }
 
