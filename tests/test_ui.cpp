@@ -38,6 +38,41 @@ int main() {
   options.enginePin = "test";
   tp::HostCore host(options);
 
+  // ---- the display scaling (review finding #1): the atlas is points x d device pixels, once
+  // On macOS the window's coordinates are points and the framebuffer is `d` times bigger, so the atlas is built at
+  // `d` and drawn at 1/d. On Windows and Android the coordinates are already pixels, so the atlas is the coordinate
+  // size. Both want 15 px * d; multiplying S() by the density a second time asked for 15 px * d * d.
+  {
+    tp::ui::Display mac;
+    mac.d = 2.0f;
+    mac.unitsArePixels = false;
+    mac.platform = "test";
+    tp::ui::init(mac);
+    ImGuiIO& m = ImGui::GetIO();
+    m.Fonts->Build();   // the atlas carries each font's pixel size; it is known once it is built
+    check(m.FontGlobalScale == 0.5f, "a points display draws the atlas at 1/d");
+    const std::string sizes = "fonts: " + std::to_string(m.Fonts->Fonts.Size) + " -> " +
+                              std::to_string(m.Fonts->Fonts[0]->FontSize) + " px, " +
+                              std::to_string(m.Fonts->Fonts[1]->FontSize) + " px";
+    check(m.Fonts->Fonts.Size == 2 && m.Fonts->Fonts[0]->FontSize == 30.0f && m.Fonts->Fonts[1]->FontSize == 54.0f,
+          "a 15 pt body and a 27 pt heading are a 30 px and a 54 px atlas at d=2 (" + sizes + ")");
+  }
+  {
+    tp::ui::Display win;
+    win.d = 2.0f;
+    win.unitsArePixels = true;
+    win.platform = "test";
+    tp::ui::init(win);
+    ImGuiIO& w = ImGui::GetIO();
+    w.Fonts->Build();
+    check(w.FontGlobalScale == 1.0f, "a pixels display draws the atlas as it is");
+    const std::string sizes = "fonts: " + std::to_string(w.Fonts->Fonts.Size) + " -> " +
+                              std::to_string(w.Fonts->Fonts[0]->FontSize) + " px, " +
+                              std::to_string(w.Fonts->Fonts[1]->FontSize) + " px";
+    check(w.Fonts->Fonts.Size == 2 && w.Fonts->Fonts[0]->FontSize == 30.0f && w.Fonts->Fonts[1]->FontSize == 54.0f,
+          "and asks for 15 px x d, not 15 px x d x d (" + sizes + ")");
+  }
+
   tp::ui::Display display;
   display.d = 1.0f;
   display.unitsArePixels = true;
@@ -88,7 +123,13 @@ int main() {
   check(sawHello, "the host's hello line reached the log");
   check(!ui.log().empty(), "the log has the commands in it");
 
+  // ---- the host stopped underneath the UI: Android's pause destroys the engine (review finding #6)
+  ui.togglePlay();
+  check(ui.playing(), "the pad plays again before the host is stopped");
   host.stop();
+  ui.onHostStopped();
+  check(!ui.playing(), "a host stop puts the pad back to PLAY instead of a stale STOP");
+
   tp::ui::shutdown();
 
   std::printf("%s\n", failures == 0 ? "PASS" : "FAIL");

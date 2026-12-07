@@ -4,6 +4,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <thread>
 
@@ -18,6 +19,10 @@ constexpr int kScratch = 4096;   // the audio callback's own buffers: sized once
 // ---- tiny JSON reading (the bridge's messages are flat objects: "key": value) --------------------------------------
 // The engine's own event lines are produced by the core and forwarded untouched; only the UI's commands are parsed
 // here, and only their few scalar fields, so no JSON library (and no allocation-heavy parser) is needed.
+//
+// The flatness is load-bearing, not a coincidence: findKey() matches a "key" anywhere in the line, including inside a
+// string value. It is safe only because no line this scans ever holds a nested object that was not escaped first —
+// engine.post's payload arrives as an escaped string (fieldString unescapes it) and is handed to the engine untouched.
 const char* findKey(const std::string& s, const char* key) {
   const size_t n = std::strlen(key);
   for (size_t i = 0; i + n + 3 <= s.size(); i++) {
@@ -113,13 +118,14 @@ bool HostCore::start(std::string* error) {
     return false;
   }
   if (rate <= 0) rate = 48000;
-  core_ = thunder_create(rate, std::max(block_, 1));
-  if (!core_) {
+  thunder_core* core = thunder_create(rate, std::max(block_, 1));
+  if (!core) {
     out_->close();
     out_.reset();
     if (error) *error = "the engine refused to start at " + std::to_string(rate) + " Hz";
     return false;
   }
+  core_.store(core, std::memory_order_release);
   sampleRate_.store(rate, std::memory_order_release);
   frames_.store(0);
   playing_.store(false, std::memory_order_relaxed);   // a fresh engine: whatever played before is gone
@@ -137,10 +143,13 @@ void HostCore::stop() {
     out_->close();   // stops the audio thread: no callback can be in flight after this
     out_.reset();
   }
-  if (core_) {
-    thunder_destroy(core_);
-    core_ = nullptr;
-  }
+  if (thunder_core* core = core_.exchange(nullptr, std::memory_order_acq_rel)) thunder_destroy(core);
+  // The counters describe a window that no longer exists: a stopped host has rendered no frames, and `stats` after
+  // `audio.stop` must not keep reporting the last session's (review finding #16). `helloPending_` is re-armed by the
+  // next start(), where a fresh hello belongs.
+  frames_.store(0, std::memory_order_relaxed);
+  sampleRate_.store(0, std::memory_order_release);
+  resetMeters();
 }
 
 // THE AUDIO THREAD. No allocation, no locks, no I/O: the engine renders into the scratch pair, the host
@@ -150,7 +159,10 @@ void HostCore::audioCallback(float* interleaved, int frames, void* user) {
 }
 
 void HostCore::onAudio(float* interleaved, int frames) {
-  if (!core_ || frames <= 0) {
+  // One acquire load for the whole callback: the engine cannot be swapped out from under it (stop() closes the output
+  // first, which joins this thread), and reading it atomically is what makes that true by construction.
+  thunder_core* core = core_.load(std::memory_order_acquire);
+  if (!core || frames <= 0) {
     if (frames > 0) std::memset(interleaved, 0, sizeof(float) * 2 * (size_t)frames);
     return;
   }
@@ -158,7 +170,7 @@ void HostCore::onAudio(float* interleaved, int frames) {
   float pk = 0.0f;
   for (int done = 0; done < frames;) {
     const int n = std::min(frames - done, kScratch);
-    thunder_process(core_, left_.data(), right_.data(), n);
+    thunder_process(core, left_.data(), right_.data(), n);
     for (int i = 0; i < n; i++) {
       const float l = left_[i], r = right_[i];
       interleaved[2 * (done + i)] = l;
@@ -174,11 +186,22 @@ void HostCore::onAudio(float* interleaved, int frames) {
   while (pk > seen && !peak_.compare_exchange_weak(seen, pk, std::memory_order_relaxed)) {
   }
   frames_.fetch_add(frames, std::memory_order_relaxed);
+  windowFrames_.fetch_add(frames, std::memory_order_relaxed);
 }
 
 void HostCore::resetMeters() {
   peak_.store(0.0f, std::memory_order_relaxed);
   sumSquares_.store(0.0, std::memory_order_relaxed);
+  windowFrames_.store(0, std::memory_order_relaxed);
+}
+
+void HostCore::takeWindow(double* sumSquares, int64_t* windowFrames) {
+  // Both counters belong to one window and are exchanged in one go. A callback that lands between the two exchanges
+  // puts its frames in the next window and its energy in this one, or the other way round: the worst error is one
+  // callback's worth of frames, far below a meter's resolution, and the alternatives (a lock, or a 128-bit atomic for
+  // a 96-bit window) are worse on the audio thread.
+  *windowFrames = windowFrames_.exchange(0, std::memory_order_relaxed);
+  *sumSquares = sumSquares_.exchange(0.0, std::memory_order_relaxed);
 }
 
 float HostCore::takePeak() { return peak_.exchange(0.0f, std::memory_order_relaxed); }
@@ -190,8 +213,13 @@ std::string HostCore::helloLine() const {
 }
 
 std::string HostCore::enginePost(const std::string& json) {
-  if (!core_) return "{\"t\":\"error\",\"message\":\"the engine is not running (send audio.start first)\"}";
-  if (!thunder_post(core_, json.data(), (int)json.size())) {
+  // Serialised against start/stop/drain and against a second caller: the engine's command ring has one producer and
+  // its event ring one consumer, and `mu_` is what makes that true even if the UI is ever split over two threads
+  // (review finding #10). It is the UI thread's lock: the audio thread never takes it.
+  std::lock_guard<std::mutex> lock(mu_);
+  thunder_core* core = core_.load(std::memory_order_acquire);
+  if (!core) return "{\"t\":\"error\",\"message\":\"the engine is not running (send audio.start first)\"}";
+  if (!thunder_post(core, json.data(), (int)json.size())) {
     return "{\"t\":\"error\",\"message\":\"the engine refused the command: " + jsonEscape(json) + "\"}";
   }
   return std::string();
@@ -221,10 +249,13 @@ std::string HostCore::handle(const std::string& command) {
     return "{\"t\":\"pong\",\"frames\":" + std::to_string(frames()) + ",\"running\":" + (running() ? "true" : "false") + "}";
   }
   if (type == "stats") {
-    const int64_t rendered = frames();
-    const double ss = sumSquares_.exchange(0.0, std::memory_order_relaxed);
-    const double rms = rendered > 0 ? std::sqrt(ss / ((double)rendered * 2.0)) : 0.0;
-    return "{\"t\":\"stats\",\"sr\":" + std::to_string(sampleRate()) + ",\"frames\":" + std::to_string(rendered) +
+    // The RMS is over the window whose energy we just exchanged, never over the app's lifetime: the two counters are
+    // read and reset together (review finding #2).
+    double ss = 0.0;
+    int64_t window = 0;
+    takeWindow(&ss, &window);
+    const double rms = window > 0 ? std::sqrt(ss / ((double)window * 2.0)) : 0.0;
+    return "{\"t\":\"stats\",\"sr\":" + std::to_string(sampleRate()) + ",\"frames\":" + std::to_string(frames()) +
            ",\"peak\":" + num(takePeak()) + ",\"rms\":" + num(rms) +
            ",\"playing\":" + (playing_.load(std::memory_order_relaxed) ? "true" : "false") + "}";
   }
@@ -256,15 +287,10 @@ std::string HostCore::drain() {
     out += '\n';
     helloPending_ = false;
   }
-  for (const std::string& line : pending_) {
-    out += line;
-    out += '\n';
-  }
-  pending_.clear();
-  if (core_) {
+  if (thunder_core* core = core_.load(std::memory_order_acquire)) {
     char e[512];
     for (int i = 0; i < 256; i++) {
-      const int n = thunder_poll(core_, e, (int)sizeof e);
+      const int n = thunder_poll(core, e, (int)sizeof e);
       if (n <= 0) break;
       out.append(e, (size_t)n);
       out += '\n';
@@ -274,6 +300,11 @@ std::string HostCore::drain() {
 }
 
 // ---- the headless proof -------------------------------------------------------------------------------------------
+// The engine pointer is read on the audio thread: that only works without a lock if the atomic is lock-free, on every
+// target this app has. If a port ever breaks that, this line is where the build says so.
+static_assert(std::atomic<thunder_core*>::is_always_lock_free,
+              "the audio thread reads the engine pointer without a lock");
+
 HostCore::ToneResult HostCore::selfTest(double seconds) {
   ToneResult r;
   if (seconds < 0.2) seconds = 0.2;
@@ -295,18 +326,21 @@ HostCore::ToneResult HostCore::selfTest(double seconds) {
     return r;
   }
   std::this_thread::sleep_for(std::chrono::duration<double>(seconds));
-  r.frames = host.frames();
+  double ss = 0.0;
+  int64_t windowed = 0;
+  host.takeWindow(&ss, &windowed);   // the tone's own window, not all the frames since start
+  r.frames = windowed;
   r.peak = host.takePeak();
-  const double ss = host.sumSquares_.exchange(0.0, std::memory_order_relaxed);
-  r.rms = r.frames > 0 ? std::sqrt(ss / ((double)r.frames * 2.0)) : 0.0;
+  r.rms = windowed > 0 ? std::sqrt(ss / ((double)windowed * 2.0)) : 0.0;
 
   host.handle("{\"t\":\"test.stop\"}");
   std::this_thread::sleep_for(std::chrono::milliseconds(300));   // the click's tail (20 ms) and the last block
   host.resetMeters();
   std::this_thread::sleep_for(std::chrono::milliseconds(300));
-  const double silenceFrames = (double)host.frames();
-  const double silenceSs = host.sumSquares_.exchange(0.0, std::memory_order_relaxed);
-  r.silenceRms = silenceFrames > 0 ? std::sqrt(silenceSs / (silenceFrames * 2.0)) : -1.0;
+  host.takeWindow(&ss, &windowed);
+  // The denominator is the silence window (review finding #3): dividing by the frames since start would understate a
+  // non-silent tail by roughly silence_frames / total_frames, and the gate that is supposed to catch it would pass.
+  r.silenceRms = windowed > 0 ? std::sqrt(ss / ((double)windowed * 2.0)) : -1.0;
   host.stop();
 
   r.ok = r.frames > 0 && r.rms > 0.005 && r.peak > 0.02 && r.silenceRms >= 0.0 && r.silenceRms < 1e-6;
@@ -316,20 +350,22 @@ HostCore::ToneResult HostCore::selfTest(double seconds) {
 
 // ---- the report the desktop shells print (and write to `--report FILE`) -------------------------------------------
 std::string toneJson(const HostCore::ToneResult& r) {
-  char b[512];
-  std::snprintf(b, sizeof b,
-                "{\"ok\":%s,\"rms\":%.6f,\"peak\":%.6f,\"silenceRms\":%.9f,\"frames\":%lld,\"sr\":%d,\"error\":\"%s\"}",
-                r.ok ? "true" : "false", r.rms, r.peak, r.silenceRms, (long long)r.frames, r.sampleRate,
-                r.error.c_str());
-  return b;
+  char numbers[192];
+  std::snprintf(numbers, sizeof numbers, "\"ok\":%s,\"rms\":%.6f,\"peak\":%.6f,\"silenceRms\":%.9f,\"frames\":%lld,\"sr\":%d",
+                r.ok ? "true" : "false", r.rms, r.peak, r.silenceRms, (long long)r.frames, r.sampleRate);
+  // The error is the engine's own text and can hold quotes (an ack, a refusal), so it is escaped like every other
+  // string the host emits (review finding #4). Built as a string, not with one snprintf, so an escaped error can never
+  // be cut off mid-escape into invalid JSON.
+  return std::string("{") + numbers + ",\"error\":\"" + jsonEscape(r.error) + "\"}";
 }
 
-void writeReport(const std::string& path, const std::string& text) {
-  if (path.empty()) return;
+bool writeReport(const std::string& path, const std::string& text) {
+  if (path.empty()) return true;   // no report was asked for
   FILE* f = std::fopen(path.c_str(), "wb");
-  if (!f) return;
-  std::fwrite(text.data(), 1, text.size(), f);
-  std::fclose(f);
+  if (!f) return false;
+  const bool written = std::fwrite(text.data(), 1, text.size(), f) == text.size();
+  const bool closed = std::fclose(f) == 0;   // a full disk shows up here, not in fwrite
+  return written && closed;
 }
 
 std::string jsonString(const std::string& line, const char* key) {
@@ -341,8 +377,9 @@ int runSelfTest(double seconds, const std::string& report) {
   const HostCore::ToneResult result = HostCore::selfTest(seconds);
   const std::string json = toneJson(result);
   std::printf("SELFTEST %s\n%s\n", result.ok ? "PASS" : "FAIL", json.c_str());
-  writeReport(report, json + "\n");
-  return result.ok ? 0 : 1;
+  const bool wrote = writeReport(report, json + "\n");
+  if (!wrote) std::fprintf(stderr, "SELFTEST: could not write the report to %s\n", report.c_str());
+  return result.ok && wrote ? 0 : 1;
 }
 
 }  // namespace tp

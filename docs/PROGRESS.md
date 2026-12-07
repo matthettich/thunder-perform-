@@ -10,10 +10,10 @@ open review findings and the next slice. The full history is under **Done**.
 
 ## Picking up tomorrow (last session: 7 Dec 2026, later)
 
-**Where the work is.** Branch `phase1/session-core`, pushed; `42ac002` is the code state it is at, and this note is a
-docs commit on top of it (`e1ffff3` carries decision 23). Working tree clean. It is stacked on
-`phase0/native-ui` (`65a8cee`), not on `dev` and not on the input spike (decision 16), so the phase 0 PRs land before
-this one. Nothing is merged, and nothing is merged by the agent: one item per branch, PRs into `dev` only.
+**Where the work is.** Branch `phase1/session-core`, pushed; `42ac002` is the code state it is at, `e1ffff3` carries
+decision 23, and the phase 0 code-review fixes were merged in on top (`phase0/review-fixes`, `47341ab`). Working tree
+clean. It is stacked on `phase0/review-fixes` (`47341ab`, which sits on `phase0/native-ui` at `65a8cee`), not on `dev`
+and not on the input spike (decision 16), so the phase 0 PRs land before this one — one branch per item. Nothing is merged, and nothing is merged by the agent: one item per branch, PRs into `dev` only.
 
 **What the last sessions settled** (oldest first, on top of the session core `d84c0f1`):
 
@@ -30,12 +30,13 @@ this one. Nothing is merged, and nothing is merged by the agent: one item per br
 | `25ee4f3` | Decisions 20–22, the session paragraph of `ARCHITECTURE.md`, the fast_float row in `IF-SOLD.md` |
 | `42ac002` | The session core is safe across threads: presses go through a bounded lock-free queue into `advance()`, the scheduler's state is audio-thread only, the grid reads an atomic view, the transport's start/stop/tempo are requests committed at the top of the block. `tests/test_session_threads` + a `tsan` CI job, and the contract is in `ARCHITECTURE.md` |
 | `e1ffff3` | Decision 23: a loop restarts at its own length (a `Retrigger`), not on the musical grid, and phase 1 does not correct the drift |
+| merge `phase0/review-fixes` | The phase 0 code-review fixes (windowed RMS, escaped report, atomic engine pointer, font atlas, Android pause) are on this branch too: `tests/test_report` joins the suite, `ctest` 8/8 |
 
 **Checks that were green at `25ee4f3`** — run the same before the next push, in this workspace:
 
 ```
 export PATH="$HOME/.venv/bin:$PATH"          # ctest needs the venv's python
-cmake --build build -j 6 && ctest --test-dir build --output-on-failure    # 7/7
+cmake --build build -j 6 && ctest --test-dir build --output-on-failure    # 8/8
 localedef -i de_DE -f UTF-8 /tmp/loc/de_DE.UTF-8
 LOCPATH=/tmp/loc ctest --test-dir build      # the comma-locale lines of test_session
 # The session's thread contract, under the sanitizer (its own build, session target only):
@@ -44,9 +45,9 @@ cmake --build build-tsan --target test_session_threads -j 6
 setarch $(uname -m) -R ./build-tsan/tests/test_session_threads   # setarch: this kernel's ASLR entropy trips TSan
 ```
 
-`tests/test_session` is 71 checks; none of them need a network or an audio device. The seven targets are `test_tone`,
-`test_bridge`, `test_ui`, `test_session`, `test_transport`, `test_launcher`, `test_session_threads`. The TSan run was
-clean at `42ac002` (0 warnings, exit 0) and CI now has a `tsan` job for it.
+`tests/test_session` is 71 checks; none of them need a network or an audio device. The eight targets are `test_tone`,
+`test_bridge`, `test_report`, `test_ui`, `test_session`, `test_transport`, `test_launcher`, `test_session_threads`.
+The TSan run was clean at `42ac002` (0 warnings, exit 0) and CI now has a `tsan` job for it.
 
 **Open review findings — reported, agreed, not applied.** Each is its own branch and PR:
 
@@ -104,14 +105,36 @@ both assume that is the block's start.
   ImGui (MIT, pinned) on Win32/Direct3D 11, Cocoa/Metal and NativeActivity/OpenGL ES 3; Android has no Kotlin, no Java
   and no assets any more. `tests/test_ui` drives the window headlessly, `thunder_perform_shot` renders it to an image
   (`docs/images/ui-phase0-native.png`).
+- **`phase0/review-fixes`** (off `phase0/native-ui`). The findings of the phase 0 code review
+  (`docs/REVIEW-PHASE-0-CODE.md`, on `kilo/cool-buffer-sjs` at `b8f1e8a`), acted on:
+  - **Fixed.** #1 the font atlas is `points x d` device pixels once (it asked for `15 x d x d` on Windows and Android,
+    text ~`d` times too big); #2 `stats` RMS is over the same window as its sum of squares, not over all frames since
+    start; #3 the selftest's silence RMS divides by its own window, so a non-silent tail can no longer pass the gate;
+    #4 the report's `error` is escaped (CI parses that file); #5 `<cstdlib>` for `strtod`; #6 Android's pause clears the
+    pad, so a resume starts a fresh engine with PLAY, not a stale STOP; #7 `pending_` removed (nothing ever filled it);
+    #8 `core_` is a lock-free `std::atomic` pointer, so the first callback cannot read a half-published engine;
+    #10 `enginePost` holds the host lock, so the engine's one-producer ring stays one producer; #13 `writeReport`
+    reports failure, and a `--report` that cannot be written fails `--selftest`; #15 the null output says why a second
+    open failed; #16 `stop()` clears the frame count and the sample rate, so `stats` after `audio.stop` reports zero.
+  - **Rejected, with reasons.** #9 (the peak CAS loop is already correct: the audio thread is its only writer and the
+    UI only exchanges it; C++17 has no `fetch_max`, and the loop is the portable form). #14 (the bridge scanner tolerates
+    trailing junk and could match a key inside a string value; the format's flatness is already load-bearing, so a
+    comment saying so is now in `host.cpp` rather than a parser rewrite).
+  - **Not done: #11, #12** (Android EGL teardown and the Windows null render target): both are real, both need a
+    platform that cannot be built from this workspace, and the task's scope put them outside the group asked for.
+  - **Checked here:** `cmake -S . -B build-p0 && cmake --build build-p0 -j 6`, `ctest` **4/4** (the new
+    `tests/test_report` covers #4 and #13), and the RMS test proven to fail against the old denominator (`0.0429` then
+    `0.0284`, ratio 0.66). **Not verified:** any Windows, macOS or Android build or device — the font fix and the
+    Android lifecycle fix are compiled only where this workspace can compile them (`app/ui` on Linux, headless).
 - **`phase1/session-core` (phase 1, partial).** `app/session/`: the set model and its JSON `.tpset` file, the
   transport (tempo, nudge, tap tempo, no per-block drift) and the launch scheduler (quantize, trigger/gate/toggle/
-  repeat, legato, stop slots, scenes), with `tests/test_session`, `test_transport` and `test_launcher`; `ctest` 6/6 on
-  Linux and in a comma locale. The file never writes nan or inf, reads numbers and a leading BOM correctly whatever
+  repeat, legato, stop slots, scenes), with `tests/test_session`, `test_transport` and `test_launcher`; `ctest` 8/8 on
+  Linux and in a comma locale, the two extra targets being `test_session_threads` and the review's `test_report`. The file never writes nan or inf, reads numbers and a leading BOM correctly whatever
   the locale, and reloads to the same bytes it was saved from; a held repeat reports `Retrigger` on every line after
   its first `Launch` (decisions 16–23). It is safe across threads: presses cross into the audio callback through a
   bounded lock-free queue, the scheduler's state has one owner, and the grid reads an atomic view (`ARCHITECTURE.md`,
-  `tests/test_session_threads`, the `tsan` CI job). Not yet audible and not yet on the grid: no engine publication,
+  `tests/test_session_threads`, the `tsan` CI job). It carries the phase 0 code-review fixes through the merge of
+  `phase0/review-fixes` (`47341ab`). Not yet audible and not yet on the grid: no engine publication,
   no clip import, no touch input, and decision 23's loop flag is decided but not built.
 
 ## Next
@@ -122,7 +145,9 @@ both assume that is the block's start.
 3. Phase 1, next slice: decision 23 built (the `loop` flag), then the engine's scheduled pad start as a small PR into
    `thunder-plus/native` (`docs/DECISIONS.md` 19), then the host wiring (pads from the set, launcher events applied at
    their frames), clip file import, and the mixer/crossfader UI.
-4. Review phase 0 (branches above, into `dev` in that order).
+4. Review phase 0 (branches above, into `dev` in that order; `phase0/review-fixes` goes after `phase0/native-ui`,
+   since it is the phase 0 code the review was about, and `phase1/session-core` after both). Findings #11 (Android EGL
+   teardown) and #12 (the Windows null render target) are the ones still open.
 
 ## Blocked / needs Matt
 

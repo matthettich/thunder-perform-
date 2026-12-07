@@ -44,7 +44,9 @@ class HostCore {
   const HostOptions& options() const { return options_; }
 
   // UI thread, a UI -> host message: one JSON object with a "t" (see docs/CORE-BRIDGE.md).
-  // Returns the reply line ("" when the command needs no reply).
+  // Returns the reply line ("" when the command needs no reply). One thread (the window's) is the contract: replies
+  // and the event log are not ordered between callers. The calls that reach the engine are serialised by `mu_` as a
+  // safety net, but `handle()` is not meant to be called from two threads at once.
   std::string handle(const std::string& command);
 
   // UI thread, host -> UI: every event and reply since the last call, one JSON object per line.
@@ -54,6 +56,11 @@ class HostCore {
   // UI thread, ~30 Hz: the peak of the audio the engine has produced since the last read (linear).
   float takePeak();
   int64_t frames() const { return frames_.load(std::memory_order_relaxed); }
+
+  // The meter window: the sum of squares and the number of frames it was measured over, read and reset together, so
+  // an RMS is `sqrt(sumSquares / (frames * 2))` over one window and not over the app's lifetime. Used by `stats` and
+  // by the selftest's tone and silence measurements; public so a test can check the two counters belong together.
+  void takeWindow(double* sumSquares, int64_t* frames);
 
   // The headless proof that the engine's audio path works end to end: a null output is opened, the engine's
   // test tone is started, the audio is measured, the engine is stopped, and the silence after it is measured.
@@ -78,7 +85,10 @@ class HostCore {
 
   HostOptions options_;
   std::unique_ptr<AudioOut> out_;
-  thunder_core* core_ = nullptr;
+  // The engine pointer crosses threads: start() stores it (release), the audio callback loads it (acquire). An atomic
+  // rather than a plain pointer so the first callback cannot read a half-published value, and the guarantee does not
+  // rest on miniaudio's stop semantics (docs/ARCHITECTURE.md, "The threads"). Lock-free: asserted in host.cpp.
+  std::atomic<thunder_core*> core_{nullptr};
   std::atomic<bool> running_{false};
   // The engine's test tone: set by test.play/test.stop, cleared when the audio stops. This is what `stats` reports
   // as "playing" — not `running_`, which only says the output is open.
@@ -87,16 +97,16 @@ class HostCore {
   int block_ = 256;
 
   // audio thread -> UI (atomics only on the audio thread)
-  std::atomic<int64_t> frames_{0};
+  std::atomic<int64_t> frames_{0};          // since start(), for the UI and `ping`
   std::atomic<float> peak_{0.0f};
-  std::atomic<double> sumSquares_{0.0};
+  std::atomic<double> sumSquares_{0.0};     // since the last takeWindow()
+  std::atomic<int64_t> windowFrames_{0};    // frames in that same window: the RMS's denominator
 
   std::vector<float> left_, right_;   // the audio thread's scratch, sized before the device opens and never resized after
 
   // UI thread only
   std::mutex mu_;
   bool helloPending_ = true;
-  std::vector<std::string> pending_;   // lines waiting for drain()
 };
 
 // The value of one string field in a bridge line, "" when the line has no such field (or it is not a string).
@@ -105,9 +115,13 @@ class HostCore {
 std::string jsonString(const std::string& line, const char* key);
 
 // The `--selftest` report: the tone's result as the one line of JSON every desktop shell prints, and the write to
-// `--report FILE`. Defined once here, in host.cpp, so Linux, Windows and Mac produce the same report.
+// `--report FILE`. Defined once here, in host.cpp, so Linux, Windows and Mac produce the same report. The error text
+// is escaped, so a quote in the engine's refusal cannot break the JSON CI parses.
 std::string toneJson(const HostCore::ToneResult& result);
-void writeReport(const std::string& path, const std::string& text);
+// Writes the report. False when the file could not be written (or closed): a caller that was asked for a report has
+// not done its job, and CI would otherwise read a missing or stale file and be none the wiser. An empty path is not
+// a report request and succeeds.
+bool writeReport(const std::string& path, const std::string& text);
 
 // The desktop shells' headless run: measure the tone, print and (with `report`) write it, and return the process
 // exit code. `seconds` and `report` are what the shell parsed from its own command line, which stays per-platform
