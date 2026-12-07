@@ -44,13 +44,16 @@ real null-device callback). `test_session` is 74 checks and `test_launcher` 63; 
 device or a window. The TSan run was clean at `42ac002` and CI has a `tsan` job for it; this session did not touch the
 session core, so it was not re-run.
 
-**Open review findings — reported, agreed, not applied.** Each is its own branch and PR:
+**The session core's review findings are built**, one branch each and pushed, so they can be merged on their own:
 
-1. The session tests link `tp_host` and so the whole engine, and need neither (`tests/CMakeLists.txt`, `tp_test`).
-2. `app/session/transport.cpp` (`:12`, `:59`): the `kTapResetFrames` conversion re-derives the tap-reset window at the
-   set's rate in a way that reads like a dance; one expression and a comment would say the same.
-3. `toJson` itself does not guard nan / inf: only `saveSet` validates first, so calling `toJson` directly writes
-   `"bpm":nan`, which is not JSON.
+1. `phase1/session-test-links` — the session's tests link the session, not the engine (`ctest` 8/8 on
+   `phase1/session-core`).
+2. `phase1/tap-reset` — the tap reset is three seconds, written as seconds.
+3. `phase1/tojson-guard` — `toJson` refuses a set `valid()` refuses instead of writing `"bpm":nan`, and `saveSet`
+   writes nothing if it ever comes back empty.
+
+All five phase 1 branches (the session core, those three, and this session's host wiring) are described, with their
+merge order and what to look at, in `docs/PR-PHASE-1.md`.
 
 **Android build.** `app/platform/android/app/src/main/cpp/CMakeLists.txt` now compiles `app/session` and
 `app/perform` into its one shared library, with the submodule's `third_party` as a SYSTEM include for `fast_float`
@@ -60,9 +63,10 @@ there is no NDK here — so the Android CI job is its first build, and the deskt
 same include paths is the only evidence that it is close.
 
 **Next slice, in order.** (1) The engine's scheduled pad start as a small PR into `thunder-plus/native` (decision 19)
-— the one thing that makes a clip audible, and it needs a merge the agent cannot do. (2) The three review findings
-above, one branch each. (3) Clip file import (a clip's `audio` path, its frames and rate filled in from the file), then
-the mixer and crossfader UI, then the Fold's touch results for the grid.
+— the one thing that makes a clip audible, and it needs a merge the agent cannot do. (2) The phase 1 reviews
+(`docs/PR-PHASE-1.md`): the session core, then this branch, with the three review-fix branches independently after the
+first. (3) Clip file import (a clip's `audio` path, its frames and rate filled in from the file), then the mixer and
+crossfader UI, then the Fold's touch results for the grid.
 
 ## Now
 
@@ -157,7 +161,8 @@ the mixer and crossfader UI, then the Fold's touch results for the grid.
 
 1. The engine's scheduled pad start as a small PR into `thunder-plus/native` (`docs/DECISIONS.md` 19) — the one thing
    between the grid and a sound. `PadOutput::padEvent` is the single place it plugs in.
-2. The three open review findings of the session core, one branch each (see "Picking up tomorrow").
+2. The phase 1 reviews: `docs/PR-PHASE-1.md` names the five branches and their order; #1–#4 merge independently of
+   #5.
 3. Clip file import (the clip's `audio` path and its frames and rate, read from the file), then the mixer and
    crossfader UI, then the Fold's touch results for the grid and the Android input decision.
 4. Review phase 0 (branches above, into `dev` in that order; `phase0/review-fixes` goes after `phase0/native-ui`,

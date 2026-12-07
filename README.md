@@ -24,6 +24,7 @@ session.
 | [docs/PROGRESS.md](docs/PROGRESS.md) | Done, next, blocked, percent complete per phase |
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Threads, the audio graph, the session and how it is clocked |
 | [docs/DECISIONS.md](docs/DECISIONS.md) | The decisions taken where the plan was open |
+| [docs/PR-PHASE-1.md](docs/PR-PHASE-1.md) | The phase 1 branches, their order and what to review in each |
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Threads, the audio graph, the native UI, how clips and engine instances fit |
 | [docs/CORE-BRIDGE.md](docs/CORE-BRIDGE.md) | The host's command language |
 | [docs/DECISIONS.md](docs/DECISIONS.md) | Decisions taken where the plan was open (starting with "the app is native") |
