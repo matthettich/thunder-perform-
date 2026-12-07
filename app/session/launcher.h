@@ -2,7 +2,7 @@
 //
 // It is deliberately engine-free and input-free. The grid (touch on the phone, a mouse on the desktop) and the
 // engine's song publication both sit outside it: a press becomes requestLaunch(), the audio clock becomes
-// advance(), and the events it returns carry the exact device frame each change lands on, so the engine can be told
+// advance(), and the events it hands back carry the exact device frame each change lands on, so the engine can be told
 // `at` that frame. That keeps the one hard promise of the plan — sample-accurate launches — testable without a
 // device, a window or a finger.
 //
@@ -61,9 +61,12 @@ class Launcher {
   // next boundary.
   void release(int track, const TimePoint& now);
 
-  // The audio clock: give it the block's start and length; it returns every change due inside the block, in frame
-  // order (a stop before a launch on the same frame). Nothing fires while the transport is stopped.
-  std::vector<Event> advance(const TimePoint& blockStart, int frames);
+  // The audio clock: give it the block's start and length; it fills the launcher's own buffer with every change due
+  // inside the block, in frame order (a stop before a launch on the same frame), and returns how many there are. Read
+  // them with events(); the pointer stays valid until the next advance(). Nothing fires while the transport is
+  // stopped. It allocates nothing, so it can run in the device's callback.
+  int advance(const TimePoint& blockStart, int frames);
+  const Event* events() const { return events_; }
 
   bool playing(int track) const;
   int playingClip(int track) const;   // -1 when the track is silent
@@ -87,6 +90,14 @@ class Launcher {
     int64_t endFrame = 0;   // 0: no known end (no audio)
   };
 
+  // One block's events: a fixed buffer, sized for the worst the host's block shape can ask for. 32 tracks, each with
+  // a re-trigger on every 1/16 at the fastest tempo the transport allows inside a 4096-frame block (five), plus the
+  // clip's end stop, is 192. If a block ever needs more, the events that do not fit stay queued and land on the next
+  // block rather than being dropped, so a repeat never loses its stop.
+  static constexpr int kMaxEvents = 256;
+
+  bool push(const Event& e);   // false when this block's buffer is full
+
   bool trackOk(int track) const;
   int64_t queueClip(int track, int index, const TimePoint& now, bool allowToggle, std::string* error);
   double gridFor(int clip) const;                 // the clip's quantize, in beats (0 = none)
@@ -97,6 +108,9 @@ class Launcher {
   std::vector<Pending> pending_;
   std::vector<Playing> playing_;
   std::vector<bool> held_;
+  std::vector<Playing> before_;   // playing_ as it was at the top of this block: the one-shot end pass needs it
+  Event events_[kMaxEvents];
+  int eventCount_ = 0;
   TimePoint last_;
 };
 

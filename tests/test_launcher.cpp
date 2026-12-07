@@ -5,12 +5,30 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <new>
 #include <string>
 #include <vector>
 
 #include "launcher.h"
 #include "session.h"
 #include "transport.h"
+
+// The audio callback may not allocate (docs/ARCHITECTURE.md), so advance() must not either. Counting every operator
+// new in the process is the blunt way to hold it to that: the test at the end queues a trigger and a held repeat, so
+// launches, re-triggers and a one-shot's end all run, and measures the count across the blocks.
+static long g_allocations = 0;
+
+void* operator new(std::size_t n) {
+  g_allocations++;
+  void* p = std::malloc(n ? n : 1);
+  if (!p) throw std::bad_alloc();
+  return p;
+}
+void* operator new[](std::size_t n) { return operator new(n); }
+void operator delete(void* p) noexcept { std::free(p); }
+void operator delete[](void* p) noexcept { std::free(p); }
+void operator delete(void* p, std::size_t) noexcept { std::free(p); }
+void operator delete[](void* p, std::size_t) noexcept { std::free(p); }
 
 namespace {
 
@@ -49,9 +67,11 @@ struct Rig {
 
   void ready() { launcher.setSet(set); }
 
-  // One callback's worth: ask the launcher, then move the clock like the audio thread would.
+  // One callback's worth: ask the launcher, then move the clock like the audio thread would. The test copies the
+  // events out of the launcher's buffer, as the host will once it has handed them to the engine.
   std::vector<Launcher::Event> block(int frames = 128) {
-    std::vector<Launcher::Event> events = launcher.advance(t, frames);
+    const int count = launcher.advance(t, frames);
+    std::vector<Launcher::Event> events(launcher.events(), launcher.events() + count);
     t.frame += frames;
     t.beat += (double)frames / (t.sampleRate * 60.0 / (t.bpm * t.nudge));
     return events;
@@ -394,6 +414,23 @@ int main() {
     std::string error;
     check(r.launcher.requestLaunch(7, 7, r.t, &error) == -1 && !error.empty(), "an empty slot returns an error");
     check(r.launcher.requestLaunch(99, 0, r.t, &error) == -1, "a track outside the set returns an error");
+  }
+
+  // ---- advance() allocates nothing: it is the call the audio callback makes every block
+  {
+    Rig r;
+    r.set = base;
+    r.ready();
+    r.launcher.requestLaunch(0, 0, r.t);   // a trigger: a launch and its end stop
+    r.launcher.requestLaunch(4, 0, r.t);   // a repeat: a launch, then a re-trigger every beat while held
+    const long before = g_allocations;
+    for (int b = 0; b < 800; b++) {   // ~4.3 s, past the trigger's 2 s end
+      r.launcher.advance(r.t, 128);
+      r.t.frame += 128;
+      r.t.beat += 128.0 / 24000.0;
+    }
+    const long allocated = g_allocations - before;
+    check(allocated == 0, "advance() allocates nothing across 800 blocks");
   }
 
   std::printf("\n%s (%d failures)\n", failures ? "FAILED" : "PASS", failures);

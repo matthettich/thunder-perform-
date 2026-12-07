@@ -69,9 +69,10 @@ window in it:
   tempo live here.
 - **`Launcher`**: the launch state machine and the exact frames it fires on. A press is resolved to one device frame
   the moment it is queued (a tempo change retimes the queued launches from their beat), and `advance(blockStart,
-  frames)` returns the launches and stops due inside one audio block, each with its frame and, for legato, the offset
-  into the new clip. Modes are trigger, gate, toggle and repeat; scene launches and stop slots are in the same
-  scheduler.
+  frames)` fills the launcher's own buffer with the launches and stops due inside one audio block — in frame order,
+  each with its frame and, for legato, the offset into the new clip — and returns how many there are. That buffer and
+  the per-track state the call compares against are sized once, so it allocates nothing and can run in the device's
+  callback. Modes are trigger, gate, toggle and repeat; scene launches and stop slots are in the same scheduler.
 
 The split is what lets the grid and the engine arrive separately: the grid (touch on the Fold, the mouse on the
 desktop) will only turn a press into `requestLaunch()`; the audio side will call `advance()` and hand each event's

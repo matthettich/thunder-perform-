@@ -51,6 +51,8 @@ void Launcher::reset() {
   pending_.assign((size_t)set_.trackCount(), Pending());
   playing_.assign((size_t)set_.trackCount(), Playing());
   held_.assign((size_t)set_.trackCount(), false);
+  before_.assign((size_t)set_.trackCount(), Playing());
+  eventCount_ = 0;
   last_ = TimePoint();
 }
 
@@ -161,9 +163,15 @@ void Launcher::release(int track, const TimePoint& now) {
   // Trigger and Toggle have no release behaviour: one press is one launch, one stop.
 }
 
-std::vector<Launcher::Event> Launcher::advance(const TimePoint& blockStart, int frames) {
-  std::vector<Event> out;
-  if (frames <= 0) return out;
+bool Launcher::push(const Event& e) {
+  if (eventCount_ >= kMaxEvents) return false;
+  events_[eventCount_++] = e;
+  return true;
+}
+
+int Launcher::advance(const TimePoint& blockStart, int frames) {
+  eventCount_ = 0;
+  if (frames <= 0) return 0;
 
   // A transport that restarted (or seeked backwards) has a new musical grid; presses queued for the old one are
   // not carried into it.
@@ -180,23 +188,24 @@ std::vector<Launcher::Event> Launcher::advance(const TimePoint& blockStart, int 
     for (Pending& p : pending_)
       if (p.active) p.atFrame = frameFor(blockStart, p.atBeat);
   }
-  if (!blockStart.playing) return out;
-  const std::vector<Playing> was = playing_;
+  if (!blockStart.playing) return 0;
+
+  // The state the one-shot pass below compares against. Copying the per-track structs, not a vector: before_ and the
+  // event buffer are both sized once, in reset(), so this call allocates nothing.
+  for (size_t t = 0; t < playing_.size(); t++) before_[t] = playing_[t];
+  bool full = false;
 
   // 1. Everything queued, at the exact frame its beat falls on inside this block.
   for (int t = 0; t < set_.trackCount(); t++) {
     Pending& p = pending_[(size_t)t];
     // A repeat can owe more than one re-trigger in a long block; loop until the block's end.
     while (p.active) {
-      int64_t offset = -1;
-      if (p.atFrame <= blockStart.frame) {
-        offset = 0;
-      } else {
+      int64_t offset = 0;
+      if (p.atFrame > blockStart.frame) {
         const int64_t d = p.atFrame - blockStart.frame;
-        if (d < frames) offset = d;
+        if (d >= frames) break;
+        offset = d;
       }
-      if (offset < 0) break;
-      if (offset >= frames) offset = frames - 1;
       const int64_t at = blockStart.frame + offset;
 
       if (p.stop) {
@@ -204,7 +213,7 @@ std::vector<Launcher::Event> Launcher::advance(const TimePoint& blockStart, int 
         e.kind = EventKind::Stop;
         e.track = t;
         e.frame = at;
-        out.push_back(e);
+        if (!push(e)) { full = true; break; }   // no room: the stop stays queued for the next block
         playing_[(size_t)t] = Playing();
         p = Pending();
         break;
@@ -229,7 +238,7 @@ std::vector<Launcher::Event> Launcher::advance(const TimePoint& blockStart, int 
       e.clip = p.clip;
       e.frame = at;
       e.offset = startOffset;
-      out.push_back(e);
+      if (!push(e)) { full = true; break; }
 
       playing_[(size_t)t].active = true;
       playing_[(size_t)t].clip = p.clip;
@@ -246,12 +255,13 @@ std::vector<Launcher::Event> Launcher::advance(const TimePoint& blockStart, int 
       p = Pending();
       break;
     }
+    if (full) break;
   }
 
   // 2. A one-shot clip that reached its end inside this block. A launch at or before the end already replaced it,
-  // so that end is not reported (the new clip owns the track from the same frame).
-  for (int t = 0; t < set_.trackCount(); t++) {
-    const Playing& old = was[(size_t)t];
+  // so that end is not reported (the new clip owns the track from the same frame). A full buffer defers all of it.
+  for (int t = 0; t < set_.trackCount() && !full; t++) {
+    const Playing& old = before_[(size_t)t];
     if (!old.active || old.endFrame <= 0) continue;
     const int64_t end = old.endFrame;
     if (end < blockStart.frame || end >= blockStart.frame + frames) continue;
@@ -262,16 +272,18 @@ std::vector<Launcher::Event> Launcher::advance(const TimePoint& blockStart, int 
     e.kind = EventKind::Stop;
     e.track = t;
     e.frame = end;
-    out.push_back(e);
+    if (!push(e)) break;
     // Keep a clip that started after this end (the stop was the old clip's); clear when nothing replaced it.
     if (now.startFrame == old.startFrame) playing_[(size_t)t] = Playing();
   }
 
-  std::stable_sort(out.begin(), out.end(), [](const Event& a, const Event& b) {
+  // std::sort, not std::stable_sort: the latter asks the allocator for a temporary buffer, and events that compare
+  // equal are interchangeable (the comparator already puts a stop before a launch on the same frame).
+  std::sort(events_, events_ + eventCount_, [](const Event& a, const Event& b) {
     if (a.frame != b.frame) return a.frame < b.frame;
     return eventOrder(a.kind) < eventOrder(b.kind);
   });
-  return out;
+  return eventCount_;
 }
 
 bool Launcher::playing(int track) const { return trackOk(track) && playing_[(size_t)track].active; }
