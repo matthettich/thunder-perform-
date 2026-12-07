@@ -351,3 +351,43 @@ still lets its own grid govern, and `loop: false` keeps the one-shot stop. `test
 50000-frame loop through three boundaries (50000, 100000, 150000, none of them the 96000 bar line), holds the same
 loop across a halving of the tempo, covers the held repeat and `loop: false`; `tests/test_session` covers the field
 both ways and its default for a set that has none.
+
+## 24. The performance owns the clock, and the pads are a seam until the engine has a scheduled start
+
+**Decision.** A new layer, `app/perform` (`tp_perform`), owns the set, the transport and the launcher, and it is the
+only thing the window presses. The host gains a `BlockSink`: one call per device callback, after the engine has
+rendered, with the block's first frame on the host's timeline. The performance is that sink — it takes
+`transport.now()` before advancing, advances the transport, advances the launcher, and hands every event to a
+`PadOutput` as a `PadEvent` (kind, track, clip, frame, offset). `PadOutput` is where the engine's scheduled pad start
+goes (item 19): the app runs `NullPads`, which counts them, and a test runs a recorder that asserts the exact frames.
+The audio thread never touches the engine, a lock or the allocator. The events also go into a fixed 512-event ring the
+UI drains for the log, so a launch that is counted is also visible.
+
+Two smaller calls live in the same place:
+
+- **A press is a press on the clock.** `Perform::press` starts the transport (and the audio, if nothing has opened it)
+  when it is stopped. A grid whose pads wait for a separate play button feels broken, and every launcher a DJ has used
+  starts on the pad.
+- **The app opens a starter set.** `session::starterSet()` is four tracks by four scenes of named, audio-less clips
+  with a nominal one-bar length and a stop cell in each track's last scene, so the grid has something to press (and a
+  shot of the app is the launcher, not an empty grid) until clip import lands. `Set::reset()` stays empty: a new set
+  is a new set.
+
+`Perform::anchorClock()` is the offline path: it anchors the clock to a rate and a tempo with no device, so a test
+(and phase 6's render pass) can drive `advanceBlock()` itself.
+
+**Why.** Each alternative fails in a way this does not:
+
+- **The clock has to be the audio callback's.** A UI-timer clock drifts against the device, and the plan's one hard
+  promise — sample-accurate launches — would become a phrase in a document. Taking `transport.now()` *before*
+  `transport.advance()` is the rule the session core's own tests use; `frameMismatches()` counts any block where the
+  host's frame count and the transport's disagree, and a test asserts it stays 0.
+- **One function has to be the engine.** Spreading "how a launch becomes a pad" over the host, the UI and later the
+  song publisher is how one timing change becomes three bugs. `PadOutput::padEvent` has no allocation, no lock and no
+  clock of its own: it is handed the frame and the offset, which is exactly what the engine's command needs.
+- **The layer order keeps phase 2 possible.** The session stays engine-free, the host stays UI-free, and the grid can
+  be replaced (an editor page, a controller page) without touching the clock.
+
+**What it costs.** The window now depends on `tp_perform` and, through it, on the session and the host: one more
+library for a small app. The alternative — the UI owning the transport — would put the audio thread's clock in the
+file that draws.

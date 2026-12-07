@@ -1,91 +1,75 @@
 # Progress
 
 Updated after every PR (plan, section 0). **Phase 0: repo reset, engine submodule, architecture, native UI, CI — work complete,
-waiting on review** (`docs/REVIEW-PHASE-0.md`). **Phase 1: the session core is on `phase1/session-core`** (set
-model, `.tpset`, transport and launch scheduler); the grid input waits for the Fold, and the engine publication is
-the next slice.
+waiting on review** (`docs/REVIEW-PHASE-0.md`). **Phase 1: the set, the transport, the launch scheduler and now the
+grid on the audio clock** (`phase1/session-core`, then `phase1/host-session`); a launch is exact and visible but not
+yet audible — the engine's scheduled pad start is the open PR, and clip import and the mixer follow it.
 
 **Picking this up in a new session?** Read "Picking up tomorrow" first: it names the branch, the commit, the checks, the
 open review findings and the next slice. The full history is under **Done**.
 
-## Picking up tomorrow (last session: 7 Dec 2026, later)
+## Picking up tomorrow (last session: 7 Dec 2026, latest)
 
-**Where the work is.** Branch `phase1/session-core`, pushed; `42ac002` is the code state it was at, `e1ffff3` carries
-decision 23, `e5ce8e1` makes the tempo range one constant, `03f8b00` builds decision 23's loop flag, and the phase 0
-code-review fixes were merged in on top (`phase0/review-fixes`, `47341ab`). Working tree
-clean. It is stacked on `phase0/review-fixes` (`47341ab`, which sits on `phase0/native-ui` at `65a8cee`), not on `dev`
-and not on the input spike (decision 16), so the phase 0 PRs land before this one — one branch per item. Nothing is merged, and nothing is merged by the agent: one item per branch, PRs into `dev` only.
+**Where the work is.** Branch `phase1/host-session` at `2781725`, pushed, stacked on `phase1/session-core`
+(`90bc4eb`), which is stacked on the phase 0 branches (decision 16). Nothing is merged, and nothing is merged by the
+agent: one item per branch, PRs into `dev` only. Working tree clean.
 
-**What the last sessions settled** (oldest first, on top of the session core `d84c0f1`):
+**What this session added** — the phase 1 "next slice" item 2, the host wiring:
 
 | Commit | What it settled |
 |---|---|
-| `da9fb38` | `Launcher::advance()` allocates nothing, so the audio callback may call it (`docs/ARCHITECTURE.md`:34) |
-| `ec09372` | A repeat released before its first frame never starts |
-| `5049e0a` | A scene-launched repeat plays once, not forever |
-| `89ba30c` | `saveSet` refuses a set `valid()` rejects (nan / inf) before it opens the file |
-| `984bb29` | A stop cell pressed through `requestLaunch` is refused, naming the cell and pointing at `requestStop()` |
-| `6b20e66` | A held repeat re-triggers with `Retrigger`, not a second `Launch` (decision 20) |
-| `7319399` | Numbers are read off the bytes rather than by `strtod`, and a leading UTF-8 BOM is skipped (decision 21) |
-| `0e95f41` | A set reads back the very doubles it was written from: `toJson` after a load is byte-identical, through `saveSet`/`loadSet` too; the reader is the submodule's vendored `fast_float` (decision 22) |
-| `25ee4f3` | Decisions 20–22, the session paragraph of `ARCHITECTURE.md`, the fast_float row in `IF-SOLD.md` |
-| `42ac002` | The session core is safe across threads: presses go through a bounded lock-free queue into `advance()`, the scheduler's state is audio-thread only, the grid reads an atomic view, the transport's start/stop/tempo are requests committed at the top of the block. `tests/test_session_threads` + a `tsan` CI job, and the contract is in `ARCHITECTURE.md` |
-| `e1ffff3` | Decision 23: a loop restarts at its own length (a `Retrigger`), not on the musical grid, and phase 1 does not correct the drift |
-| `e5ce8e1` | The tempo range is one pair of constants (`tp::session::kMinBpm`/`kMaxBpm`) the set, the transport and the UI read |
-| `03f8b00` | Decision 23 built: a clip's `loop` flag restarts it at its own length on the exact frame (a fixed-frame `Retrigger`), the `.tpset` field defaults to on, and a running loop is not reported as queued |
-| merge `phase0/review-fixes` | The phase 0 code-review fixes (windowed RMS, escaped report, atomic engine pointer, font atlas, Android pause) are on this branch too: `tests/test_report` joins the suite, `ctest` 8/8. A second merge (`4a04922`) brings the shells pass: Android EGL teardown, the Windows render target, `--null-audio`, the shared tempo range |
+| `2781725` | `tp_perform` (decision 24): the set, the transport and the launcher are the host's `BlockSink`, so exactly one session block runs per device callback (the clock taken before the transport advances, the block's frame equal to the transport's, counted by `frameMismatches()`). Every launcher event becomes a `PadEvent` handed to `PadOutput` at the frame it lands on — the seam for the engine's scheduled pad start (item 19). The app runs `NullPads`; the tests run a recorder and assert the frames. The window is the clip grid: a scene button per row, a pad per track, a stop row, PLAY/STOP, the tempo, and a launch log with the frame of each one; a press starts the transport, and the app opens `session::starterSet()` (four tracks, four scenes, no audio yet). `anchorClock()` is the offline path. `docs/images/ui-phase1-grid.png` is the window, rendered by `thunder_perform_shot --playing`. |
 
-**Checks that were green at `03f8b00`** — run the same before the next push, in this workspace:
+**Checks that were green at `2781725`** — run the same before the next push (this workspace starts without cmake,
+ninja or the venv: `python3 -m venv ~/.venv && ~/.venv/bin/pip install cmake ninja`, and the submodule needs
+`git submodule update --init`):
 
 ```
-export PATH="$HOME/.venv/bin:$PATH"          # ctest needs the venv's python
-cmake --build build -j 6 && ctest --test-dir build --output-on-failure    # 8/8
+export PATH="$HOME/.venv/bin:$PATH"
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo
+cmake --build build -j 6 && ctest --test-dir build --output-on-failure    # 9/9
 localedef -i de_DE -f UTF-8 /tmp/loc/de_DE.UTF-8
 LOCPATH=/tmp/loc ctest --test-dir build      # the comma-locale lines of test_session
 # The session's thread contract, under the sanitizer (its own build, session target only):
 cmake -S . -B build-tsan -DTP_TSAN=ON -DCMAKE_BUILD_TYPE=RelWithDebInfo
 cmake --build build-tsan --target test_session_threads -j 6
 setarch $(uname -m) -R ./build-tsan/tests/test_session_threads   # setarch: this kernel's ASLR entropy trips TSan
+# The window, headlessly: a PPM that the docs' PNG was made from.
+./build/app/thunder_perform_shot --out /tmp/ui.ppm --playing --seconds 3 --size 1280 800
 ```
 
-`tests/test_session` is 74 checks and `tests/test_launcher` is 63; none of them need a network or an audio device. The eight targets are `test_tone`,
-`test_bridge`, `test_report`, `test_ui`, `test_session`, `test_transport`, `test_launcher`, `test_session_threads`.
-The TSan run was clean at `42ac002` (0 warnings, exit 0) and CI now has a `tsan` job for it.
+The nine targets are `test_tone`, `test_bridge`, `test_report`, `test_ui`, `test_session`, `test_transport`,
+`test_launcher`, `test_session_threads` and the new `test_host_session` (33 checks: exact frames offline, and the
+real null-device callback). `test_session` is 74 checks and `test_launcher` 63; none of them need a network, an audio
+device or a window. The TSan run was clean at `42ac002` and CI has a `tsan` job for it; this session did not touch the
+session core, so it was not re-run.
 
 **Open review findings — reported, agreed, not applied.** Each is its own branch and PR:
 
-1. The session tests link `tp_host` and so the whole engine, and need neither.
-2. `app/session/transport.cpp` (`:14`, `:70`): the `kTapResetFrames` conversion re-derives the tap-reset window at the
+1. The session tests link `tp_host` and so the whole engine, and need neither (`tests/CMakeLists.txt`, `tp_test`).
+2. `app/session/transport.cpp` (`:12`, `:59`): the `kTapResetFrames` conversion re-derives the tap-reset window at the
    set's rate in a way that reads like a dance; one expression and a comment would say the same.
-3. ~~`Transport::last_` doubles as "the block start" and "the press time"~~ — done in `42ac002`: presses no longer
-touch the launcher's clock at all.
-4. `toJson` itself does not guard nan / inf: only `saveSet` validates first, so calling `toJson` directly writes
+3. `toJson` itself does not guard nan / inf: only `saveSet` validates first, so calling `toJson` directly writes
    `"bpm":nan`, which is not JSON.
 
-**Known gap for a later slice.** The Android CMake root (`app/platform/android/app/src/main/cpp/CMakeLists.txt`) does
-not compile `app/session` yet, so it carries no `third_party` include path. It does now carry `app/session` itself as an
-include directory, which `app/ui/ui.cpp` needs for the shared tempo range in `transport.h`; that build broke when the
-range became shared (`e5ce8e1`) and CI's Android job is what said so. When the session's sources join that build it
-needs the same `target_include_directories(... SYSTEM PRIVATE ".../thunder-plus/native/core/third_party")` line that
-`app/CMakeLists.txt` gives `tp_session` for `fast_float`.
+**Android build.** `app/platform/android/app/src/main/cpp/CMakeLists.txt` now compiles `app/session` and
+`app/perform` into its one shared library, with the submodule's `third_party` as a SYSTEM include for `fast_float`
+(decision 22). Before this session it carried `app/session` as an include path only, which is why `e5ce8e1`'s shared
+tempo range broke that build and CI's Android job is what said so. That file has never been built in this workspace —
+there is no NDK here — so the Android CI job is its first build, and the desktop build of the same sources and the
+same include paths is the only evidence that it is close.
 
 **Next slice, in order.** (1) The engine's scheduled pad start as a small PR into `thunder-plus/native` (decision 19)
-— the one thing that makes a clip audible, and it needs a merge the agent cannot do. (2) The host wiring (pads from the
-set, launcher events applied at their frames, the grid drawing the published view; a `Retrigger` restarts the pad it
-already has, it does not relaunch it). (3) Clip file import, then the mixer and crossfader UI. The grid's touch
-handling still waits on the Fold.
-
-**Two notes for whoever wires the host.** `Launcher::setSet` needs the audio thread stopped (it copies the set and
-clears the queue); `HostCore::stop` closes the device first, so load a set through that. And the session's clock is
-the transport's `now()` taken **before** `transport.advance()` for the block — the press queue and the restart check
-both assume that is the block's start.
+— the one thing that makes a clip audible, and it needs a merge the agent cannot do. (2) The three review findings
+above, one branch each. (3) Clip file import (a clip's `audio` path, its frames and rate filled in from the file), then
+the mixer and crossfader UI, then the Fold's touch results for the grid.
 
 ## Now
 
 | Phase | Content | Percent complete | State |
 |---|---|---|---|
 | 0 | Repo reset, submodule, architecture doc, native UI, CI, test tone on 3 platforms | **100%** (review pending) | Reset, submodule, native app (Dear ImGui, no web view), tests and CI are pushed and CI is green on Linux/Windows/macOS; the tone is measured on Linux, the Windows and Mac apps pass their own self-test in CI, the phone needs the Fold |
-| 1 | Grid, scenes, launch quantization, mixer, crossfader, audio clips | **25%** | `phase1/session-core`: the set model + `.tpset`, the transport and the launch scheduler with exact-frame tests. Grid input waits for the Fold; engine publication, clip import and the mixer UI are next |
+| 1 | Grid, scenes, launch quantization, mixer, crossfader, audio clips | **35%** | `phase1/session-core` + `phase1/host-session`: the set model and `.tpset`, the transport, the launch scheduler and the grid, all on the audio clock with exact-frame tests and a pad seam for the engine. A clip is not audible yet (engine PR, decision 19); clip import, the mixer and the Fold's touch input are next |
 | 2 | Stretch, tempo detection, warp markers, clip editor | 0% | — |
 | 3 | DJ EQ/filter, sends/returns, FX, cue output | 0% | — |
 | 4 | MIDI Learn, controller profiles | 0% | — |
@@ -156,14 +140,26 @@ both assume that is the block's start.
   and `tests/test_launcher` takes an unwarped 50000-frame loop through three boundaries. Not yet audible and not yet
   on the grid: no engine publication, no clip import, no touch input, and nothing draws the loop yet.
 
+- **`phase1/host-session` (phase 1, the host wiring).** `app/perform` (`tp_perform`, decision 24) owns the set, the
+  transport and the launcher and is the host's `BlockSink`: one session block per device callback, the clock taken
+  before the transport advances, the launcher drained and advanced, and every event handed to a `PadOutput` as a
+  `PadEvent` with the frame it lands on. `PadOutput` is where the engine's scheduled pad start goes (decision 19); the
+  app runs `NullPads` and a test runs a recorder. The window is the clip grid — a scene button per row, a pad per
+  track, a stop row, PLAY/STOP, the tempo and a launch log — drawn from the launcher's published state, with a press
+  starting the transport and `session::starterSet()` as the set a session opens with. `tests/test_host_session` proves
+  the wires: a mid-bar press on a bar line at frame 96000, a 96000-frame loop restarting at 192000 as a `Retrigger`, a
+  stop slot at 384000, the transport's frame equal to each block's start (0 mismatches), and a launch from the real
+  null-device callback on a 1/16 line. `tests/test_ui` presses through the grid and finds the launch in the log;
+  `ctest` 9/9. Not yet audible: nothing is handed to the engine until the pad-start PR lands, and the Android CMake
+  root does not link `tp_perform` yet.
+
 ## Next
 
-1. The Fold results for the input spike, then the Android input decision in `docs/DECISIONS.md`; the grid input
-   follows that answer.
+1. The engine's scheduled pad start as a small PR into `thunder-plus/native` (`docs/DECISIONS.md` 19) — the one thing
+   between the grid and a sound. `PadOutput::padEvent` is the single place it plugs in.
 2. The three open review findings of the session core, one branch each (see "Picking up tomorrow").
-3. Phase 1, next slice: the engine's scheduled pad start as a small PR into `thunder-plus/native` (`docs/DECISIONS.md`
-   19), then the host wiring (pads from the set, launcher events applied at their frames, a `Retrigger` restarting the
-   pad it already has), clip file import, and the mixer/crossfader UI.
+3. Clip file import (the clip's `audio` path and its frames and rate, read from the file), then the mixer and
+   crossfader UI, then the Fold's touch results for the grid and the Android input decision.
 4. Review phase 0 (branches above, into `dev` in that order; `phase0/review-fixes` goes after `phase0/native-ui`,
    since it is the phase 0 code the review was about, and `phase1/session-core` after both). Every finding has now been
    acted on; #11, #12 and the rest of the second pass live in the platform shells, which this workspace cannot

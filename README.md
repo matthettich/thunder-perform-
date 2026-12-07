@@ -8,9 +8,13 @@ native engine (the same C++ engine as the Thunder Plus native apps — one engin
 Cocoa/Metal on the Mac, NativeActivity/OpenGL ES 3 on Android. There is no web view, no HTML and, on Android, no Java.
 See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
-**Status:** Phase 0 is done and waiting on review; phase 1 (the session core: set model, `.tpset`, transport, launch
-scheduler) is in progress on `phase1/session-core`. See [docs/PROGRESS.md](docs/PROGRESS.md) — its first section is
-the pick-up note for the next session.
+**Status:** Phase 0 is done and waiting on review; phase 1 is in progress — the session core (set model, `.tpset`,
+transport, launch scheduler) on `phase1/session-core`, and the clip grid on the audio clock on
+`phase1/host-session`. A launch is exact and visible, and not yet audible: the engine's scheduled pad start is the
+open upstream PR. See [docs/PROGRESS.md](docs/PROGRESS.md) — its first section is the pick-up note for the next
+session.
+
+![The phase 1 window: the clip grid, four tracks by four scenes, one scene playing](docs/images/ui-phase1-grid.png)
 
 ## Documents
 
@@ -18,6 +22,8 @@ the pick-up note for the next session.
 |---|---|
 | [docs/CLIP-LAUNCHER-PLAN.md](docs/CLIP-LAUNCHER-PLAN.md) | The plan for the whole app, phase by phase |
 | [docs/PROGRESS.md](docs/PROGRESS.md) | Done, next, blocked, percent complete per phase |
+| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Threads, the audio graph, the session and how it is clocked |
+| [docs/DECISIONS.md](docs/DECISIONS.md) | The decisions taken where the plan was open |
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Threads, the audio graph, the native UI, how clips and engine instances fit |
 | [docs/CORE-BRIDGE.md](docs/CORE-BRIDGE.md) | The host's command language |
 | [docs/DECISIONS.md](docs/DECISIONS.md) | Decisions taken where the plan was open (starting with "the app is native") |

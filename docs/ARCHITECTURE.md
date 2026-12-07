@@ -133,6 +133,45 @@ desktop) will only turn a press into `requestLaunch()`; the audio side will call
 frame and offset to the host as the engine command's `at`. `tests/test_session`, `test_transport` and `test_launcher`
 cover all three with no device, and `test_launcher` asserts the exact launch frame at 120, 131 and 137 BPM.
 
+## The performance: the session on the host's clock
+
+`app/perform` (`tp_perform`) is the layer between the window and the two libraries under it. It owns the `Set`, the
+`Transport` and the `Launcher`, and it is the host's `BlockSink`, so the session has exactly one clock: the device
+callback's.
+
+```
+app/ui  →  app/perform (set · transport · launcher · pad events)  →  app/host (device, engine)
+                                                                ↘  app/session (model, timing)
+```
+
+One block, in this order, on the audio thread — and nothing in it allocates, locks, waits, logs or touches a file:
+
+1. `now = transport.now()`: the clock the block **starts** at. This reading, not the one after the advance, is what
+   the press queue and the launcher's loop-restart check both assume.
+2. `transport.advance(frames)`.
+3. `launcher.advance(now, frames)`: the presses the UI queued, then everything due inside the block, in frame order.
+4. Every event goes to `PadOutput::padEvent` as a `PadEvent` (kind, track, clip, frame, offset), and into a fixed
+   512-event ring the UI drains for its log.
+
+The frames are host frames: the count of samples the output has rendered since `start()`, the same timeline the
+engine's `at` takes. `Perform::frameMismatches()` counts a block whose `blockStart` and the transport's frame
+disagreed; the two must be one number, and `tests/test_host_session` asserts it stays 0.
+
+**The pads are a seam.** `PadOutput` is where the engine's scheduled pad start goes (`docs/DECISIONS.md` item 19):
+the app runs `NullPads`, which counts the events and does nothing else, and a test runs a recorder and asserts the
+frames (96000 for a bar line at 120 BPM; 192000 for a 96000-frame loop's restart, reported as a `Retrigger`). When
+that engine PR lands, the implementation is one class and one line in `app/perform/perform.cpp`; nothing in the UI or
+the session changes.
+
+**What the grid draws** is the launcher's published state, at most one block old: a pad reads queued from the press
+queue (on the pressing thread, the same thread that draws) and playing from the atomics `advance()` publishes. The
+window never infers a launch from its own click.
+
+`Perform::anchorClock()` is the offline path — the same block loop with no device — for tests and, later, phase 6's
+render pass. A set is swapped with the audio stopped (`setSet`, `loadSet`), because `Launcher::setSet` copies the set
+and clears the queue; every start re-anchors the transport to the device's rate, so frame 0 of the transport is frame
+0 of the host.
+
 ## Clips, tracks and engine instances
 
 The plan's concepts (section 2) map onto the engine like this:
