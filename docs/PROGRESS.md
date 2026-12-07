@@ -63,8 +63,10 @@ touch the launcher's clock at all.
    `"bpm":nan`, which is not JSON.
 
 **Known gap for a later slice.** The Android CMake root (`app/platform/android/app/src/main/cpp/CMakeLists.txt`) does
-not compile `app/session` yet, so it carries no `third_party` include path. When the session joins that build it needs
-the same `target_include_directories(... SYSTEM PRIVATE ".../thunder-plus/native/core/third_party")` line that
+not compile `app/session` yet, so it carries no `third_party` include path. It does now carry `app/session` itself as an
+include directory, which `app/ui/ui.cpp` needs for the shared tempo range in `transport.h`; that build broke when the
+range became shared (`e5ce8e1`) and CI's Android job is what said so. When the session's sources join that build it
+needs the same `target_include_directories(... SYSTEM PRIVATE ".../thunder-plus/native/core/third_party")` line that
 `app/CMakeLists.txt` gives `tp_session` for `fast_float`.
 
 **Next slice, in order.** (1) The engine's scheduled pad start as a small PR into `thunder-plus/native` (decision 19)

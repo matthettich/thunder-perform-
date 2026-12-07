@@ -27,9 +27,14 @@ add_library(thunderperform SHARED
   "${imgui_SOURCE_DIR}/backends/imgui_impl_opengl3.cpp"
   "${ANDROID_NDK}/sources/android/native_app_glue/android_native_app_glue.c")
 
+# app/session is headers only here: the UI reads the app's one tempo range (tp::session::kMinBpm/kMaxBpm) from
+# app/session/transport.h, which on the desktop arrives through tp_ui's link to tp_session. This build compiles no
+# session source, so it needs the include path and nothing else (see the note in docs/PROGRESS.md for the day the
+# session's own sources join this build).
 target_include_directories(thunderperform PRIVATE
   "${REPO}/app/host"
   "${REPO}/app/ui"
+  "${REPO}/app/session"
   "${REPO}/thunder-plus/io/vendor/miniaudio"
   "${REPO}/thunder-plus/native/core/include"
   "${ANDROID_NDK}/sources/android/native_app_glue")
