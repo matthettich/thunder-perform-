@@ -338,16 +338,24 @@ int main() {
     r.ready();
     r.launcher.requestLaunch(4, 0, r.t);
     const auto ev = r.runTo(72000 + 128);
-    int repeats = 0;
-    for (const auto& x : ev)
-      if (x.kind == EventKind::Launch && x.track == 4) repeats++;
-    check(repeats == 4 && anyAt(ev, 0, EventKind::Launch, 4, cf) && anyAt(ev, 24000, EventKind::Launch, 4, cf) &&
-              anyAt(ev, 48000, EventKind::Launch, 4, cf) && anyAt(ev, 72000, EventKind::Launch, 4, cf),
-          "repeat re-triggers every beat while held");
+    int launches = 0;
+    int retriggers = 0;
+    for (const auto& x : ev) {
+      if (x.track != 4) continue;
+      if (x.kind == EventKind::Launch) launches++;
+      if (x.kind == EventKind::Retrigger) retriggers++;
+    }
+    check(launches == 1 && anyAt(ev, 0, EventKind::Launch, 4, cf), "a repeat's first launch is a Launch, at 0");
+    check(retriggers == 3 && anyAt(ev, 24000, EventKind::Retrigger, 4, cf) &&
+              anyAt(ev, 48000, EventKind::Retrigger, 4, cf) && anyAt(ev, 72000, EventKind::Retrigger, 4, cf),
+          "and its later re-triggers are Retrigger events, every beat while held");
+    check(r.launcher.playingSince(4) == 72000 && r.launcher.playingClip(4) == cf,
+          "a re-trigger restarts the clip on the track");
     r.launcher.release(4, r.t);   // just past beat 3
     const auto stopped = r.runTo(96000 + 128);
     check(anyAt(stopped, 96000, EventKind::Stop, 4, -1), "the release stopped it on the next bar");
-    check(!anyAt(stopped, 96000, EventKind::Launch, 4, cf), "no re-trigger after the release");
+    check(!anyAt(stopped, 96000, EventKind::Launch, 4, cf) && !anyAt(stopped, 96000, EventKind::Retrigger, 4, cf),
+          "no re-trigger after the release");
   }
 
   // ---- repeat: a release before the first launch lands cancels it too
@@ -373,8 +381,8 @@ int main() {
     const auto ev = r.runTo(96000 + 128);   // F is 2 s (96000 frames) and on a 1/4 grid
     int launches = 0;
     for (const auto& x : ev)
-      if (x.kind == EventKind::Launch && x.track == 4) launches++;
-    check(launches == 1, "a scene-launched repeat launched once");
+      if ((x.kind == EventKind::Launch || x.kind == EventKind::Retrigger) && x.track == 4) launches++;
+    check(launches == 1, "a scene-launched repeat launched once, and re-triggered never");
     check(anyAt(ev, 96000, EventKind::Stop, 4, -1), "and stopped at its length, not looping with no finger");
     check(!r.launcher.playing(4) && !r.launcher.queued(4), "nothing is left playing or queued on the repeat's track");
   }

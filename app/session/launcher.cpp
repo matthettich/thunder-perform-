@@ -241,7 +241,7 @@ int Launcher::advance(const TimePoint& blockStart, int frames) {
       }
 
       Event e;
-      e.kind = EventKind::Launch;
+      e.kind = p.retrigger ? EventKind::Retrigger : EventKind::Launch;
       e.track = t;
       e.clip = p.clip;
       e.frame = at;
@@ -258,6 +258,7 @@ int Launcher::advance(const TimePoint& blockStart, int frames) {
       if (clip->mode == LaunchMode::Repeat && held_[(size_t)t] && grid > 0.0) {
         p.atBeat = p.atBeat + grid;
         p.atFrame = frameFor(blockStart, p.atBeat);
+        p.retrigger = true;   // the next one restarts a clip that is already playing
         continue;
       }
       p = Pending();

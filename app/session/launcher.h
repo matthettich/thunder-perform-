@@ -24,6 +24,8 @@ namespace session {
 
 class Launcher {
  public:
+  // Launch starts a clip (a press, a scene); Retrigger restarts a repeat clip that is already playing and still held
+  // down, so the host can restart the pad it has rather than take it for a new launch; Stop silences the track.
   enum class EventKind { Launch, Stop, Retrigger };
 
   struct Event {
@@ -84,6 +86,7 @@ class Launcher {
     double atBeat = 0.0;
     int64_t atFrame = 0;
     int clip = -1;
+    bool retrigger = false;   // a repeat's next re-trigger, not a fresh press: the event is a Retrigger
   };
   struct Playing {
     bool active = false;
