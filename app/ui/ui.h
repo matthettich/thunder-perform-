@@ -50,6 +50,10 @@ class Ui {
   void togglePlay();
   void setBpm(double bpm);
 
+  // The host was stopped underneath the UI (Android pauses the activity, which stops the audio): whatever was playing
+  // went with the engine, so the pad goes back to PLAY and the meter falls (review finding #6).
+  void onHostStopped();
+
   double bpm() const { return bpm_; }
   bool playing() const { return playing_; }
   // The last command's failure, "" when there is none. The UI shows it; tests read it.

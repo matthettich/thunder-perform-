@@ -140,8 +140,10 @@ void handleCommand(android_app* app, int32_t command) {
       break;
     case APP_CMD_PAUSE:
       // No foreground service yet (docs/REVIEW-PHASE-0.md): the audio stops with the app instead of playing on
-      // silently in the background.
+      // silently in the background. The engine goes with it, so the pad has to stop claiming the tone is playing: a
+      // resume starts a fresh engine, and a stale "playing" would send test.stop to it (review finding #6).
       if (gHost) gHost->stop();
+      if (gUi) gUi->onHostStopped();
       break;
     case APP_CMD_RESUME:
       if (gUi) gUi->start();

@@ -126,10 +126,13 @@ void init(const Display& display) {
 
   applyStyle();
 
-  // Fonts at the display's pixel density, so text is crisp on a retina Mac and a 400+ dpi phone.
+  // Fonts at the display's pixel density, so text is crisp on a retina Mac and a 400+ dpi phone. The atlas is always
+  // `points * d` device pixels, once: S() is already `points * d` where the window's coordinates are pixels, so the
+  // two must not be multiplied together (review finding #1 — that asked for 15 d^2 px and drew text d times too big
+  // on Windows and Android).
   const float density = std::max(1.0f, display.d);
-  gFont = loadFont(S(15) * density);
-  gBig = loadFont(S(27) * density);
+  gFont = loadFont(15.0f * density);
+  gBig = loadFont(27.0f * density);
   if (display.unitsArePixels) {
     io.FontGlobalScale = 1.0f;
   } else {
@@ -196,6 +199,14 @@ void Ui::togglePlay() {
     std::snprintf(b, sizeof b, "{\"t\":\"test.play\",\"bpm\":%d}", (int)std::lround(bpm_));
     if (jsonString(send(b), "t") != "error") playing_ = true;
   }
+}
+
+void Ui::onHostStopped() {
+  // The engine is gone (Android pauses the activity and stops the audio), so nothing is playing any more: a pad left
+  // on STOP would send `test.stop` to a fresh engine and go on lying about it (review finding #6).
+  playing_ = false;
+  level_ = 0.0f;
+  hold_ = 0.0f;
 }
 
 void Ui::setBpm(double bpm) {
