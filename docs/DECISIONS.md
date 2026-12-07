@@ -261,3 +261,32 @@ accidentally right for a loop. A scheduled pad start is one command and one test
 only thing that renders audio, and is the smallest change that makes the plan's launch promise true. If upstream
 refuses it, the fallback is one engine track per clip with sample-accurate mix gates, accepting that one-shots enter
 at their loop point; that is a worse instrument, so it is not the plan.
+
+## 20. A repeat re-triggers with `Retrigger`, not with a second `Launch`
+
+**Decision.** `Launcher::EventKind::Retrigger` is emitted for every re-trigger of a repeat clip that is still held
+down. The repeat's first launch, and every launch by trigger, gate, toggle or a scene, stays `Launch`. A `Retrigger`
+carries the same clip, frame and offset and moves the track's playing state exactly as a launch does. On one frame the
+order is stop, then retrigger, then launch.
+
+**Why.** The host hands these events to the engine as pad starts. A re-trigger restarts a pad that is already playing:
+`Launch` also means "this clip is now the track's clip", which is not news to anyone on a re-trigger and would make
+the UI and the host treat each beat of a held repeat as a fresh selection. Keeping both kinds also stops the enum
+value from being dead code that claims a distinction the scheduler never makes (the review found exactly that).
+`tests/test_launcher` checks a held repeat reports one `Launch` at its first frame and `Retrigger` on every line after,
+and that a scene-launched repeat — which nothing holds down — reports neither after its one launch.
+
+## 21. The set file's JSON is locale-independent, and a leading BOM is skipped
+
+**Decision.** `json::parse` reads a number with the RFC 8259 grammar straight off the bytes — sign, integer,
+fraction, exponent — and scales it with `std::pow`, instead of handing it to `strtod`. The writer replaces the locale's
+decimal point with `.` after `snprintf`. A UTF-8 BOM at the very start of the text is skipped once; a BOM anywhere else
+is still an error, and so is a BOM with nothing after it.
+
+**Why.** `strtod` and `printf` read `LC_NUMERIC`. On a machine whose locale uses a comma, `saveSet` would write
+`"bpm":131,5` — not JSON, unreadable by anything, including this app — and reading `131.5` would stop at the dot, so
+the file would only ever open in the locale that wrote it. A set is a person's work and it travels: written at home,
+opened on the phone, sent to someone else. The grammar costs a dozen lines and is also stricter about what it accepts
+(no leading zeros, no `1.`, no bare exponent), which is what a file format wants. The BOM is what a Windows editor
+writes by default; refusing a whole set over three bytes would be a bad trade, and `docs/ARCHITECTURE.md` already
+calls the parser the app's own small one.
