@@ -72,7 +72,9 @@ window in it:
   frames)` fills the launcher's own buffer with the launches and stops due inside one audio block — in frame order,
   each with its frame and, for legato, the offset into the new clip — and returns how many there are. That buffer and
   the per-track state the call compares against are sized once, so it allocates nothing and can run in the device's
-  callback. Modes are trigger, gate, toggle and repeat; scene launches and stop slots are in the same scheduler.
+  callback. Modes are trigger, gate, toggle and repeat; scene launches and stop slots are in the same scheduler, and a
+  scene launch holds nothing down, so a gate or repeat clip in its row plays once instead of waiting for a release
+  that can never come.
 
 The split is what lets the grid and the engine arrive separately: the grid (touch on the Fold, the mouse on the
 desktop) will only turn a press into `requestLaunch()`; the audio side will call `advance()` and hand each event's

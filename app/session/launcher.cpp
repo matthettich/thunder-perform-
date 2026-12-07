@@ -66,7 +66,7 @@ int64_t Launcher::frameFor(const TimePoint& now, double beat) const {
   return now.frame + (int64_t)std::llround((beat - now.beat) * framesPerBeat(now));
 }
 
-int64_t Launcher::queueClip(int track, int index, const TimePoint& now, bool allowToggle, std::string* error) {
+int64_t Launcher::queueClip(int track, int index, const TimePoint& now, bool press, std::string* error) {
   if (error) error->clear();
   const Clip* clip = set_.clip(index);
   if (!trackOk(track) || !clip) {
@@ -76,8 +76,8 @@ int64_t Launcher::queueClip(int track, int index, const TimePoint& now, bool all
   last_ = now;
 
   // Toggle: the same press that started it stops it. The stop is queued on the set's grid, so the off lands on a
-  // line like the on did. A scene launch does not toggle: it starts every clip in its row (allowToggle false).
-  if (allowToggle && clip->mode == LaunchMode::Toggle && playing_[(size_t)track].active &&
+  // line like the on did. A scene launch does not toggle: it starts every clip in its row (press false).
+  if (press && clip->mode == LaunchMode::Toggle && playing_[(size_t)track].active &&
       playing_[(size_t)track].clip == index &&
       !(pending_[(size_t)track].active && !pending_[(size_t)track].stop && pending_[(size_t)track].clip == index)) {
     const double at = nextBoundary(now.beat, quantizeBeats(set_.quantize));
@@ -86,7 +86,9 @@ int64_t Launcher::queueClip(int track, int index, const TimePoint& now, bool all
     return frame;
   }
 
-  if (clip->mode == LaunchMode::Gate || clip->mode == LaunchMode::Repeat) held_[(size_t)track] = true;
+  // Only a press holds a clip down. A scene launch has no finger on the cell, so its gate and repeat clips play once,
+  // to their length, instead of looping until a release that can never come.
+  if (press && (clip->mode == LaunchMode::Gate || clip->mode == LaunchMode::Repeat)) held_[(size_t)track] = true;
 
   const double at = boundaryFor(index, now.beat);
   const int64_t frame = frameFor(now, at);
@@ -119,6 +121,7 @@ void Launcher::requestScene(int scene, const TimePoint& now, std::vector<int64_t
   for (int t = 0; t < set_.trackCount(); t++) {
     const Cell& c = set_.cell(t, scene);
     int64_t at = -1;
+    // No press: nothing in the row is held down by the scene.
     if (c.kind == CellKind::Clip) at = queueClip(t, c.clip, now, false, nullptr);
     else if (c.kind == CellKind::Stop) at = requestStop(t, now);
     if (frames) (*frames)[(size_t)t] = at;

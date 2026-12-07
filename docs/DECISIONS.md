@@ -232,7 +232,9 @@ is the first grid line at or after the press, so a press exactly on the line is 
 stops at its clip's length (a rate conversion, never a tempo change), `gate` and `repeat` cancel a launch released before its
 line and stop at the next line when released while playing, `toggle` makes the second press a queued stop, and
 `repeat` re-triggers on the clip's own grid while held. Legato reports the offset into the new clip (the position the
-old one had reached); a scene launch starts every clip in its row and does not toggle a playing clip off.
+old one had reached); a scene launch starts every clip in its row and does not toggle a playing clip off, and it
+holds nothing down — a scene has no finger on a cell, so a gate or repeat clip in its row plays once, to its length,
+rather than waiting for a release that can never come (which used to leave a scene-launched repeat looping forever).
 
 **Why.** The plan's one hard promise is sample-accurate launches. Recomputing a boundary from the beat on every block
 is one rounding away from landing a frame early or late at tempos that do not divide the sample rate; resolving once

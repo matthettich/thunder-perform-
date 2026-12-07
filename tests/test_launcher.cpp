@@ -364,6 +364,21 @@ int main() {
     check(!r.launcher.playing(4), "the repeat's track stays silent");
   }
 
+  // ---- a scene launch has no finger to release: a repeat in its row plays once instead of looping forever
+  {
+    Rig r;
+    r.set = base;
+    r.ready();
+    r.launcher.requestScene(0, r.t, nullptr);
+    const auto ev = r.runTo(96000 + 128);   // F is 2 s (96000 frames) and on a 1/4 grid
+    int launches = 0;
+    for (const auto& x : ev)
+      if (x.kind == EventKind::Launch && x.track == 4) launches++;
+    check(launches == 1, "a scene-launched repeat launched once");
+    check(anyAt(ev, 96000, EventKind::Stop, 4, -1), "and stopped at its length, not looping with no finger");
+    check(!r.launcher.playing(4) && !r.launcher.queued(4), "nothing is left playing or queued on the repeat's track");
+  }
+
   // ---- a tempo change moves the frame, not the musical boundary
   {
     Rig r;

@@ -53,8 +53,9 @@ class Launcher {
   // Queue a stop (the track's stop button, or a stop slot in the grid).
   int64_t requestStop(int track, const TimePoint& now);
 
-  // Launch a scene: every clip in the row, every stop slot stops its track, empty cells do nothing. `frames`, when
-  // given, gets one estimate per track (-1 where nothing was queued).
+  // Launch a scene: every clip in the row, every stop slot stops its track, empty cells do nothing. A scene has no
+  // finger on any cell, so a gate or repeat clip in the row plays once, to its length, held down by nobody. `frames`,
+  // when given, gets one estimate per track (-1 where nothing was queued).
   void requestScene(int scene, const TimePoint& now, std::vector<int64_t>* frames = nullptr);
 
   // The finger came up: a gate or repeat cancels a launch that has not landed; one that is playing stops at the
@@ -99,7 +100,9 @@ class Launcher {
   bool push(const Event& e);   // false when this block's buffer is full
 
   bool trackOk(int track) const;
-  int64_t queueClip(int track, int index, const TimePoint& now, bool allowToggle, std::string* error);
+  // `press` is true when a finger (or the mouse) is on that cell: only a press holds a gate or repeat down, and only
+  // a press can toggle a playing clip off.
+  int64_t queueClip(int track, int index, const TimePoint& now, bool press, std::string* error);
   double gridFor(int clip) const;                 // the clip's quantize, in beats (0 = none)
   double boundaryFor(int clip, double beat) const;
   int64_t frameFor(const TimePoint& now, double beat) const;
