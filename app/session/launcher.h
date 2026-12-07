@@ -47,7 +47,8 @@ class Launcher {
   // Queue a clip (the grid's press). A clip that is already queued is replaced by this one. In Toggle mode, pressing
   // the playing clip queues a stop instead. Gate and Repeat remember that the finger is down.
   // Returns the frame the launch is due on (an estimate: the tempo may move before then; the returned Event is
-  // authoritative), or -1 with `error` set.
+  // authoritative), or -1 with `error` set. A stop cell is not a clip and is refused with a reason that says so: the
+  // grid's stop slot belongs to requestStop().
   int64_t requestLaunch(int track, int scene, const TimePoint& now, std::string* error = nullptr);
 
   // Queue a stop (the track's stop button, or a stop slot in the grid).

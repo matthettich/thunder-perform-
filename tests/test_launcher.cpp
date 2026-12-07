@@ -431,6 +431,17 @@ int main() {
     check(r.launcher.requestLaunch(99, 0, r.t, &error) == -1, "a track outside the set returns an error");
   }
 
+  // ---- a stop cell is a stop, not an empty slot: requestLaunch says which
+  {
+    Rig r;
+    r.set = base;
+    r.ready();
+    std::string error;
+    check(r.launcher.requestLaunch(6, 0, r.t, &error) == -1, "requestLaunch refuses a stop cell");
+    check(error.find("stop") != std::string::npos, "and says it is a stop, not an empty slot: " + error);
+    check(r.launcher.requestStop(6, r.t) >= 0, "requestStop is the call that slot wants");
+  }
+
   // ---- advance() allocates nothing: it is the call the audio callback makes every block
   {
     Rig r;

@@ -102,7 +102,12 @@ int64_t Launcher::requestLaunch(int track, int scene, const TimePoint& now, std:
     if (error) *error = "the slot is outside the grid";
     return -1;
   }
-  return queueClip(track, set_.clipAt(track, scene), now, true, error);
+  const Cell& c = set_.cell(track, scene);
+  if (c.kind == CellKind::Stop) {
+    if (error) *error = "that slot is a stop, not a clip (stop the track with requestStop)";
+    return -1;
+  }
+  return queueClip(track, c.clip, now, true, error);
 }
 
 int64_t Launcher::requestStop(int track, const TimePoint& now) {
