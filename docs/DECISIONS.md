@@ -310,3 +310,39 @@ correctly rounded by construction, reads bytes rather than `LC_NUMERIC`, and ret
 which is what a file format needs. It is header-only and already in the tree for the engine's JSON, so the app adds no
 dependency and no new licence. `tests/test_session` checks that `toJson` after `fromJson` is byte for byte the
 `toJson` before it, through `saveSet` and `loadSet` too.
+
+## 23. A loop restarts at its own length, and phase 1 does not correct its drift
+
+**Decision.** A clip carries a loop flag (`.tpset` `"loop"`, default **true**, editable per clip). A playing clip whose
+flag is on restarts at `lengthFrames()` — its own length at the device rate — and that restart is a `Retrigger`
+(decision 20), so the host restarts the pad it already has instead of being handed the same clip as a new launch. A
+clip with the flag off keeps today's behaviour: it plays once and reports its `Stop` at its end. The restart frame is
+`launchFrame + n x lengthFrames()` exactly; if the engine has no restart-in-place, the flag waits for the scheduled
+pad start of decision 19 rather than being emulated in the host. A held **Repeat** is the exception: while a finger
+holds it, its own quantize grid re-triggers it (decision 20), and a loop end falling between two of those is not
+reported separately — the grid governs while the finger is down. A clip with no audio (`frames` = 0) never loops: it
+has no length to loop at. Scene launches and stop slots are unchanged.
+
+**Why.** Phase 1 has no warping, so a clip's end lands wherever its file ends, which is almost never on a bar. That
+left three behaviours, and only one of them is honest:
+
+- **One-shot only** (what the code does today) means a set of eight loops goes silent a fraction of a bar after it is
+  launched. The plan's phase 1 gate — "a set of 8 loops launches in time … and survives save/load" — cannot be heard
+  as passing, and every user of every launcher expects a sample in a cell to loop.
+- **Restart on the musical grid** (at the next bar/quantize line) would skip or repeat the tail of the file every
+  time the two grids disagree, which is audible as a stutter and would make the launcher sound broken rather than
+  unwarped.
+- **Repitch to the set tempo** is the phase 2 answer (`Repitch`, plan section 5) and it changes the pitch of the
+  clip, which is a musical decision the user has not made. It is also a stretch path, and phase 1 deliberately has
+  none.
+
+So a loop repeats on its own length and *drifts* against the transport if its length is not a whole number of beats
+at the set tempo. That is the true state of an unwarped launcher, and the app should say it rather than hide it: the
+grid shows each clip's length in beats (`lengthFrames(rate) / framesPerBeat`) so a mismatch is visible before the
+show, and phase 1's gate is met with exact-length loops — the test clips are whole bars. Correcting the drift is
+phase 2's stretch, and when it arrives this decision does not change: the loop still restarts at its own end, the end
+just lands where the warp markers say.
+
+**Not built yet.** This is a decision, not a commit: the flag, the launcher's restart path, the `.tpset` field and its
+tests are the next slice's first item. Nothing has shipped, so the field can still be added to version 1 with no
+migration: a set without it loads as `"loop": true`.
