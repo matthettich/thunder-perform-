@@ -32,10 +32,32 @@ waiting on review** (`docs/REVIEW-PHASE-0.md`).
   ImGui (MIT, pinned) on Win32/Direct3D 11, Cocoa/Metal and NativeActivity/OpenGL ES 3; Android has no Kotlin, no Java
   and no assets any more. `tests/test_ui` drives the window headlessly, `thunder_perform_shot` renders it to an image
   (`docs/images/ui-phase0-native.png`).
+- **`phase0/review-fixes`** (off `phase0/native-ui`). The findings of the phase 0 code review
+  (`docs/REVIEW-PHASE-0-CODE.md`, on `kilo/cool-buffer-sjs` at `b8f1e8a`), acted on:
+  - **Fixed.** #1 the font atlas is `points x d` device pixels once (it asked for `15 x d x d` on Windows and Android,
+    text ~`d` times too big); #2 `stats` RMS is over the same window as its sum of squares, not over all frames since
+    start; #3 the selftest's silence RMS divides by its own window, so a non-silent tail can no longer pass the gate;
+    #4 the report's `error` is escaped (CI parses that file); #5 `<cstdlib>` for `strtod`; #6 Android's pause clears the
+    pad, so a resume starts a fresh engine with PLAY, not a stale STOP; #7 `pending_` removed (nothing ever filled it);
+    #8 `core_` is a lock-free `std::atomic` pointer, so the first callback cannot read a half-published engine;
+    #10 `enginePost` holds the host lock, so the engine's one-producer ring stays one producer; #13 `writeReport`
+    reports failure, and a `--report` that cannot be written fails `--selftest`; #15 the null output says why a second
+    open failed; #16 `stop()` clears the frame count and the sample rate, so `stats` after `audio.stop` reports zero.
+  - **Rejected, with reasons.** #9 (the peak CAS loop is already correct: the audio thread is its only writer and the
+    UI only exchanges it; C++17 has no `fetch_max`, and the loop is the portable form). #14 (the bridge scanner tolerates
+    trailing junk and could match a key inside a string value; the format's flatness is already load-bearing, so a
+    comment saying so is now in `host.cpp` rather than a parser rewrite).
+  - **Not done: #11, #12** (Android EGL teardown and the Windows null render target): both are real, both need a
+    platform that cannot be built from this workspace, and the task's scope put them outside the group asked for.
+  - **Checked here:** `cmake -S . -B build-p0 && cmake --build build-p0 -j 6`, `ctest` **4/4** (the new
+    `tests/test_report` covers #4 and #13), and the RMS test proven to fail against the old denominator (`0.0429` then
+    `0.0284`, ratio 0.66). **Not verified:** any Windows, macOS or Android build or device — the font fix and the
+    Android lifecycle fix are compiled only where this workspace can compile them (`app/ui` on Linux, headless).
 
 ## Next
 
-1. Review phase 0 (branches above, into `dev` in that order).
+1. Review phase 0 (branches above, into `dev` in that order); `phase0/review-fixes` goes after `phase0/native-ui`,
+   since it is the phase 0 code the review was about. Findings #11 and #12 are the ones still open.
 2. Phase 1: the grid and the clock — `thunder/live.h` in the host, a song model and `.tpset` in the app, launch
    quantization with its tests.
 
