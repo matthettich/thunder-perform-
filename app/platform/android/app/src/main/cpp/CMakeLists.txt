@@ -16,28 +16,36 @@ tp_add_engine("${REPO}" "${CMAKE_BINARY_DIR}/engine")
 # Dear ImGui, the UI toolkit (MIT), pinned in cmake/imgui.cmake.
 include("${REPO}/cmake/imgui.cmake")
 
-# One shared library: the NativeActivity entry point, the UI, the host, the engine, and ImGui with its two backends.
-# There is no Java in this app (the manifest is hasCode=false) and no page: everything is native.
+# One shared library: the NativeActivity entry point, the UI, the performance, the host, the session, the engine, and
+# ImGui with its two backends. There is no Java in this app (the manifest is hasCode=false) and no page: everything is
+# native. The desktop builds these as separate static libraries (app/CMakeLists.txt); here they are the same sources
+# compiled once into the one library the APK carries, so an Android-only break cannot be a link line the desktop has
+# and this file does not.
 add_library(thunderperform SHARED
   main_android.cpp
   "${REPO}/app/ui/ui.cpp"
+  "${REPO}/app/perform/perform.cpp"
+  "${REPO}/app/session/json.cpp"
+  "${REPO}/app/session/session.cpp"
+  "${REPO}/app/session/launcher.cpp"
+  "${REPO}/app/session/transport.cpp"
   "${REPO}/app/host/host.cpp"
   "${REPO}/app/host/audio.cpp"
   "${imgui_SOURCE_DIR}/backends/imgui_impl_android.cpp"
   "${imgui_SOURCE_DIR}/backends/imgui_impl_opengl3.cpp"
   "${ANDROID_NDK}/sources/android/native_app_glue/android_native_app_glue.c")
 
-# app/session is headers only here: the UI reads the app's one tempo range (tp::session::kMinBpm/kMaxBpm) from
-# app/session/transport.h, which on the desktop arrives through tp_ui's link to tp_session. This build compiles no
-# session source, so it needs the include path and nothing else (see the note in docs/PROGRESS.md for the day the
-# session's own sources join this build).
 target_include_directories(thunderperform PRIVATE
   "${REPO}/app/host"
   "${REPO}/app/ui"
+  "${REPO}/app/perform"
   "${REPO}/app/session"
   "${REPO}/thunder-plus/io/vendor/miniaudio"
   "${REPO}/thunder-plus/native/core/include"
   "${ANDROID_NDK}/sources/android/native_app_glue")
+# The set file's numbers are read and written with the engine submodule's vendored fast_float (decision 22), the same
+# header-only copy and the same reason as app/CMakeLists.txt's tp_session: SYSTEM, because it is not our code.
+target_include_directories(thunderperform SYSTEM PRIVATE "${REPO}/thunder-plus/native/core/third_party")
 
 target_compile_features(thunderperform PRIVATE cxx_std_17)
 target_compile_options(thunderperform PRIVATE -Wall -Wextra)
