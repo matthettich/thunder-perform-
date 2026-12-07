@@ -406,6 +406,16 @@ void Ui::frame() {
 
     const ImVec2 origin = ImGui::GetCursorScreenPos();
     const float gridBottom = origin.y + headerH + gap + (float)scenes * (cellH + gap) + stopH;
+    // The layout the pads are drawn at, kept for cellBox() (and so for a test or a controller's pointer). One set of
+    // numbers: the loop below asks padOrigin() for every corner it draws.
+    gridX_ = origin.x + sceneW + gap;
+    gridY_ = origin.y + headerH + gap;
+    padStepX_ = cellW + gap;
+    padStepY_ = cellH + gap;
+    padW_ = cellW;
+    padH_ = cellH;
+    gridTracks_ = tracks;
+    gridScenes_ = scenes;
 
     // Track names, above the pads.
     for (int t = 0; t < tracks; t++) {
@@ -441,8 +451,7 @@ void Ui::frame() {
     // The pads.
     for (int s = 0; s < scenes; s++) {
       for (int t = 0; t < tracks; t++) {
-        const ImVec2 p(origin.x + sceneW + gap + (float)t * (cellW + gap),
-                       origin.y + headerH + gap + (float)s * (cellH + gap));
+        const ImVec2 p = padOrigin(t, s);
         const ImVec2 size(cellW, cellH);
         const session::Cell cell = set.cell(t, s);   // a copy: the set is not written while the audio runs
 
@@ -579,6 +588,22 @@ void Ui::frame() {
   }
 
   ImGui::End();
+}
+
+ImVec2 Ui::padOrigin(int track, int scene) const {
+  return ImVec2(gridX_ + (float)track * padStepX_, gridY_ + (float)scene * padStepY_);
+}
+
+Ui::CellBox Ui::cellBox(int track, int scene) const {
+  CellBox box;
+  if (track < 0 || scene < 0 || track >= gridTracks_ || scene >= gridScenes_ || padW_ <= 0.0f || padH_ <= 0.0f) {
+    return box;
+  }
+  const ImVec2 p = padOrigin(track, scene);
+  box.valid = true;
+  box.min = p;
+  box.max = ImVec2(p.x + padW_, p.y + padH_);
+  return box;
 }
 
 }  // namespace ui

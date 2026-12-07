@@ -17,6 +17,7 @@
 #include <string>
 #include <vector>
 
+#include "imgui.h"   // ImVec2: Ui::cellBox answers where a pad was drawn
 #include "perform.h"
 
 namespace tp {
@@ -81,6 +82,18 @@ class Ui {
   perform::Perform& perform() { return perform_; }
   const perform::Perform& perform() const { return perform_; }
 
+  // Where one pad was drawn, in window coordinates, as of the last frame(). The grid's layout is the UI's business —
+  // a test that wants to press a pad with real mouse input, and a future controller's pointer, ask the thing that drew
+  // it rather than repeating its arithmetic. `valid` is false before the first frame and for a cell the set has not
+  // got.
+  struct CellBox {
+    bool valid = false;
+    ImVec2 min{0.0f, 0.0f};
+    ImVec2 max{0.0f, 0.0f};
+    bool contains(const ImVec2& p) const { return valid && p.x >= min.x && p.x < max.x && p.y >= min.y && p.y < max.y; }
+  };
+  CellBox cellBox(int track, int scene) const;
+
   void pump();    // host events, pad events and the meter; frame() calls it first, the tests call it themselves
   void frame();   // one frame of the whole window
 
@@ -89,6 +102,14 @@ class Ui {
   void note(const std::string& text);
   std::string send(const std::string& command);
   void notePads();   // what the audio thread decided since the last frame, into the log
+
+  // The grid's own layout, recorded by frame() and read by cellBox(): the top-left pad's origin plus the step between
+  // pads, so both use one arithmetic and neither can drift from the other.
+  ImVec2 padOrigin(int track, int scene) const;
+  float gridX_ = 0.0f, gridY_ = 0.0f;   // the top-left pad's corner (the scene column starts a step to its left)
+  float padStepX_ = 0.0f, padStepY_ = 0.0f;
+  float padW_ = 0.0f, padH_ = 0.0f;
+  int gridTracks_ = 0, gridScenes_ = 0;
 
   HostCore& host_;
   perform::Perform perform_;

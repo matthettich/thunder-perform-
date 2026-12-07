@@ -19,7 +19,7 @@ agent: one item per branch, PRs into `dev` only. Working tree clean.
 | Commit | What it settled |
 |---|---|
 | `0254303` | A host that restarts under the session (a reopened device, a resume that skipped `hostStopped()`) takes the clock with it: a block behind the clock re-anchors the transport to zero, catches it up and restarts the grid if it was running, instead of scheduling launches into frames the engine has passed. `frameMismatches()` counts the block, and `test_host_session` drives one. |
-| `2781725` | `tp_perform` (decision 24): the set, the transport and the launcher are the host's `BlockSink`, so exactly one session block runs per device callback (the clock taken before the transport advances, the block's frame equal to the transport's, counted by `frameMismatches()`). Every launcher event becomes a `PadEvent` handed to `PadOutput` at the frame it lands on — the seam for the engine's scheduled pad start (item 19). The app runs `NullPads`; the tests run a recorder and assert the frames. The window is the clip grid: a scene button per row, a pad per track, a stop row, PLAY/STOP, the tempo, and a launch log with the frame of each one; a press starts the transport, and the app opens `session::starterSet()` (four tracks, four scenes, no audio yet). `anchorClock()` is the offline path. `docs/images/ui-phase1-grid.png` is the window, rendered by `thunder_perform_shot --playing`. |
+| `2781725` | `tp_perform` (decision 24): the set, the transport and the launcher are the host's `BlockSink`, so exactly one session block runs per device callback (the clock taken before the transport advances, the block's frame equal to the transport's, counted by `frameMismatches()`). Every launcher event becomes a `PadEvent` handed to `PadOutput` at the frame it lands on — the seam for the engine's scheduled pad start (item 19). The app runs `NullPads`; the tests run a recorder and assert the frames. The window is the clip grid: a scene button per row, a pad per track, a stop row, PLAY/STOP, the tempo, and a launch log with the frame of each one; a press starts the transport, and the app opens `session::starterSet()` (four tracks, four scenes, no audio yet). `anchorClock()` is the offline path. `tests/test_ui` also drives a real mouse press on a pad — ImGui's own input events, aimed with `Ui::cellBox()` — from queued to playing to a gate's stop at frame 96000. `docs/images/ui-phase1-grid.png` is the window, rendered by `thunder_perform_shot --playing`. |
 
 **Checks that were green at `0254303`** — run the same before the next push (this workspace starts without cmake,
 ninja or the venv: `python3 -m venv ~/.venv && ~/.venv/bin/pip install cmake ninja`, and the submodule needs
@@ -154,8 +154,9 @@ crossfader UI, then the Fold's touch results for the grid.
   starting the transport and `session::starterSet()` as the set a session opens with. `tests/test_host_session` proves
   the wires: a mid-bar press on a bar line at frame 96000, a 96000-frame loop restarting at 192000 as a `Retrigger`, a
   stop slot at 384000, the transport's frame equal to each block's start (0 mismatches), and a launch from the real
-  null-device callback on a 1/16 line. `tests/test_ui` presses through the grid and finds the launch in the log;
-  `ctest` 9/9. Not yet audible: nothing is handed to the engine until the pad-start PR lands, and the Android CMake
+  null-device callback on a 1/16 line. `tests/test_ui` presses through the grid and finds the launch in the log, and its last
+  section drives a real mouse press on a pad (a position, a button down, a frame; a button up, a frame) aimed at
+  `Ui::cellBox()`, from a queued launch to playing to a gate clip's stop at frame 96000; `ctest` 9/9. Not yet audible: nothing is handed to the engine until the pad-start PR lands, and the Android CMake
   root does not link `tp_perform` yet.
 
 ## Next

@@ -1,10 +1,14 @@
 // The UI's own test: the native window is built headlessly (ImGui with no renderer backend: the frames are built
-// and thrown away) and driven the way a finger would drive it — the audio starts, the pad toggles the engine's test
-// tone, the tempo moves, the log fills. No display, no GPU, no window on a CI runner.
+// and thrown away) and driven the way a finger would drive it — the audio starts, the tone button toggles the engine's
+// test tone, the tempo moves, the log fills, and the last section presses a pad with real mouse input: a position, a
+// button down, a frame, a button up, a frame, aimed at the rectangle the UI says it drew (Ui::cellBox). That last one
+// is the grid's own click handling — the release of a gate clip stopping it — which calling Perform::press cannot
+// prove. No display, no GPU, no window on a CI runner.
 #include <chrono>
 #include <cstdio>
 #include <string>
 #include <thread>
+#include <vector>
 
 #include "host.h"
 #include "imgui.h"
@@ -161,6 +165,101 @@ int main() {
   host.stop();
   ui.onHostStopped();
   check(!ui.tonePlaying(), "a host stop puts the tone back to off instead of a stale ON");
+
+  // ---- a real mouse press on a pad: the grid's own click handling, not Perform::press
+  //
+  // The section above presses through the performance, which proves the timing but not the grid. This one drives
+  // ImGui's input the way a platform backend does — a position, a button down, a frame; a button up, another frame —
+  // and asks the UI where it drew the pad (Ui::cellBox) instead of repeating the layout arithmetic here. The clock is
+  // anchored offline, so the blocks below are this thread's and every frame is exact.
+  {
+    using tp::session::Clip;
+    using tp::session::LaunchMode;
+
+    tp::session::Set set;
+    set.reset(2, 2);
+    set.name = "pointer";
+    set.bpm = 120.0;
+    set.quantize = tp::session::Quantize::Bar1;
+    Clip oneShot;
+    oneShot.name = "one shot";
+    oneShot.frames = 96000;   // one bar at 120 BPM and 48 kHz
+    oneShot.rate = 48000;
+    set.addClip(0, 0, oneShot);
+    Clip gate;
+    gate.name = "hold me";
+    gate.frames = 96000;
+    gate.rate = 48000;
+    gate.mode = LaunchMode::Gate;
+    const int gateClip = set.addClip(1, 0, gate);
+    set.setStopCell(0, 1);
+
+    tp::ui::Ui pointer(host, set);
+    pointer.perform().anchorClock(48000, 120.0);
+    frame(pointer);   // one frame, so the grid has a layout to ask about
+
+    const tp::ui::Ui::CellBox box = pointer.cellBox(1, 0);
+    check(box.valid && box.max.x > box.min.x && box.max.y > box.min.y,
+          "the UI says where it drew a pad, so a test can aim at it");
+    const ImVec2 middle((box.min.x + box.max.x) * 0.5f, (box.min.y + box.max.y) * 0.5f);
+    check(box.contains(middle), "and the middle of that box is inside it");
+
+    ImGuiIO& in = ImGui::GetIO();
+    in.AddMousePosEvent(middle.x, middle.y);
+    frame(pointer);   // the pointer moves over the pad
+    in.AddMouseButtonEvent(0, true);
+    frame(pointer);   // and presses it
+
+    check(pointer.perform().trackQueued(1), "a mouse press on the pad queues its launch");
+    check(pointer.perform().queuedClip(1) == gateClip, "and it is the clip the cell holds");
+    check(!pointer.perform().trackPlaying(1), "nothing plays before the boundary");
+    check(pointer.error().empty(), "the grid's own press reported no error");
+
+    auto run = [&](int blocks) {
+      for (int i = 0; i < blocks; i++) pointer.perform().advanceBlock(pointer.perform().frame(), 128);
+    };
+    std::vector<tp::perform::PadEvent> pads;
+    auto drain = [&]() {
+      tp::perform::PadEvent events[16];
+      const int n = pointer.perform().drainPadEvents(events, 16);
+      for (int i = 0; i < n; i++) pads.push_back(events[i]);
+    };
+
+    run(2);   // the first block of the bar
+    drain();
+    check(pointer.perform().trackPlaying(1), "the press landed and the track plays");
+    bool launchedAtZero = false;
+    for (const tp::perform::PadEvent& e : pads) {
+      if (e.kind == tp::session::Launcher::EventKind::Launch && e.track == 1 && e.clip == gateClip && e.frame == 0) {
+        launchedAtZero = true;
+      }
+    }
+    check(launchedAtZero, "on the bar line the press named (frame 0 of a fresh clock)");
+
+    // The finger comes up: a gate stops at its next line, which is the next bar, 96000 frames at this tempo. A release
+    // is not a queued change the grid could show yet — it cannot be undone, and the scheduler has not seen it — so the
+    // pad reads playing and not queued until the audio thread has applied it.
+    in.AddMouseButtonEvent(0, false);
+    frame(pointer);
+    check(pointer.perform().trackPlaying(1) && !pointer.perform().trackQueued(1),
+          "letting go is not a queued change until the scheduler has seen it");
+
+    run(1);
+    drain();
+    check(pointer.perform().trackQueued(1) && pointer.perform().queuedClip(1) == -1,
+          "one block later the gate's stop is queued, and the queued entry is a stop, not a clip");
+
+    for (int i = 0; i < 1000 && pointer.perform().trackPlaying(1); i++) run(1);
+    pads.clear();
+    drain();
+    check(!pointer.perform().trackPlaying(1), "and the gate is silent at the bar line");
+    bool stoppedAtBar = false;
+    for (const tp::perform::PadEvent& e : pads) {
+      if (e.kind == tp::session::Launcher::EventKind::Stop && e.track == 1 && e.frame == 96000) stoppedAtBar = true;
+    }
+    check(stoppedAtBar, "with its stop reported at frame 96000");
+    check(pointer.perform().frameMismatches() == 0, "and the clock never left the block's timeline");
+  }
 
   tp::ui::shutdown();
 

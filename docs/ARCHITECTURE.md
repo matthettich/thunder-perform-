@@ -168,7 +168,9 @@ the session changes.
 
 **What the grid draws** is the launcher's published state, at most one block old: a pad reads queued from the press
 queue (on the pressing thread, the same thread that draws) and playing from the atomics `advance()` publishes. The
-window never infers a launch from its own click.
+window never infers a launch from its own click. `Ui::cellBox()` returns where a pad was drawn in the last frame, so
+the thing that did the layout is the thing that answers where a cell is: `tests/test_ui` aims a real mouse press at
+it, and a controller's pointer will ask the same question.
 
 `Perform::anchorClock()` is the offline path — the same block loop with no device — for tests and, later, phase 6's
 render pass. A set is swapped with the audio stopped (`setSet`, `loadSet`), because `Launcher::setSet` copies the set
