@@ -28,6 +28,10 @@
 
 namespace {
 
+// `--null-audio` for the windowed app too: it is what showing the UI on a machine with no sound card needs, and a
+// windowless run always uses the null output anyway.
+bool gNullAudio = false;
+
 // Returns the process exit code when the command line asked for a headless run, -1 to open the window.
 int runHeadless(int argc, char** argv) {
   bool selftest = false;
@@ -36,7 +40,7 @@ int runHeadless(int argc, char** argv) {
   for (int i = 1; i < argc; i++) {
     const std::string a = argv[i];
     if (a == "--selftest") selftest = true;
-    else if (a == "--null-audio") continue;   // a windowless run always uses the null output
+    else if (a == "--null-audio") gNullAudio = true;
     else if (a == "--seconds" && i + 1 < argc) seconds = std::atof(argv[++i]);
     else if (a == "--report" && i + 1 < argc) report = argv[++i];
   }
@@ -50,6 +54,8 @@ int runHeadless(int argc, char** argv) {
 // The view: a MetalKit view that draws the app's frames.
 // ---------------------------------------------------------------------------------------------
 @interface TPViewController : NSViewController <MTKViewDelegate, NSWindowDelegate>
+// Stops the host (engine and device) when the window closes or the app quits, whichever comes first.
+- (void)stopHost;
 @end
 
 @implementation TPViewController {
@@ -64,15 +70,16 @@ int runHeadless(int argc, char** argv) {
   if (!self) return nil;
 
   _device = MTLCreateSystemDefaultDevice();
-  _queue = [_device newCommandQueue];
   if (!_device) {
     NSLog(@"Thunder Perform needs Metal; this Mac has no Metal device");
     return nil;
   }
+  _queue = [_device newCommandQueue];   // after the check: messaging nil is harmless, but the order should read right
 
   tp::HostOptions options;
   options.platform = TP_APP_PLATFORM;
   options.enginePin = TP_ENGINE_PIN;
+  options.nullAudio = gNullAudio;
   _host.reset(new tp::HostCore(options));
 
   tp::ui::Display display;
@@ -138,8 +145,14 @@ int runHeadless(int argc, char** argv) {
   self.view.window.delegate = self;
 }
 
-- (void)windowWillClose:(NSNotification*)notification {
+// The host's engine and device are process-wide, not the window's: both the close and the quit path call this, and
+// HostCore::stop is idempotent, so whichever comes second is a no-op.
+- (void)stopHost {
   _host->stop();
+}
+
+- (void)windowWillClose:(NSNotification*)notification {
+  [self stopHost];
   ImGui_ImplMetal_Shutdown();
   ImGui_ImplOSX_Shutdown();
   tp::ui::shutdown();
@@ -158,6 +171,13 @@ int runHeadless(int argc, char** argv) {
 
 - (BOOL)applicationShouldTerminateAfterLastWindowClosed:(NSApplication*)sender {
   return YES;
+}
+
+// Cmd+Q, or anything else that terminates without a window close first: stopping the host here closes the device and
+// destroys the engine in that order, instead of leaving both to process teardown (review, "smaller items").
+- (void)applicationWillTerminate:(NSNotification*)notification {
+  TPViewController* view = (TPViewController*)self.window.contentViewController;
+  if ([view respondsToSelector:@selector(stopHost)]) [view stopHost];
 }
 
 - (instancetype)init {

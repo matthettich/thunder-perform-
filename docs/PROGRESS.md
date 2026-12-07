@@ -47,17 +47,27 @@ waiting on review** (`docs/REVIEW-PHASE-0.md`).
     UI only exchanges it; C++17 has no `fetch_max`, and the loop is the portable form). #14 (the bridge scanner tolerates
     trailing junk and could match a key inside a string value; the format's flatness is already load-bearing, so a
     comment saying so is now in `host.cpp` rather than a parser rewrite).
-  - **Not done: #11, #12** (Android EGL teardown and the Windows null render target): both are real, both need a
-    platform that cannot be built from this workspace, and the task's scope put them outside the group asked for.
-  - **Checked here:** `cmake -S . -B build-p0 && cmake --build build-p0 -j 6`, `ctest` **4/4** (the new
-    `tests/test_report` covers #4 and #13), and the RMS test proven to fail against the old denominator (`0.0429` then
-    `0.0284`, ratio 0.66). **Not verified:** any Windows, macOS or Android build or device — the font fix and the
-    Android lifecycle fix are compiled only where this workspace can compile them (`app/ui` on Linux, headless).
+  - **Second pass: the platform shells.** #11 Android's EGL setup now gives back what it has acquired on every
+    failure path (`teardownEgl()`, also used by the surface teardown) instead of leaking it and re-running
+    `eglInitialize` on a live display; on the Mac the command queue is created after the device is checked. #12 the
+    Windows frame draws only when there is a render target, `GetBuffer`/`CreateRenderTargetView` are checked, and
+    `ALLOW_MODE_SWITCH` is gone (it is for exclusive fullscreen, not a window); `--null-audio` is honoured by a
+    windowed run on both desktop shells instead of being accepted and ignored. From "smaller items": the tempo range
+    is one pair of constants (`kMinBpm`/`kMaxBpm`, 20..400 — the range the host and a `.tpset` accept, where the UI
+    used to clamp 40..240), and the Mac stops the host on `applicationWillTerminate` too, so Cmd+Q closes the device
+    and destroys the engine in that order.
+  - **Checked here:** `cmake --build build-p0 -j 6` and `ctest` **4/4** (the new `tests/test_report` covers #4 and
+    #13, and `tests/test_ui` now checks the tempo clamp at both ends), and the RMS test proven to fail against the old
+    denominator (`0.0429` then `0.0284`, ratio 0.66). **Not verified:** Windows, macOS and Android — this workspace has
+    no toolchain for them, so the shell-side fixes (#11, #12 and the second pass) are compiled nowhere yet: CI's
+    three-platform job is their first build. #9 stays rejected (the CAS loop is correct and portable) and #14 stays a
+    comment on the scanner's load-bearing flatness.
 
 ## Next
 
 1. Review phase 0 (branches above, into `dev` in that order); `phase0/review-fixes` goes after `phase0/native-ui`,
-   since it is the phase 0 code the review was about. Findings #11 and #12 are the ones still open.
+   since it is the phase 0 code the review was about. Every finding has now been acted on; #11, #12 and the rest of
+   the second pass live in the platform shells, which this workspace cannot compile, so CI is their first build.
 2. Phase 1: the grid and the clock — `thunder/live.h` in the host, a song model and `.tpset` in the app, launch
    quantization with its tests.
 
