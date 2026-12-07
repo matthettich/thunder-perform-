@@ -10,8 +10,9 @@ open review findings and the next slice. The full history is under **Done**.
 
 ## Picking up tomorrow (last session: 7 Dec 2026, later)
 
-**Where the work is.** Branch `phase1/session-core`, pushed; `42ac002` is the code state it is at, `e1ffff3` carries
-decision 23, and the phase 0 code-review fixes were merged in on top (`phase0/review-fixes`, `47341ab`). Working tree
+**Where the work is.** Branch `phase1/session-core`, pushed; `42ac002` is the code state it was at, `e1ffff3` carries
+decision 23, `e5ce8e1` makes the tempo range one constant, `03f8b00` builds decision 23's loop flag, and the phase 0
+code-review fixes were merged in on top (`phase0/review-fixes`, `47341ab`). Working tree
 clean. It is stacked on `phase0/review-fixes` (`47341ab`, which sits on `phase0/native-ui` at `65a8cee`), not on `dev`
 and not on the input spike (decision 16), so the phase 0 PRs land before this one — one branch per item. Nothing is merged, and nothing is merged by the agent: one item per branch, PRs into `dev` only.
 
@@ -30,9 +31,11 @@ and not on the input spike (decision 16), so the phase 0 PRs land before this on
 | `25ee4f3` | Decisions 20–22, the session paragraph of `ARCHITECTURE.md`, the fast_float row in `IF-SOLD.md` |
 | `42ac002` | The session core is safe across threads: presses go through a bounded lock-free queue into `advance()`, the scheduler's state is audio-thread only, the grid reads an atomic view, the transport's start/stop/tempo are requests committed at the top of the block. `tests/test_session_threads` + a `tsan` CI job, and the contract is in `ARCHITECTURE.md` |
 | `e1ffff3` | Decision 23: a loop restarts at its own length (a `Retrigger`), not on the musical grid, and phase 1 does not correct the drift |
+| `e5ce8e1` | The tempo range is one pair of constants (`tp::session::kMinBpm`/`kMaxBpm`) the set, the transport and the UI read |
+| `03f8b00` | Decision 23 built: a clip's `loop` flag restarts it at its own length on the exact frame (a fixed-frame `Retrigger`), the `.tpset` field defaults to on, and a running loop is not reported as queued |
 | merge `phase0/review-fixes` | The phase 0 code-review fixes (windowed RMS, escaped report, atomic engine pointer, font atlas, Android pause) are on this branch too: `tests/test_report` joins the suite, `ctest` 8/8. A second merge (`4a04922`) brings the shells pass: Android EGL teardown, the Windows render target, `--null-audio`, the shared tempo range |
 
-**Checks that were green at `25ee4f3`** — run the same before the next push, in this workspace:
+**Checks that were green at `03f8b00`** — run the same before the next push, in this workspace:
 
 ```
 export PATH="$HOME/.venv/bin:$PATH"          # ctest needs the venv's python
@@ -45,7 +48,7 @@ cmake --build build-tsan --target test_session_threads -j 6
 setarch $(uname -m) -R ./build-tsan/tests/test_session_threads   # setarch: this kernel's ASLR entropy trips TSan
 ```
 
-`tests/test_session` is 71 checks; none of them need a network or an audio device. The eight targets are `test_tone`,
+`tests/test_session` is 74 checks and `tests/test_launcher` is 63; none of them need a network or an audio device. The eight targets are `test_tone`,
 `test_bridge`, `test_report`, `test_ui`, `test_session`, `test_transport`, `test_launcher`, `test_session_threads`.
 The TSan run was clean at `42ac002` (0 warnings, exit 0) and CI now has a `tsan` job for it.
 
@@ -64,12 +67,11 @@ not compile `app/session` yet, so it carries no `third_party` include path. When
 the same `target_include_directories(... SYSTEM PRIVATE ".../thunder-plus/native/core/third_party")` line that
 `app/CMakeLists.txt` gives `tp_session` for `fast_float`.
 
-**Next slice, in order.** (1) Decision 23, built: the `loop` flag in `Clip` and `.tpset`, the launcher's restart at
-`lengthFrames()` as a `Retrigger`, and tests (a whole-bar loop, a drifting one, a held repeat, `loop:false`), since the
-phase 1 gate needs loops that stay up. (2) The engine's scheduled pad start as a small PR into `thunder-plus/native`
-(decision 19) — the one thing that makes a clip audible, and it needs a merge the agent cannot do. (3) The host wiring
-(pads from the set, launcher events applied at their frames, the grid drawing the published view). (4) Clip file
-import, then the mixer and crossfader UI. The grid's touch handling still waits on the Fold.
+**Next slice, in order.** (1) The engine's scheduled pad start as a small PR into `thunder-plus/native` (decision 19)
+— the one thing that makes a clip audible, and it needs a merge the agent cannot do. (2) The host wiring (pads from the
+set, launcher events applied at their frames, the grid drawing the published view; a `Retrigger` restarts the pad it
+already has, it does not relaunch it). (3) Clip file import, then the mixer and crossfader UI. The grid's touch
+handling still waits on the Fold.
 
 **Two notes for whoever wires the host.** `Launcher::setSet` needs the audio thread stopped (it copies the set and
 clears the queue); `HostCore::stop` closes the device first, so load a set through that. And the session's clock is
@@ -145,17 +147,21 @@ both assume that is the block's start.
   `tests/test_session_threads`, the `tsan` CI job). It carries the phase 0 code-review fixes through the merges of
   `phase0/review-fixes` (`47341ab`, then `4a04922` with the shells pass). The tempo range is now one pair of constants,
   `tp::session::kMinBpm`/`kMaxBpm` in `app/session/transport.h`: the set validator, the transport and the UI all read
-  it, where the UI had kept its own copy since the review's smaller items. Not yet audible and not yet on the grid: no engine publication,
-  no clip import, no touch input, and decision 23's loop flag is decided but not built.
+  it, where the UI had kept its own copy since the review's smaller items. Decision 23 is built: a clip's `loop` flag
+  (`.tpset` `"loop"`, on by default) restarts a playing clip at its own length — `launch frame + n x lengthFrames()`,
+  as a `Retrigger` on a frame a tempo change cannot move and a transport restart cannot drop — so a set of loops stays
+  up while phase 1 has no warping; a held repeat still lets its own grid govern, `loop: false` plays once to its end,
+  and `tests/test_launcher` takes an unwarped 50000-frame loop through three boundaries. Not yet audible and not yet
+  on the grid: no engine publication, no clip import, no touch input, and nothing draws the loop yet.
 
 ## Next
 
 1. The Fold results for the input spike, then the Android input decision in `docs/DECISIONS.md`; the grid input
    follows that answer.
 2. The three open review findings of the session core, one branch each (see "Picking up tomorrow").
-3. Phase 1, next slice: decision 23 built (the `loop` flag), then the engine's scheduled pad start as a small PR into
-   `thunder-plus/native` (`docs/DECISIONS.md` 19), then the host wiring (pads from the set, launcher events applied at
-   their frames), clip file import, and the mixer/crossfader UI.
+3. Phase 1, next slice: the engine's scheduled pad start as a small PR into `thunder-plus/native` (`docs/DECISIONS.md`
+   19), then the host wiring (pads from the set, launcher events applied at their frames, a `Retrigger` restarting the
+   pad it already has), clip file import, and the mixer/crossfader UI.
 4. Review phase 0 (branches above, into `dev` in that order; `phase0/review-fixes` goes after `phase0/native-ui`,
    since it is the phase 0 code the review was about, and `phase1/session-core` after both). Every finding has now been
    acted on; #11, #12 and the rest of the second pass live in the platform shells, which this workspace cannot

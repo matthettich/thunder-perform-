@@ -343,6 +343,11 @@ show, and phase 1's gate is met with exact-length loops — the test clips are w
 phase 2's stretch, and when it arrives this decision does not change: the loop still restarts at its own end, the end
 just lands where the warp markers say.
 
-**Not built yet.** This is a decision, not a commit: the flag, the launcher's restart path, the `.tpset` field and its
-tests are the next slice's first item. Nothing has shipped, so the field can still be added to version 1 with no
-migration: a set without it loads as `"loop": true`.
+**Built** in `03f8b00` on `phase1/session-core`: `Clip::loop` (default true) and `.tpset` `"loop"`, written and read
+with that default, so a set saved before the field existed loads as a loop and version 1 needs no migration. The
+launcher schedules the restart as a `Retrigger` at a frame fixed to the clip's length — a tempo change does not retime
+it and a transport restart does not clear it — and a running loop is not published as a queued press. A held repeat
+still lets its own grid govern, and `loop: false` keeps the one-shot stop. `tests/test_launcher` takes an unwarped
+50000-frame loop through three boundaries (50000, 100000, 150000, none of them the 96000 bar line), holds the same
+loop across a halving of the tempo, covers the held repeat and `loop: false`; `tests/test_session` covers the field
+both ways and its default for a set that has none.
