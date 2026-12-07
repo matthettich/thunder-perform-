@@ -11,6 +11,8 @@ namespace {
 
 constexpr int kMaxDepth = 64;
 
+bool isDigit(char c) { return c >= '0' && c <= '9'; }
+
 struct Parser {
   const std::string& text;
   size_t i = 0;
@@ -124,6 +126,74 @@ struct Parser {
     return fail("a string with no closing quote");
   }
 
+  // JSON's number grammar (RFC 8259), read off the bytes and scaled with std::pow instead of strtod. Not strtod: that
+  // reads the process locale's decimal point, so on a machine where it is a comma `131.5` stops at the dot and the file
+  // cannot be read there at all. These bytes give the same number in every locale, and in every program run in one.
+  bool number(double* out) {
+    bool negative = false;
+    if (i < text.size() && text[i] == '-') {
+      negative = true;
+      i++;
+    }
+    const size_t intStart = i;
+    long double mantissa = 0.0L;
+    int kept = 0;   // digits in `mantissa`: a long double keeps 19 of them exactly
+    long exponent = 0;
+    while (i < text.size() && isDigit(text[i])) {
+      const int d = text[i] - '0';
+      if (kept > 0 || d != 0) {   // a leading zero adds a place, not a digit
+        if (kept < 19) {
+          mantissa = mantissa * 10.0L + (long double)d;
+          kept++;
+        } else {
+          exponent++;             // a digit past the precision: only its place matters
+        }
+      }
+      i++;
+    }
+    if (i == intStart) return fail("expected a number");
+    if (i - intStart > 1 && text[intStart] == '0') return fail("a number with a leading zero");
+    if (i < text.size() && text[i] == '.') {
+      i++;
+      const size_t fracStart = i;
+      while (i < text.size() && isDigit(text[i])) {
+        const int d = text[i] - '0';
+        exponent--;   // every fraction digit moves the point
+        if ((kept > 0 || d != 0) && kept < 19) {
+          mantissa = mantissa * 10.0L + (long double)d;
+          kept++;
+        }
+        i++;
+      }
+      if (i == fracStart) return fail("a decimal point with no digits after it");
+    }
+    if (i < text.size() && (text[i] == 'e' || text[i] == 'E')) {
+      i++;
+      bool expNegative = false;
+      if (i < text.size() && (text[i] == '+' || text[i] == '-')) {
+        expNegative = text[i] == '-';
+        i++;
+      }
+      const size_t expStart = i;
+      long e = 0;
+      while (i < text.size() && isDigit(text[i])) {
+        if (e < 100000) e = e * 10 + (text[i] - '0');
+        i++;
+      }
+      if (i == expStart) return fail("an exponent with no digits");
+      exponent += expNegative ? -e : e;
+    }
+    // Clamped so a huge exponent cannot overflow the long double into a signal: it becomes 0, or a refusal below.
+    if (exponent > 5000) exponent = 5000;
+    if (exponent < -5000) exponent = -5000;
+    long double value = mantissa;
+    if (exponent != 0) value *= std::pow(10.0L, (long double)exponent);
+    const double d = (double)(negative ? -value : value);
+    if (!std::isfinite(d)) return fail("a number that is not finite");
+    *out = d;
+    return true;
+  }
+
   bool value(Value* out, int depth) {
     if (depth > kMaxDepth) return fail("nested too deeply");
     skip();
@@ -201,13 +271,9 @@ struct Parser {
       *out = std::move(v);
       return true;
     }
-    if (c == '-' || (c >= '0' && c <= '9')) {
-      const char* begin = text.c_str() + i;
-      char* end = nullptr;
-      const double d = std::strtod(begin, &end);
-      if (end == begin) return fail("a bad number");
-      i += (size_t)(end - begin);
-      if (!std::isfinite(d)) return fail("a number that is not finite");
+    if (c == '-' || isDigit(c)) {
+      double d = 0.0;
+      if (!number(&d)) return false;
       *out = Value::of(d);
       return true;
     }
@@ -250,6 +316,10 @@ void number(double d, std::string* out) {
   } else {
     std::snprintf(b, sizeof b, "%.17g", d);
   }
+  // printf also reads the locale's decimal point: in a comma locale this would write `131,5`, which is not JSON and
+  // nothing (not even this app) could read back. A JSON number has only digits and '.', so a comma can only be that.
+  for (char* c = b; *c; c++)
+    if (*c == ',') *c = '.';
   *out += b;
 }
 
@@ -365,6 +435,10 @@ std::string Value::text(const std::string& fallback) const { return type == Type
 bool parse(const std::string& text, Value* out, std::string* error) {
   if (!out) return false;
   Parser p(text);
+  // A UTF-8 BOM is not JSON, but Windows editors write one and a set is a person's file: skip it, once, at the start.
+  if (text.size() >= 3 && (unsigned char)text[0] == 0xEF && (unsigned char)text[1] == 0xBB &&
+      (unsigned char)text[2] == 0xBF)
+    p.i = 3;
   Value v;
   if (!p.value(&v, 0)) {
     if (error) *error = p.error;

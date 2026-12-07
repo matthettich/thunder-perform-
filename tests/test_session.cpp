@@ -1,10 +1,12 @@
 // The phase 1 set model: defaults, the grid, the .tpset round trip, the errors that must be refused, and the
 // crossfader laws. No device, no window (plan section 0: tests next to the code they cover).
+#include <clocale>
 #include <cmath>
 #include <cstdio>
 #include <limits>
 #include <string>
 
+#include "json.h"
 #include "session.h"
 
 namespace {
@@ -22,6 +24,7 @@ bool near(double a, double b, double eps = 1e-9) { return std::fabs(a - b) <= ep
 
 int main() {
   using namespace tp::session;
+  namespace json = tp::json;   // the parser is the set file's, and the tests below read it directly
 
   // ---- defaults
   {
@@ -171,6 +174,70 @@ int main() {
     withExtra.insert(at + 1, "\"fromTheFuture\":{\"x\":1},");
     Set s;
     check(fromJson(withExtra, &s, &error), "an unknown field does not stop the load");
+  }
+
+  // ---- a UTF-8 BOM: what a Windows editor writes, and no reason to refuse a person's set
+  {
+    const std::string withBom = std::string("\xEF\xBB\xBF") + text;
+    Set s;
+    check(fromJson(withBom, &s, &error),
+          "a set with a UTF-8 BOM loads" + (error.empty() ? std::string() : ": " + error));
+    check(s.cell(4, 5).kind == CellKind::Stop && near(s.bpm, 131.0), "and its grid and numbers survive");
+    json::Value v;
+    check(!json::parse(std::string("\xEF\xBB\xBF"), &v, &error),
+          "a BOM with nothing after it is still a parse error");
+  }
+
+  // ---- the JSON layer is locale-independent: the decimal point is '.', whatever LC_NUMERIC says
+  {
+    json::Value v;
+    const bool ok = json::parse("{\"n\":131.5}", &v, &error);
+    check(ok && v.find("n") && near(v.find("n")->num(0.0), 131.5), "a decimal point parses as 131.5 in the C locale");
+
+    // The same bytes with the process locale's decimal point a comma. strtod read that locale, so the number stopped
+    // at the '.' and the set did not load; printf wrote '131,5', which nothing could read back.
+    const char* comma = nullptr;
+    for (const char* name : {"de_DE.UTF-8", "de_DE.utf8", "de_DE", "fr_FR.UTF-8", "fr_FR.utf8", "nl_NL.UTF-8",
+                             "it_IT.UTF-8", "es_ES.UTF-8"}) {
+      if (std::setlocale(LC_NUMERIC, name)) {
+        comma = name;
+        break;
+      }
+    }
+    if (!comma) {
+      check(true, "skipped the comma-locale half: no comma-decimal locale is installed on this machine");
+    } else {
+      const std::string where = std::string(" (LC_NUMERIC=") + comma + ")";
+      json::Value w;
+      const bool okInComma = json::parse("{\"n\":131.5}", &w, &error);
+      check(okInComma && w.find("n") && near(w.find("n")->num(0.0), 131.5),
+            "the same number is still 131.5 in a comma locale" + where +
+                (error.empty() ? std::string() : ": " + error));
+      Set s = set;
+      s.bpm = 131.5;
+      s.clips[0].gainDb = -3.5;
+      const std::string written = toJson(s);
+      check(written.find("131,5") == std::string::npos && written.find("-3,5") == std::string::npos,
+            "the writer never puts a comma decimal point in the file" + where);
+      Set back2;
+      check(fromJson(written, &back2, &error) && near(back2.bpm, 131.5) && near(back2.clips[0].gainDb, -3.5),
+            "a set written in a comma locale reads back" + where +
+                (error.empty() ? std::string() : ": " + error));
+      std::setlocale(LC_NUMERIC, "C");
+    }
+  }
+
+  // ---- the number grammar the file uses, read off the bytes
+  {
+    json::Value v;
+    check(json::parse("[1,-2.5e3,0.125,1e-3]", &v, &error) && v.array.size() == 4 &&
+              near(v.array[0].num(0.0), 1.0) && near(v.array[1].num(0.0), -2500.0) &&
+              near(v.array[2].num(0.0), 0.125) && near(v.array[3].num(0.0), 0.001),
+          "integers, negatives, fractions and exponents all read");
+    check(!json::parse("01", &v, &error), "a leading zero is refused");
+    check(!json::parse("1.", &v, &error), "a point with no digits after it is refused");
+    check(!json::parse("1e", &v, &error), "an exponent with no digits is refused");
+    check(!json::parse("1e400", &v, &error), "a number that overflows a double is refused");
   }
 
   // ---- quantize names, as written
