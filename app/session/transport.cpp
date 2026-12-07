@@ -9,7 +9,10 @@ namespace {
 
 constexpr double kMinNudge = 0.5;
 constexpr double kMaxNudge = 2.0;
-constexpr int64_t kTapResetFrames = 3 * 48000;   // input::tap's rule, in frames at any rate (see tap())
+// input::tap's rule: a tap more than three seconds after the last one is the start of a new measurement, not the
+// next beat of this one. Seconds, not frames: the rule is the same at every rate (48 kHz included, which is where
+// the number came from).
+constexpr double kTapResetSeconds = 3.0;
 
 double clampBpm(double bpm) {
   if (!std::isfinite(bpm)) return 120.0;
@@ -84,7 +87,7 @@ double Transport::tap(int64_t frame) {
   const int sampleRate = sampleRate_.load(std::memory_order_relaxed);
   if (!taps_.empty()) {
     const int64_t gap = frame - taps_.back();
-    const double reset = (double)kTapResetFrames * (double)sampleRate / 48000.0;
+    const double reset = kTapResetSeconds * (double)sampleRate;
     if (gap <= 0 || (double)gap > reset) taps_.clear();
   }
   taps_.push_back(frame);
