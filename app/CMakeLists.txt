@@ -127,7 +127,8 @@ if(WIN32 AND THUNDER_BUILD_SHELLS)
     platform/win/main_win.cpp
     "${imgui_SOURCE_DIR}/backends/imgui_impl_win32.cpp"
     "${imgui_SOURCE_DIR}/backends/imgui_impl_dx11.cpp")
-  target_link_libraries(ThunderPerform PRIVATE tp_ui d3d11 dxgi user32 shell32 ole32 oleaut32)
+  # comdlg32: GetOpenFileNameW/GetSaveFileNameW, the shell's file dialogs (decision 28).
+  target_link_libraries(ThunderPerform PRIVATE tp_ui d3d11 dxgi user32 shell32 ole32 oleaut32 comdlg32)
   target_compile_definitions(ThunderPerform PRIVATE UNICODE _UNICODE)
   target_compile_options(ThunderPerform PRIVATE /EHsc /utf-8 /W3)
 endif()

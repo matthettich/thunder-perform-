@@ -229,6 +229,7 @@ bool Ui::loadSet(const std::string& path, std::string* error) {
   }
   // The set's own folder is what its stored audio paths are relative to; only a set that loaded may name it.
   setFolder_ = session::setFolderFor(path);
+  setPath_ = path;   // SAVE writes back here without asking again (decision 28)
   fileCheckFor_.clear();   // the footer's file check ran against the old set's folder
   bpm_ = perform_.bpm();   // the tempo control shows the tempo the loaded set opened at
   error_.clear();
@@ -274,6 +275,97 @@ bool Ui::importSelected(const std::string& path, std::string* error) {
   std::snprintf(b, sizeof b, "imported '%s' - %lld frames at %d Hz", now ? now->name.c_str() : "?",
                 now ? (long long)now->frames : 0, now ? now->rate : 0);
   note(b);
+  if (error) error->clear();
+  return true;
+}
+
+void Ui::setFileChooser(FileChooser chooser, void* user) {
+  chooser_ = chooser;
+  chooserUser_ = user;
+}
+
+bool Ui::browseImport(std::string* error) {
+  auto fail = [&](const std::string& why) {
+    error_ = why;
+    note("import: " + why);
+    if (error) *error = why;
+    return false;
+  };
+  if (!chooser_) return fail("this build has no file dialog; type a path instead");
+  FileRequest request;
+  request.purpose = FilePurpose::OpenAudio;
+  request.title = "Import a clip's WAV";
+  request.folder = setFolder_;
+  std::string path, why;
+  if (!chooser_(chooserUser_, request, &path, &why)) {
+    if (why.empty()) {   // the person closed the dialog: nothing happened, and nothing is wrong
+      if (error) error->clear();
+      return false;
+    }
+    return fail(why);
+  }
+  if (path.size() >= sizeof importPath_) return fail("that path is too long for the field");
+  std::snprintf(importPath_, sizeof importPath_, "%s", path.c_str());
+  return importSelected(path, error);
+}
+
+bool Ui::save(std::string* error) {
+  auto fail = [&](const std::string& why) {
+    error_ = why;
+    note("set: " + why);
+    if (error) *error = why;
+    return false;
+  };
+  std::string path = setPath_;
+  if (path.empty()) {
+    // A set that has no file yet: the shell's save dialog names one. Without a dialog there is nowhere to put it, and
+    // saying so is better than writing into whatever folder the app happens to be started in.
+    if (!chooser_) return fail("this build has no file dialog: open a set with --set first");
+    FileRequest request;
+    request.purpose = FilePurpose::SaveSet;
+    request.title = "Save the set";
+    request.suggested = "performance.tpset";
+    request.folder = setFolder_;
+    std::string why;
+    if (!chooser_(chooserUser_, request, &path, &why)) {
+      if (why.empty()) {   // cancelled: no file, no error
+        if (error) error->clear();
+        return false;
+      }
+      return fail(why);
+    }
+    if (path.empty()) return fail("the dialog named no file");
+  }
+
+  // A stored audio path is relative to the set's folder (decision 25), so a set saved into another folder takes its
+  // files with it: each path that lived inside the old folder is written relative to the new one, and one that was
+  // already absolute stays as it is (it names the same file wherever the set goes). Only a set with no file yet can
+  // change folders — a save to a known file always writes next to its own media.
+  const std::string folder = session::setFolderFor(path);
+  if (folder != setFolder_) {
+    session::Set copy = perform_.set();
+    copy.bpm = perform_.bpm();
+    if (!setFolder_.empty()) {
+      for (session::Clip& clip : copy.clips) {
+        if (clip.audio.empty()) continue;
+        const std::string file = session::resolveSetPath(setFolder_, clip.audio);
+        if (file == clip.audio) continue;
+        clip.audio = session::setRelativePath(folder, file);
+      }
+    }
+    // The launcher reads the set on the audio thread, so the re-based copy is adopted the same way an import is.
+    std::string why;
+    if (!perform_.setSet(copy, &why)) return fail(why.empty() ? "the set did not reopen next to its new file" : why);
+    setFolder_ = folder;
+    fileCheckFor_.clear();
+  }
+
+  std::string why;
+  if (!perform_.saveSet(path, &why)) return fail(why.empty() ? "the set did not save" : why);
+  setPath_ = path;
+  bpm_ = perform_.bpm();
+  error_.clear();
+  note("set: saved " + path);
   if (error) error->clear();
   return true;
 }
@@ -484,11 +576,13 @@ void Ui::frame() {
     const float sceneW = std::min(S(112), std::max(S(38), width * 0.14f));
     const float cellW = std::max(S(44), (width - sceneW - gap * (float)(tracks - 1)) / (float)tracks);
     // The grid takes what is left after the meter, the state line and the log.
-    const float reserve = S(238);   // the meter, the state lines, the import footer and the log
+    const float reserve = S(268);   // the meter, the state lines, the import footer (its set row too) and the log
     const float room = std::max(S(120), ImGui::GetContentRegionAvail().y - reserve);
     const float cellH = std::min(S(78), std::max(S(38), room / (float)(scenes + 2) - gap));
     const float headerH = std::min(S(18), cellH * 0.42f);
-    const float stopH = std::min(S(30), cellH * 0.5f);
+    // 22 points is the floor: a STOP button shorter than that clips its own label on a short window, and the stop row
+    // is how a track is silenced with one finger.
+    const float stopH = std::min(S(30), std::max(S(22), cellH * 0.5f));
 
     const ImVec2 origin = ImGui::GetCursorScreenPos();
     const float gridBottom = origin.y + headerH + gap + (float)scenes * (cellH + gap) + stopH;
@@ -660,16 +754,45 @@ void Ui::frame() {
       ImGui::TextDisabled("no file stored yet");
     }
     const float button = S(96);
-    ImGui::SetNextItemWidth(std::max(S(120), width - button - ImGui::GetStyle().ItemSpacing.x));
+    // "..." and not "BROWSE": a shell that has a dialog spends 52 points here, which still leaves the field its 120 at
+    // the Fold's 344-wide cover (content width 304: 136 + 52 + 96 + two gaps).
+    const float browse = chooser_ ? S(52) : 0.0f;
+    const float gap = ImGui::GetStyle().ItemSpacing.x;
+    ImGui::SetNextItemWidth(std::max(S(120), width - button - browse - gap * (chooser_ ? 2.0f : 1.0f)));
     const bool entered = ImGui::InputTextWithHint("##importpath", "path to a .wav file", importPath_,
                                                   sizeof importPath_, ImGuiInputTextFlags_EnterReturnsTrue);
     ImGui::SameLine();
+    if (chooser_) {
+      // The shell's native dialog (decision 28): choosing the file is the import, so the field is filled and the same
+      // call the typed path makes runs immediately.
+      if (ImGui::Button("...", ImVec2(browse, 0))) {
+        std::string why;
+        browseImport(&why);   // a refusal lands in error_, which the state block shows; a cancel says nothing
+      }
+      if (ImGui::IsItemHovered()) ImGui::SetTooltip("browse for a WAV");
+      ImGui::SameLine();
+    }
     ImGui::BeginDisabled(target == nullptr);
     const bool clicked = ImGui::Button("IMPORT", ImVec2(button, 0));
     ImGui::EndDisabled();
     if (entered || clicked) {
       std::string why;
       importSelected(importPath_, &why);   // the reason lands in error_, which the state block shows in red
+    }
+
+    // ---- the set's own file: an import changes the open set only, so SAVE is what carries it across a restart
+    {
+      ImGui::Dummy(ImVec2(0, S(2)));
+      ImGui::BeginDisabled(setPath_.empty() && !chooser_);
+      if (ImGui::Button("SAVE", ImVec2(button, 0))) {
+        std::string why;
+        save(&why);   // a refusal lands in error_; a cancelled save dialog says nothing
+      }
+      ImGui::EndDisabled();
+      ImGui::SameLine();
+      const std::string shown = setPath_.empty() ? std::string("set: not saved yet") : "set: " + setPath_;
+      const std::string clipped = fit(shown, gFont, smallSize, width - button - gap);
+      ImGui::TextDisabled("%s", clipped.c_str());
     }
   }
 

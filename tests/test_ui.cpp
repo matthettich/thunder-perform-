@@ -1,9 +1,10 @@
 // The UI's own test: the native window is built headlessly (ImGui with no renderer backend: the frames are built
 // and thrown away) and driven the way a finger would drive it — the audio starts, the tone button toggles the engine's
-// test tone, the tempo moves, the log fills, and the last section presses a pad with real mouse input: a position, a
-// button down, a frame, a button up, a frame, aimed at the rectangle the UI says it drew (Ui::cellBox). That last one
-// is the grid's own click handling — the release of a gate clip stopping it — which calling Perform::press cannot
-// prove. No display, no GPU, no window on a CI runner.
+// test tone, the tempo moves, the log fills, and a later section presses a pad with real mouse input: a position, a
+// button down, a frame, a button up, a frame, aimed at the rectangle the UI says it drew (Ui::cellBox). That one is the
+// grid's own click handling — the release of a gate clip stopping it — which calling Perform::press cannot prove. The
+// last sections load a set from disk, import a WAV into the picked pad through a stand-in for the shell's file dialog,
+// save it, and read the file back, which is the import surviving a restart. No display, no GPU, no window on CI.
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
@@ -25,6 +26,35 @@ int failures = 0;
 void check(bool ok, const std::string& what) {
   std::printf("%s  %s\n", ok ? "ok  " : "FAIL", what.c_str());
   if (!ok) failures++;
+}
+
+// A stand-in for a shell's native dialog (Ui::setFileChooser): the Windows and macOS panels are compiled by CI, not
+// here, so this proves the UI's half of the seam — what is asked for, what a cancel is, and where the answer goes.
+struct FakeDialog {
+  std::string next;          // the file the dialog answers with
+  bool cancel = false;       // the person closed it
+  std::string failure;       // the dialog itself failed
+  int calls = 0;
+  tp::ui::FilePurpose lastPurpose = tp::ui::FilePurpose::OpenAudio;
+  std::string lastTitle;
+  std::string lastSuggested;
+  std::string lastFolder;
+};
+
+bool fakeDialog(void* user, const tp::ui::FileRequest& request, std::string* path, std::string* error) {
+  FakeDialog* dialog = (FakeDialog*)user;
+  dialog->calls++;
+  dialog->lastPurpose = request.purpose;
+  dialog->lastTitle = request.title;
+  dialog->lastSuggested = request.suggested;
+  dialog->lastFolder = request.folder;
+  if (!dialog->failure.empty()) {
+    if (error) *error = dialog->failure;
+    return false;
+  }
+  if (dialog->cancel) return false;
+  if (path) *path = dialog->next;
+  return true;
 }
 
 void frame(tp::ui::Ui& ui, int count = 1) {
@@ -377,6 +407,89 @@ int main() {
     frame(imp);
     check(!imp.importSelected((dir / "media" / "loop.wav").string(), &why),
           "a picked pad with no clip holds no import either");
+
+    // ---- the shell's file dialog and SAVE (decision 28): an import is not lost when the app restarts
+    {
+      // `fromDisk` opened show.tpset through --set's path, so it has a file of its own and a folder to resolve against.
+      frame(fromDisk);   // one frame, so the grid has a layout the press below can aim at
+      check(!fromDisk.hasFileChooser(), "a UI whose shell installed no dialog knows it has none");
+      check(!fromDisk.browseImport(&why) && fromDisk.error().find("no file dialog") != std::string::npos,
+            "and BROWSE says so instead of doing nothing");
+
+      FakeDialog dialog;
+      dialog.next = (dir / "media" / "loop.wav").string();
+      fromDisk.setFileChooser(&fakeDialog, &dialog);
+      check(fromDisk.hasFileChooser(), "an installed shell dialog is what the footer asks");
+
+      const tp::ui::Ui::CellBox pad = fromDisk.cellBox(0, 0);
+      check(pad.valid, "the pad to import into is where the UI drew it");
+      ImGuiIO& pick = ImGui::GetIO();
+      pick.AddMousePosEvent((pad.min.x + pad.max.x) * 0.5f, (pad.min.y + pad.max.y) * 0.5f);
+      frame(fromDisk);
+      pick.AddMouseButtonEvent(0, true);
+      frame(fromDisk);
+      pick.AddMouseButtonEvent(0, false);
+      frame(fromDisk);
+
+      const bool browsed = fromDisk.browseImport(&why);
+      check(browsed, "BROWSE imports the file the shell chose" + (why.empty() ? std::string() : ": " + why));
+      check(dialog.calls == 1 && dialog.lastPurpose == tp::ui::FilePurpose::OpenAudio,
+            "the dialog was asked for an audio file");
+      check(dialog.lastFolder == dir.string(), "and started in the set's own folder");
+      const tp::session::Clip* picked = fromDisk.perform().set().clip(0);
+      check(picked && picked->audio == "media/loop.wav" && picked->frames == 24000,
+            "the clip takes the file's length, the same as a typed path");
+
+      dialog.cancel = true;
+      check(!fromDisk.browseImport(&why) && why.empty() && fromDisk.error().empty(),
+            "a cancelled dialog imports nothing and is not an error");
+      const tp::session::Clip* still = fromDisk.perform().set().clip(0);
+      check(still && still->frames == 24000, "and the clip keeps what the last import gave it");
+
+      dialog.cancel = false;
+      dialog.failure = "the dialog is unavailable";
+      check(!fromDisk.browseImport(&why) && fromDisk.error() == dialog.failure,
+            "a dialog that failed is said out loud");
+      dialog.failure.clear();
+
+      fromDisk.setBpm(96.0);
+      const int asksSoFar = dialog.calls;
+      const bool savedOwn = fromDisk.save(&why);
+      check(savedOwn, "SAVE writes the imported set to its own file" + (why.empty() ? std::string() : ": " + why));
+      check(fromDisk.setPath() == setPath, "and the set keeps the path it came from");
+      check(dialog.calls == asksSoFar, "without asking for one");
+      tp::session::Set reopened;
+      check(tp::session::loadSet(setPath, &reopened, &why), "the saved file reads back");
+      const tp::session::Clip* survived = reopened.clip(0);
+      check(survived && survived->audio == "media/loop.wav" && survived->frames == 24000,
+            "with the import in it: the set survives a restart");
+      check(reopened.bpm == 96.0, "and the tempo the transport was at");
+
+      // A starter set has no file yet: SAVE asks the shell where, adopts the answer, and does not ask twice.
+      {
+        tp::ui::Ui fresh(host);
+        FakeDialog where;
+        where.next = (dir / "performance.tpset").string();
+        fresh.setFileChooser(&fakeDialog, &where);
+        check(fresh.setPath().empty(), "a starter set has no file yet");
+        const bool savedFresh = fresh.save(&why);
+        check(savedFresh, "SAVE on a starter set saves it" + (why.empty() ? std::string() : ": " + why));
+        check(where.calls == 1 && where.lastPurpose == tp::ui::FilePurpose::SaveSet,
+              "by asking the shell for a path to save to");
+        check(where.lastSuggested == "performance.tpset", "offering a name for the file");
+        check(fresh.setPath() == (dir / "performance.tpset").string(),
+              "and adopts it, so the next SAVE needs no dialog");
+        check(fresh.save(&why) && where.calls == 1, "a second SAVE writes the same file");
+        check(fs::exists(dir / "performance.tpset"), "which is on disk");
+      }
+
+      // A build with no dialog cannot save a set that has no file, and says why instead of writing somewhere.
+      {
+        tp::ui::Ui lonely(host);
+        check(!lonely.save(&why) && lonely.error().find("no file dialog") != std::string::npos,
+              "a build with no dialog refuses to save a set with no file, with a reason");
+      }
+    }
 
     fs::remove_all(dir, ec);
   }

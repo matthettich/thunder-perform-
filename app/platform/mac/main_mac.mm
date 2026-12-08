@@ -6,6 +6,10 @@
 //
 // `--selftest` is the phase 0 gate without a window (CI runs it: a runner has no sound card).
 // `--set` opens a .tpset instead of the starter set; its folder is what the set's stored audio paths are relative to.
+//
+// The shell also owns the native file dialogs (Ui::setFileChooser): NSOpenPanel and NSSavePanel, run app-modally on this
+// thread (decision 28). The UI asks for one from inside a frame, and a modal panel runs a nested run loop, so the view's
+// draw is held off while one is open — a display-link callback must not start a second ImGui frame under the first.
 #import <Cocoa/Cocoa.h>
 #import <Metal/Metal.h>
 #import <MetalKit/MetalKit.h>
@@ -34,6 +38,46 @@ namespace {
 // windowless run always uses the null output anyway. `--set` names a .tpset to open instead of the starter set.
 bool gNullAudio = false;
 std::string gSetPath;
+
+// True while a file panel is open, so -drawInMTKView can leave the frame alone (see the top of this file).
+bool gDialogOpen = false;
+
+// The shell's file dialog (tp::ui::FileChooser). A cancel is `false` with no error; `user` is unused because the panel is
+// app-modal (it is opened from inside a frame, so it is not parented to the window as a sheet).
+bool chooseFile(void* user, const tp::ui::FileRequest& request, std::string* path, std::string* error) {
+  (void)user;
+  const bool save = request.purpose == tp::ui::FilePurpose::SaveSet;
+  NSSavePanel* panel = save ? [NSSavePanel savePanel] : (NSSavePanel*)[NSOpenPanel openPanel];
+  if (!save) {
+    NSOpenPanel* open = (NSOpenPanel*)panel;
+    open.canChooseFiles = YES;
+    open.canChooseDirectories = NO;
+    open.allowsMultipleSelection = NO;
+    open.resolvesAliases = YES;
+  }
+  panel.title = [NSString stringWithUTF8String:request.title.c_str()];
+  panel.allowedFileTypes = @[ save ? @"tpset" : @"wav" ];   // deprecated in 12.0, still the one API every SDK has
+  if (save && !request.suggested.empty()) {
+    panel.nameFieldStringValue = [NSString stringWithUTF8String:request.suggested.c_str()];
+  }
+  if (!request.folder.empty()) {
+    panel.directoryURL = [NSURL fileURLWithPath:[NSString stringWithUTF8String:request.folder.c_str()]
+                                    isDirectory:YES];
+  }
+
+  gDialogOpen = true;
+  const NSModalResponse answer = [panel runModal];
+  gDialogOpen = false;
+
+  if (answer == NSModalResponseCancel) return false;   // the person closed it: not an error
+  NSString* chosen = panel.URL.path;
+  if (answer != NSModalResponseOK || chosen == nil) {
+    if (error) *error = "the file dialog did not return a file";
+    return false;
+  }
+  if (path) *path = chosen.UTF8String ? std::string(chosen.UTF8String) : std::string();
+  return true;
+}
 
 // Returns the process exit code when the command line asked for a headless run, -1 to open the window.
 int runHeadless(int argc, char** argv) {
@@ -94,6 +138,7 @@ int runHeadless(int argc, char** argv) {
   tp::ui::init(display);
 
   _ui.reset(new tp::ui::Ui(*_host));
+  _ui->setFileChooser(&chooseFile);
   if (!gSetPath.empty()) {
     std::string why;
     if (!_ui->loadSet(gSetPath, &why)) {
@@ -122,6 +167,7 @@ int runHeadless(int argc, char** argv) {
 }
 
 - (void)drawInMTKView:(MTKView*)view {
+  if (gDialogOpen) return;   // a modal panel is running a nested loop: no second frame under the one that opened it
   ImGuiIO& io = ImGui::GetIO();
   io.DisplaySize = ImVec2(view.bounds.size.width, view.bounds.size.height);
   CGFloat scale = view.window.screen.backingScaleFactor ?: NSScreen.mainScreen.backingScaleFactor ?: 2.0;

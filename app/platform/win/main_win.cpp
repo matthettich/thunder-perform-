@@ -8,8 +8,12 @@
 // silence after it, written as JSON. CI runs it (with the null output: a runner has no sound card). `--null-audio`
 // without `--selftest` opens the window with the null output, for a machine with no sound card. `--set` opens a
 // .tpset instead of the starter set; its folder is what the set's stored audio paths are relative to.
+//
+// The shell also owns the native file dialogs (Ui::setFileChooser): GetOpenFileNameW/GetSaveFileNameW, owned by the
+// window's HWND (decision 28). The UI cannot open one itself, and the Windows one must be given a window to be modal.
 #include <windows.h>
 
+#include <commdlg.h>
 #include <d3d11.h>
 
 #include <cstdio>
@@ -52,6 +56,55 @@ std::string toUtf8(const wchar_t* s) {
 }
 
 std::wstring gSetPath;   // --set FILE.tpset: the set to open in the window
+
+std::wstring toWide(const std::string& s) {
+  if (s.empty()) return std::wstring();
+  const int n = MultiByteToWideChar(CP_UTF8, 0, s.c_str(), -1, nullptr, 0);
+  if (n <= 1) return std::wstring();
+  std::wstring out((size_t)n - 1, L'\0');
+  MultiByteToWideChar(CP_UTF8, 0, s.c_str(), -1, out.data(), n);
+  return out;
+}
+
+// The shell's file dialog (tp::ui::FileChooser). A cancel is `false` with no error; a dialog that failed says so, because
+// it is not the same thing as a person changing their mind. `user` is the window the dialog is modal to.
+bool chooseFile(void* user, const tp::ui::FileRequest& request, std::string* path, std::string* error) {
+  const bool save = request.purpose == tp::ui::FilePurpose::SaveSet;
+  wchar_t file[1024] = L"";
+  if (save) {
+    const std::wstring suggested = toWide(request.suggested);
+    size_t i = 0;
+    for (; i < suggested.size() && i + 1 < 1024; i++) file[i] = suggested[i];
+    file[i] = L'\0';
+  }
+  const std::wstring title = toWide(request.title);
+  const std::wstring folder = toWide(request.folder);
+
+  OPENFILENAMEW ofn = {};
+  ofn.lStructSize = sizeof(ofn);
+  ofn.hwndOwner = (HWND)user;
+  ofn.lpstrFilter = save ? L"Thunder Perform sets (*.tpset)\0*.tpset\0All files\0*.*\0"
+                         : L"WAV files (*.wav)\0*.wav\0All files\0*.*\0";
+  ofn.lpstrFile = file;
+  ofn.nMaxFile = (DWORD)(sizeof(file) / sizeof(file[0]));
+  ofn.lpstrTitle = title.empty() ? nullptr : title.c_str();
+  ofn.lpstrInitialDir = folder.empty() ? nullptr : folder.c_str();
+  ofn.lpstrDefExt = save ? L"tpset" : L"wav";
+  // NOCHANGEDIR: the app's paths are relative to where it was started, so a dialog must not move the process there.
+  ofn.Flags = save ? (OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR)
+                   : (OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR);
+
+  const BOOL ok = save ? GetSaveFileNameW(&ofn) : GetOpenFileNameW(&ofn);
+  if (!ok) {
+    const DWORD why = CommDlgExtendedError();
+    if (why != 0 && error) {
+      *error = "the file dialog failed (" + std::to_string((unsigned long)why) + ")";
+    }
+    return false;
+  }
+  if (path) *path = toUtf8(file);
+  return true;
+}
 
 // Returns the process exit code when the command line asked for a headless run, -1 to open the window.
 // `--null-audio` sets *nullAudio for either kind of run: a windowless one always uses the null output, and a windowed
@@ -187,6 +240,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
   ImGui_ImplDX11_Init(g_device, g_context);
 
   tp::ui::Ui ui(host);
+  ui.setFileChooser(&chooseFile, hwnd);
   if (!gSetPath.empty()) {
     std::string why;
     if (!ui.loadSet(toUtf8(gSetPath.c_str()), &why)) {

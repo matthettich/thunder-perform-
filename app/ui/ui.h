@@ -8,8 +8,10 @@
 // Phase 1's window is the clip grid: a column per track, a row per scene, a scene launch button on the left, a stop
 // button per track underneath, the transport and the tempo above, and an import footer under the grid that takes a
 // WAV path into the clip on the pad picked last (decision 26: the stored file is re-checked there and nowhere on the
-// audio path). A press becomes `perform::Perform::press()`, which timestamps a launch at the moment the finger
-// landed; the pads light from the state the audio thread published (docs/ARCHITECTURE.md, "The session in the host").
+// audio path). The footer's BROWSE asks the shell for a native file dialog (decision 28: the UI cannot open one
+// itself), and its SAVE writes the open set back to its own file, so an import survives a restart. A press becomes
+// `perform::Perform::press()`, which timestamps a launch at the moment the finger landed; the pads light from the
+// state the audio thread published (docs/ARCHITECTURE.md, "The session in the host").
 // The engine's test tone is still there, behind a small button: it is the one thing that proves the audio path end to
 // end until the engine's pad start makes a clip audible.
 #ifndef TP_UI_H
@@ -47,6 +49,25 @@ struct Display {
   std::string platform = "unknown";
   bool touch = false;
 };
+
+// ---- native file dialogs ---------------------------------------------------------------------------------------
+// The shared UI cannot open a file dialog itself: Win32's GetOpenFileName belongs to the window's HWND, and macOS's
+// NSOpenPanel must run on the main thread with a window. So a shell installs one (app/platform/<os>) and the UI only
+// asks it. A build with none — the Linux harness, a test — hides BROWSE and can still save a set that already has a
+// file. Android's SAF picker is not wired yet and will be the same seam.
+enum class FilePurpose { OpenAudio, SaveSet };
+
+struct FileRequest {
+  FilePurpose purpose = FilePurpose::OpenAudio;
+  std::string title;       // the dialog's title ("Import a clip's WAV", "Save the set")
+  std::string suggested;   // the name a save dialog starts on ("performance.tpset"); unused for an open
+  std::string folder;      // where to start: the set's own folder ("" = the platform's last one)
+};
+
+// Returns true with `path` set when a file was chosen; false when the person cancelled (`*error` left empty) or the
+// dialog failed (`*error` set). Runs on the UI thread and blocks it, which is what a modal dialog does; `user` is the
+// shell's own pointer (its window), handed back on every call.
+typedef bool (*FileChooser)(void* user, const FileRequest& request, std::string* path, std::string* error);
 
 // Creates the ImGui context, the style and the fonts. Call once per context, on the thread that will build the
 // frames, before the shell initialises its renderer backend (fonts must be in place for the first frame).
@@ -93,6 +114,22 @@ class Ui {
   bool importSelected(const std::string& path, std::string* error = nullptr);
   const std::vector<std::string>& log() const { return log_; }
 
+  // The shell's file dialog (see FileChooser), installed once before the first frame. `user` is handed back unchanged
+  // to every call and is never owned here.
+  void setFileChooser(FileChooser chooser, void* user = nullptr);
+  bool hasFileChooser() const { return chooser_ != nullptr; }
+  // The footer's BROWSE: asks the shell for a WAV and imports it into the pad picked last, exactly as the typed path
+  // does. False with error() set when the dialog or the import refused it; false with error() empty when the person
+  // closed the dialog (a cancelled dialog is not an error).
+  bool browseImport(std::string* error = nullptr);
+  // SAVE: writes the open set — its imports and the tempo the transport is at — to the file it came from, or, for a
+  // set that has none yet, to the path the shell's save dialog names, and adopts that path. A set saved into another
+  // folder carries its stored audio paths with it (decision 28). False with error() set on a refusal; false with
+  // error() empty when the save dialog was cancelled.
+  bool save(std::string* error = nullptr);
+  // The file the open set came from, "" for the starter set.
+  const std::string& setPath() const { return setPath_; }
+
   perform::Perform& perform() { return perform_; }
   const perform::Perform& perform() const { return perform_; }
 
@@ -128,7 +165,10 @@ class Ui {
   HostCore& host_;
   perform::Perform perform_;
   double bpm_ = 120.0;          // what the tempo controls show (the transport's request)
+  std::string setPath_;         // the file the open set came from, "" until it has one
   std::string setFolder_;       // the folder the open set lives in; its stored audio paths resolve against it
+  FileChooser chooser_ = nullptr;   // the shell's native dialog, when it has one
+  void* chooserUser_ = nullptr;     // the shell's pointer, handed back to every call
   int selectedTrack_ = -1;      // the pad picked last (a press selects it): the footer imports into its clip
   int selectedScene_ = -1;
   char importPath_[512] = "";   // the footer's path field, kept between frames
