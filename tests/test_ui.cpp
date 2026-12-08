@@ -436,7 +436,8 @@ int main() {
       check(browsed, "BROWSE imports the file the shell chose" + (why.empty() ? std::string() : ": " + why));
       check(dialog.calls == 1 && dialog.lastPurpose == tp::ui::FilePurpose::OpenAudio,
             "the dialog was asked for an audio file");
-      check(dialog.lastFolder == dir.string(), "and started in the set's own folder");
+      // generic_string: the folder the UI suggests keeps forward slashes, as the set's stored paths do.
+      check(dialog.lastFolder == dir.generic_string(), "and started in the set's own folder");
       const tp::session::Clip* picked = fromDisk.perform().set().clip(0);
       check(picked && picked->audio == "media/loop.wav" && picked->frames == 24000,
             "the clip takes the file's length, the same as a typed path");
