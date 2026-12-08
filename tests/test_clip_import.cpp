@@ -333,6 +333,23 @@ int main() {
           "and so is one with a drive letter");
   }
 
+  // ---- where a picked file's copy lands (Android's document picker, decision 29): never over a file a clip points at
+  {
+    const std::string media = (dir / "picked").string();
+    fs::create_directories(media, ec);
+    check(s::uniqueImportPath(media, "loop.wav") == media + "/loop.wav", "a new name lands in the folder as itself");
+    write("picked/loop.wav", buildWav(Wav{1, 48000, 16, false, 10}));
+    check(s::uniqueImportPath(media, "loop.wav") == media + "/loop-2.wav",
+          "a name that is taken gets a number before its extension");
+    write("picked/loop-2.wav", buildWav(Wav{1, 48000, 16, false, 10}));
+    check(s::uniqueImportPath(media, "loop.wav") == media + "/loop-3.wav", "and the next copy takes the next number");
+    check(s::uniqueImportPath(media, "C:\\music\\kick.wav") == media + "/kick.wav",
+          "a picker's path is reduced to its file name: it cannot choose the folder");
+    check(s::uniqueImportPath(media, "..") == media + "/import.wav", "a name that is only dots becomes import.wav");
+    check(s::uniqueImportPath(media, "") == media + "/import.wav", "and so does an empty one");
+    check(s::uniqueImportPath("", "kick.wav") == "kick.wav", "with no folder, the name is the path");
+  }
+
   // ---- the whole way: the set's own file keeps the length the file gave it
   {
     const std::string path = wavNamed("media/round trip.wav", Wav{2, 44100, 24, false, 44100});

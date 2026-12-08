@@ -55,6 +55,13 @@ std::string setRelativePath(const std::string& setDir, const std::string& file);
 // writes anything, so a refused file leaves the clip as it was — no half-imported clip in a set that is then saved.
 bool importClipAudio(Clip* clip, const std::string& setDir, const std::string& file, std::string* error = nullptr);
 
+// Where a picker's copy of a file can land: `dir + '/' + name`, with "-2", "-3" ... before the extension when that name
+// is already taken, so an import never writes over a file a clip already points at. `name` is reduced to its last path
+// component first (a picker's display name must not be able to choose the folder), and an empty name, or one that is
+// only dots, becomes "import.wav". Android's document picker copies the file it is given here (decision 29); the
+// desktop dialogs import a file where it already is and do not use it.
+std::string uniqueImportPath(const std::string& dir, const std::string& name);
+
 }  // namespace session
 }  // namespace tp
 #endif

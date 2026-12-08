@@ -54,7 +54,7 @@ struct Display {
 // The shared UI cannot open a file dialog itself: Win32's GetOpenFileName belongs to the window's HWND, and macOS's
 // NSOpenPanel must run on the main thread with a window. So a shell installs one (app/platform/<os>) and the UI only
 // asks it. A build with none — the Linux harness, a test — hides BROWSE and can still save a set that already has a
-// file. Android's SAF picker is not wired yet and will be the same seam.
+// file. Android's SAF picker is the same seam, installed by its shell (saf.cpp, decision 29).
 enum class FilePurpose { OpenAudio, SaveSet };
 
 struct FileRequest {

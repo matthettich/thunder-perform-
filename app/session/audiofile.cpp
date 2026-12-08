@@ -3,6 +3,7 @@
 #include <cctype>
 #include <cstdio>
 #include <cstring>
+#include <ctime>
 #include <fstream>
 
 namespace tp {
@@ -49,6 +50,11 @@ std::string withSlashes(std::string path) {
 std::string withoutTrailingSlashes(std::string path) {
   while (path.size() > 1 && path.back() == '/') path.pop_back();
   return path;
+}
+
+bool fileExistsAt(const std::string& path) {
+  std::ifstream f(path, std::ios::binary);
+  return f.good();
 }
 
 }  // namespace
@@ -180,6 +186,29 @@ bool readAudioFileInfo(const std::string& path, AudioFileInfo* out, std::string*
   out->floatSamples = format == 3;
   if (error) error->clear();
   return true;
+}
+
+std::string uniqueImportPath(const std::string& dir, const std::string& name) {
+  std::string base = name;
+  const size_t slash = base.find_last_of("/\\");
+  if (slash != std::string::npos) base = base.substr(slash + 1);
+  if (base.empty() || base == "." || base == "..") base = "import.wav";
+
+  const std::string folder = withoutTrailingSlashes(withSlashes(dir));
+  auto join = [&folder](const std::string& file) { return folder.empty() ? file : folder + "/" + file; };
+
+  std::string candidate = join(base);
+  if (!fileExistsAt(candidate)) return candidate;
+
+  const size_t dot = base.find_last_of('.');
+  const bool hasExt = dot != std::string::npos && dot > 0;   // a leading dot is a name, not an extension
+  const std::string stem = hasExt ? base.substr(0, dot) : base;
+  const std::string ext = hasExt ? base.substr(dot) : std::string();
+  for (int n = 2; n < 1000; n++) {
+    candidate = join(stem + "-" + std::to_string(n) + ext);
+    if (!fileExistsAt(candidate)) return candidate;
+  }
+  return join(stem + "-" + std::to_string((long long)std::time(nullptr)) + ext);
 }
 
 bool importClipAudio(Clip* clip, const std::string& setDir, const std::string& file, std::string* error) {

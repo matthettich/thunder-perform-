@@ -16,13 +16,14 @@ tp_add_engine("${REPO}" "${CMAKE_BINARY_DIR}/engine")
 # Dear ImGui, the UI toolkit (MIT), pinned in cmake/imgui.cmake.
 include("${REPO}/cmake/imgui.cmake")
 
-# One shared library: the NativeActivity entry point, the UI, the performance, the host, the session, the engine, and
-# ImGui with its two backends. There is no Java in this app (the manifest is hasCode=false) and no page: everything is
-# native. The desktop builds these as separate static libraries (app/CMakeLists.txt); here they are the same sources
-# compiled once into the one library the APK carries, so an Android-only break cannot be a link line the desktop has
-# and this file does not.
+# One shared library: the NativeActivity entry point, the document picker's JNI side, the UI, the performance, the
+# host, the session, the engine, and ImGui with its two backends. The app has exactly one Java class (ThunderActivity,
+# which forwards the picker's activity result; docs/DECISIONS.md 29) and no page: everything else is native. The desktop
+# builds these as separate static libraries (app/CMakeLists.txt); here they are the same sources compiled once into the
+# one library the APK carries, so an Android-only break cannot be a link line the desktop has and this file does not.
 add_library(thunderperform SHARED
   main_android.cpp
+  saf.cpp
   "${REPO}/app/ui/ui.cpp"
   "${REPO}/app/perform/perform.cpp"
   "${REPO}/app/session/json.cpp"
