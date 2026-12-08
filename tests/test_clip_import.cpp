@@ -335,7 +335,8 @@ int main() {
 
   // ---- where a picked file's copy lands (Android's document picker, decision 29): never over a file a clip points at
   {
-    const std::string media = (dir / "picked").string();
+    // generic_string: uniqueImportPath answers with forward slashes, and a Windows temp path arrives with backslashes.
+    const std::string media = (dir / "picked").generic_string();
     fs::create_directories(media, ec);
     check(s::uniqueImportPath(media, "loop.wav") == media + "/loop.wav", "a new name lands in the folder as itself");
     write("picked/loop.wav", buildWav(Wav{1, 48000, 16, false, 10}));

@@ -65,7 +65,11 @@ commands are in the pick-up note at the top of
 [PROGRESS.md](PROGRESS.md). CI's three-platform job arrives with `phase0/ci`, so all of these branches have it; the
 Android job is the first build of 5's Android CMake change (that file is compiled nowhere in the agent's workspace —
 there is no NDK there), and 7's shells are first compiled by CI's Windows and macOS jobs. 9's C++ and Java compile
-here, but Gradle, the APK and the Fold are CI's and Matt's.
+here, but Gradle, the APK and the Fold are CI's and Matt's. That job's first run reported two things the workspace
+could not see; both are fixed on `phase1/android-saf`: the Android CMake now generates the font headers `ui.cpp`
+includes (`tp_fonts`, as the desktop build does), and the two tests that compared a forward-slash path with a Windows
+temp path compare `generic_string()`. The Windows `Tests` step also writes `test.log` and turns a failure into
+annotations, so a red test is readable without the login-only log.
 
 **Not done here.** Nothing is audible yet: a launch is exact and drawn, and it reaches `NullPads`. Making a clip
 sound needs the engine's scheduled pad start (decision 19), which is a PR into `thunder-plus/native` that the agent

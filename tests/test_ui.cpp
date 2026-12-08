@@ -344,7 +344,8 @@ int main() {
     check(fromDisk.setFolder().empty(), "a starter-set UI has no folder");
     const bool loaded = fromDisk.loadSet(setPath, &why);
     check(loaded, "the set on disk loads the way --set loads it" + (why.empty() ? std::string() : ": " + why));
-    check(fromDisk.setFolder() == dir.string(), "and the folder it lives in is kept for its stored paths");
+    // generic_string: the UI keeps a folder with forward slashes, and a Windows temp path arrives with backslashes.
+    check(fromDisk.setFolder() == dir.generic_string(), "and the folder it lives in is kept for its stored paths");
     check(fromDisk.perform().set().name == "disk" && fromDisk.perform().set().trackCount() == 2,
           "the loaded set is the open one");
     check(!fromDisk.loadSet((dir / "nope.tpset").string(), &why), "a missing set is refused");

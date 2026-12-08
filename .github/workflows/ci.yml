@@ -125,13 +125,25 @@ jobs:
             Get-Content build.log -Tail 30 | ForEach-Object { Write-Output "::error::$_" }
             exit $LASTEXITCODE
           }
+      # As with the build: a failing test's output becomes annotations, so it can be read without opening the
+      # (login-only) log, and test.log is kept beside build.log.
       - name: Tests
-        run: ctest --test-dir build -C Release --output-on-failure
+        shell: pwsh
+        run: |
+          ctest --test-dir build -C Release --output-on-failure *>&1 | Tee-Object -FilePath test.log
+          $code = $LASTEXITCODE
+          if ($code -ne 0) {
+            (Get-Content test.log | Select-String -Pattern 'FAIL|Failed|not found|error' | Select-Object -First 20) | ForEach-Object { Write-Output "::error::$($_.Line)" }
+            Get-Content test.log -Tail 30 | ForEach-Object { Write-Output "::error::$_" }
+            exit $code
+          }
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: windows-build-log
-          path: build.log
+          path: |
+            build.log
+            test.log
           retention-days: 7
       - name: "The phase 0 gate, in the app itself (null audio: the runner has no sound card)"
         shell: pwsh

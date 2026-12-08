@@ -16,6 +16,23 @@ tp_add_engine("${REPO}" "${CMAKE_BINARY_DIR}/engine")
 # Dear ImGui, the UI toolkit (MIT), pinned in cmake/imgui.cmake.
 include("${REPO}/cmake/imgui.cmake")
 
+# The bundled font, embedded at configure time as the desktop build does it (app/CMakeLists.txt): ui.cpp includes the
+# two generated headers, so a build that compiles ui.cpp must generate them first, from the same files and the same
+# script. One code path on Windows, macOS, Linux and Android, and no font file to find at runtime.
+set(TP_FONT_GEN "${CMAKE_BINARY_DIR}/generated")
+file(MAKE_DIRECTORY "${TP_FONT_GEN}")
+add_custom_command(OUTPUT "${TP_FONT_GEN}/tp_font_regular.h"
+  COMMAND "${CMAKE_COMMAND}" -DINPUT="${REPO}/app/fonts/JetBrainsMono-Regular.ttf"
+          -DSYMBOL=tp_font_jetbrains_mono_regular -DOUT="${TP_FONT_GEN}/tp_font_regular.h"
+          -P "${REPO}/cmake/embed_fonts.cmake"
+  DEPENDS "${REPO}/app/fonts/JetBrainsMono-Regular.ttf" "${REPO}/cmake/embed_fonts.cmake")
+add_custom_command(OUTPUT "${TP_FONT_GEN}/tp_font_bold.h"
+  COMMAND "${CMAKE_COMMAND}" -DINPUT="${REPO}/app/fonts/JetBrainsMono-Bold.ttf"
+          -DSYMBOL=tp_font_jetbrains_mono_bold -DOUT="${TP_FONT_GEN}/tp_font_bold.h"
+          -P "${REPO}/cmake/embed_fonts.cmake"
+  DEPENDS "${REPO}/app/fonts/JetBrainsMono-Bold.ttf" "${REPO}/cmake/embed_fonts.cmake")
+add_custom_target(tp_fonts DEPENDS "${TP_FONT_GEN}/tp_font_regular.h" "${TP_FONT_GEN}/tp_font_bold.h")
+
 # One shared library: the NativeActivity entry point, the document picker's JNI side, the UI, the performance, the
 # host, the session, the engine, and ImGui with its two backends. The app has exactly one Java class (ThunderActivity,
 # which forwards the picker's activity result; docs/DECISIONS.md 29) and no page: everything else is native. The desktop
@@ -37,7 +54,10 @@ add_library(thunderperform SHARED
   "${imgui_SOURCE_DIR}/backends/imgui_impl_opengl3.cpp"
   "${ANDROID_NDK}/sources/android/native_app_glue/android_native_app_glue.c")
 
+# The generated font headers are ui.cpp's own include, as on the desktop: tp_ui gets them the same way.
+add_dependencies(thunderperform tp_fonts)
 target_include_directories(thunderperform PRIVATE
+  "${TP_FONT_GEN}"
   "${REPO}/app/host"
   "${REPO}/app/ui"
   "${REPO}/app/perform"
