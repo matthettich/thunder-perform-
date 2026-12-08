@@ -23,22 +23,36 @@ transport's tempo included, to its own file (a `--set` file or the last save), a
 set has none, and re-bases stored audio paths when a first save lands in another folder; the footer says which file the
 set saves to. `ctest` 10/10 on Linux and in a comma locale. The two shells themselves are compiled by CI, not here.
 
+**And the phone (`phase1/android-saf`, decision 29).** Android's picker is the Storage Access Framework through the
+same `FileChooser`: one Java class (`ThunderActivity`) forwards the activity result to `saf.cpp`, which opens
+`ACTION_OPEN_DOCUMENT` for audio, copies the chosen document into the set's `media` folder (or the app's own, for a
+set that has no folder) once `readAudioFileInfo` accepts it in the cache, and hands that path to the footer's import.
+Saving a set on the phone is refused with a reason: a SAF document is not a path. `saf.cpp` and `main_android.cpp`
+compile here with NDK r27's clang, and the Java class with `android.jar` 35; the APK itself is CI's.
+
 **Picking this up in a new session?** Read "Picking up tomorrow" first: it names the branches, the commits, the
 checks, the gotchas that cost time and the next slice in order. The full history is under **Done**.
 
 ## Picking up tomorrow (last session: 8 Dec 2026, latest)
 
 **Where the work is.** `dev` is at `5015ea5`: the phase 1 stack merged (session core, the host wiring, clip import, the
-app's import footer and the IDM Pink & Green skin; decisions 24–27). This session's branch is
-`phase1/file-dialog-save` (its code is `02eba35`), based on `dev`: the native file dialogs and SAVE, decision 28.
-Nothing else is open; the three phase 1 review-fix branches (`phase1/session-test-links`, `phase1/tap-reset`,
-`phase1/tojson-guard`) are still one commit each and still unmerged, and they rebase onto `dev` cleanly.
+app's import footer and the IDM Pink & Green skin; decisions 24–27). Two branches are stacked on it and pushed:
+`phase1/file-dialog-save` (`02eba35`: the desktop dialogs and SAVE, decision 28), and `phase1/android-saf` on top of it
+(the phone's picker, decision 29). Merge the dialog branch first; the SAF branch is a thin commit on it. The three
+phase 1 review-fix branches (`phase1/session-test-links`, `phase1/tap-reset`, `phase1/tojson-guard`) are still one
+commit each and still unmerged, and they rebase onto `dev` cleanly.
 
-**What this session added** — the rest of the clip-import slice, on `phase1/file-dialog-save`:
+**What these sessions added** — the rest of the clip-import slice, on two branches:
 
 | Commit | What it settled |
 |---|---|
 | `02eba35` | The shell owns the dialog: `Ui::setFileChooser()` takes a plain function pointer and the shell's own pointer, installed by the Win32 shell (`GetOpenFileNameW`/`GetSaveFileNameW`, the window's HWND, `OFN_NOCHANGEDIR`, `comdlg32`) and the Cocoa shell (`NSOpenPanel`/`NSSavePanel` `runModal`, with `-drawInMTKView` held off while a panel's nested loop runs). The footer's BROWSE fills the path field and imports through the same `importSelected()` a typed path uses. SAVE writes the open set — imports and the tempo the transport is at — to the file it came from, asks the shell only for a set that has none and adopts that path, and re-bases stored audio paths through a copy and `setSet` when a first save lands in another folder. Decision 28. |
+| `phase1/android-saf` | The phone's picker: `ThunderActivity`, the app's one Java class, forwards the activity result to
+  `saf.cpp`, which asks the Storage Access Framework for an audio document, copies it into the set's `media` folder —
+  or the app's own, for a set with no folder — after `readAudioFileInfo` accepts it in the cache (a refused file leaves
+  nothing behind), names it through `uniqueImportPath()` so a copy never lands on a file a clip points at, and hands
+  that path to the footer's import. SAVE on the phone is refused with a reason: a SAF document is not a path.
+  Decision 29. |
 
 **Checks that were green on this branch** — run the same before the next push (this workspace starts without cmake,
 ninja or the submodule, and `apt-get` is not available here: `python3 -m venv ~/.venv && ~/.venv/bin/pip install cmake
@@ -57,20 +71,25 @@ folder), that a cancel is not an error and a dialog failure is, that BROWSE impo
 writes the `--set` file so a reload has the import in it with the transport's tempo, and that a starter set's first
 SAVE asks once and then not again. **Not verified here:** the Windows and macOS shells — this workspace has no MSVC or
 macOS SDK, so CI's `windows` and `macos` jobs are the first build of each `chooseFile()`, exactly as they were for the
-phase 0 shells. The Linux build, the ten tests and the shot tool are the evidence this session could produce.
+phase 0 shells. The Linux build, the ten tests and the shot tool are the evidence the desktop side could produce.
+
+**The Android side was compiled here**, which the earlier sessions could not do: NDK r27 (arm64-v8a, API 29) compiles
+`saf.cpp` and `main_android.cpp` with `-Wall -Wextra` and no warnings, and `ThunderActivity.java` compiles against
+`android.jar` 35 with `-Xlint:all`. **Not verified:** Gradle/AGP assembling the APK, and the picker itself on the
+Fold — CI's `android` job is the first APK, and the Fold is still Matt's test.
 
 **Next slice, in order.** (1) The engine's scheduled pad start as a small PR into `thunder-plus/native` (decision 19)
 — the one thing between the grid and a sound, with `PadOutput::padEvent` as its single plug-in point; the agent cannot
 merge it. (2) The three review-fix branches, which now merge independently of the phase 1 stack. (3) The mixer and
-crossfader UI, then the Fold's touch results for the grid and the Android input decision. (4) Android's `SAF` picker,
-which uses this session's `FileChooser` seam.
+crossfader UI, then the Fold's touch results for the grid and the Android input decision. (4) A set file on the phone
+(through SAF or the app's own storage), so SAVE works there: it is the one part of clip import still missing.
 
 ## Now
 
 | Phase | Content | Percent complete | State |
 |---|---|---|---|
 | 0 | Repo reset, submodule, architecture doc, native UI, CI, test tone on 3 platforms | **100%** (review pending) | Reset, submodule, native app (Dear ImGui, no web view), tests and CI are pushed and CI is green on Linux/Windows/macOS; the tone is measured on Linux, the Windows and Mac apps pass their own self-test in CI, the phone needs the Fold |
-| 1 | Grid, scenes, launch quantization, mixer, crossfader, audio clips | **50%** | `phase1/session-core` + `phase1/host-session`: the set model and `.tpset`, the transport, the launch scheduler and the grid, all on the audio clock with exact-frame tests and a pad seam for the engine. `phase1/clip-import`: a clip's length read from a real audio file (decision 25). `phase1/clip-import-app`: the app opens a `.tpset` and imports a WAV into the pad picked last (decision 26). `phase1/file-dialog-save`: each desktop shell's native dialog and SAVE, so an import survives a restart (decision 28). A clip is not audible yet (engine PR, decision 19); the mixer, the Fold's touch input and Android's `SAF` picker are next |
+| 1 | Grid, scenes, launch quantization, mixer, crossfader, audio clips | **52%** | `phase1/session-core` + `phase1/host-session`: the set model and `.tpset`, the transport, the launch scheduler and the grid, all on the audio clock with exact-frame tests and a pad seam for the engine. `phase1/clip-import`: a clip's length read from a real audio file (decision 25). `phase1/clip-import-app`: the app opens a `.tpset` and imports a WAV into the pad picked last (decision 26). `phase1/file-dialog-save`: each desktop shell's native dialog and SAVE, so an import survives a restart (decision 28). `phase1/android-saf`: the phone's document picker through the same seam, copied into the set's media folder (decision 29). A clip is not audible yet (engine PR, decision 19); a set file on the phone, the mixer and the Fold's touch input are next |
 | 2 | Stretch, tempo detection, warp markers, clip editor | 0% | — |
 | 3 | DJ EQ/filter, sends/returns, FX, cue output | 0% | — |
 | 4 | MIDI Learn, controller profiles | 0% | — |
@@ -196,6 +215,25 @@ which uses this session's `FileChooser` seam.
   file with a reload proving the import is in it, and a starter set whose first SAVE asks once; `ctest` 10/10 on Linux
   and in a comma locale. Not verified here: the Windows and macOS shells are compiled nowhere in this workspace, so
   CI's three-platform job is their first build; Android's `SAF` picker is not done and uses the same seam.
+
+- **`phase1/android-saf` (phase 1, the phone's picker; decision 29).** Android's Storage Access Framework through the same
+  `FileChooser` the desktop shells install. `ThunderActivity` (`app/src/main/java/app/thunderperform`) is the app's one
+  Java class: `android.app.NativeActivity` does not forward `onActivityResult` and `ANativeActivity` has no callback for
+  it, so the class overrides that one method and forwards the result; `saf.cpp` registers the native method with
+  `RegisterNatives` on the activity's own class (a `Java_…` symbol would not resolve: NativeActivity `dlopen`s the
+  library, so the app's class loader never sees it), starts `ACTION_OPEN_DOCUMENT` for `audio/*` from the frame thread,
+  and waits for the Java main thread's answer with a ten-minute cap. The answer is a `content://` URI and a set stores
+  paths (decision 25), so the bytes are copied into the app's cache first and `readAudioFileInfo` decides there — a file
+  the import would refuse is deleted and nothing lands in the set or the media folder — then into `<set folder>/media/`
+  (or the app's own `media` for a set with no folder, which stores an absolute path) under the provider's `DISPLAY_NAME`
+  through `uniqueImportPath()`, which never overwrites a file a clip points at and cannot be made to choose the folder.
+  The footer's import takes that path exactly as a typed one. SAVE on the phone is refused with a reason (a SAF document
+  is not a path; that is its own slice). Lifecycle commands queue while the picker is open and are handled after the
+  frame returns — pumping them inside would let a `TERM_WINDOW` tear the `Ui` down under the frame that opened it.
+  `tests/test_clip_import` covers `uniqueImportPath()` (7 checks: numbering, a display name that is a path, dot names);
+  `saf.cpp` and `main_android.cpp` compile with NDK r27's clang (arm64-v8a, API 29, `-Wall -Wextra`) and
+  `ThunderActivity.java` with `android.jar` 35 (`-Xlint:all`) in this workspace; the APK and the picker on the Fold are
+  not verifiable here.
 
 ## Next
 

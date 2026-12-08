@@ -163,7 +163,8 @@ else in the repository's release list.
 **Decision.** Thunder Perform's interface is native C++ (`app/ui/ui.cpp`) drawn with Dear ImGui, pinned to the
 v1.91.9b release commit in `cmake/imgui.cmake` (MIT). Each shell owns only a window, a GPU context and an event loop:
 Win32 + Direct3D 11, Cocoa + Metal, `android.app.NativeActivity` + OpenGL ES 3. There is no HTML, no JavaScript, no
-web view and — on Android — no Java or Kotlin source (`hasCode="false"`, one `.so`, nothing in `assets`).
+web view and — on Android — no Java or Kotlin source (`hasCode="false"`, one `.so`, nothing in `assets`). *(One part of
+this is superseded by decision 29: the document picker needs one Java class.)*
 
 **Why.** The app is meant to be a native instrument, not a web app in a frame, and the owner said so plainly. The plan
 (section 1) also asks for "the same UI and host framework ... as the native port"; the native port's shells are web
@@ -540,3 +541,41 @@ reading. And the two `chooseFile()`s are compiled by CI, not by the agent's Linu
 the same risk) as the phase 0 shells. Android's `SAF` picker is deliberately not part of this item: it needs a JNI
 bridge, and the seam it will use is this one.
 
+
+## 29. Android's picker is one Java class, and a SAF file is copied into the set
+
+**Decision.** The phone's file picker is Android's Storage Access Framework, reached through the same `FileChooser` seam
+the desktop shells install (decision 28), and the file it returns is copied into the set.
+
+- **Why a Java class at all.** A SAF pick is an Activity result. `android.app.NativeActivity` does not forward
+  `onActivityResult`, and `ANativeActivity` has no callback for it, so a purely native app cannot see the answer.
+  `ThunderActivity` (`app/src/main/java/app/thunderperform`) extends `NativeActivity`, overrides that one method and
+  forwards the result to a native method; it does nothing else. `hasCode` becomes true, and the class loads no library:
+  NativeActivity still loads `libthunderperform.so` itself. The native method is registered from C++ with
+  `RegisterNatives` on the activity's own class, because a `Java_…` symbol would not resolve — NativeActivity `dlopen`s
+  the library, so the app's class loader never sees it.
+- **The pick blocks the frame thread, and that is not a deadlock.** The UI asks inside a frame, on native_app_glue's
+  thread; the chooser waits (ten minutes, then says so) for the Java main thread to deliver the result. The Java thread
+  is free, so the result arrives. Lifecycle commands queue while the picker is open and are handled after the frame
+  returns; this deliberately does not pump them, because a `TERM_WINDOW` handled in here would tear the `Ui` down under
+  the frame that opened the picker.
+- **A `content://` URI is not a path, so the file is copied.** The bytes land in the app's cache first and
+  `readAudioFileInfo` decides there: a file the import would refuse is deleted, and nothing appears in the set or in the
+  media folder (decision 26's rule, applied before the copy is kept). What survives goes to `<set folder>/media/` — or
+  the app's own `media` folder for a set that has no folder, which then stores an absolute path (decision 25) — under
+  the provider's `DISPLAY_NAME` through `uniqueImportPath()`, which never writes over a file a clip already points at
+  and never lets a display name choose the folder. The footer's import then takes that path exactly as a typed one.
+- **SAVE is refused on the phone, with a reason.** A SAF "save" hands back a document, not a path, and a set's folder is
+  a path: saving a set on the phone needs its own slice. Until then the picker says so and the phone opens the starter
+  set.
+
+**Why.** The alternatives fail: no picker leaves the phone able to play only the starter set; a directory browser over
+app storage is not SAF and is a file manager to build; a Java UI layer is the shell rewritten. One class that forwards a
+result is the smallest thing that reaches the platform's own picker, and `saf.cpp` installs the same `FileChooser` as the
+two desktop shells, so the UI's half is one code path on three platforms.
+
+**What it costs.** The app is no longer Java-free — one class, `hasCode="true"`, and Gradle compiles it — which is the
+"SAF picker through JNI" line of the plan taken literally, and it needs the reviewer's eye. An imported document is
+duplicated on the device, and replacing the original in the picker's app does not change the set: the set points at its
+own copy, the same promise the desktop's in-place import makes (decision 25). While the picker is open the app stops
+drawing behind it.

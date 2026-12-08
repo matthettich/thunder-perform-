@@ -241,7 +241,7 @@ subset (full table and versioning in `docs/CORE-BRIDGE.md`):
 
 | | Windows | macOS | Android |
 |---|---|---|---|
-| Window | Win32 `WS_OVERLAPPEDWINDOW`, DPI-aware | Cocoa `NSWindow` + `MTKView` | `android.app.NativeActivity` (no Java, no Kotlin) |
+| Window | Win32 `WS_OVERLAPPEDWINDOW`, DPI-aware | Cocoa `NSWindow` + `MTKView` | `app.thunderperform.ThunderActivity` (a `NativeActivity`; one Java class for the picker, decision 29) |
 | Renderer | Direct3D 11 (WARP if no GPU driver) | Metal | OpenGL ES 3 over EGL |
 | Input | Win32 messages (`imgui_impl_win32`) | Cocoa events (`imgui_impl_osx`) | `AInputEvent` (`imgui_impl_android`), touch |
 | Scale | `GetDpiForWindow` | `backingScaleFactor` (fonts rasterised at 2×, drawn in points) | display density (`AConfiguration_getDensity`) |
@@ -249,9 +249,11 @@ subset (full table and versioning in `docs/CORE-BRIDGE.md`):
 | Lifecycle | The window is the app | The window is the app; quitting closes it | The surface can go away (`TERM_WINDOW`): GL and the ImGui context are rebuilt, the host and the engine are not. Pausing stops the audio (no foreground service yet). |
 | `--selftest` | The engine's test tone, no window, exit 0/1 | Same | n/a (APK only) |
 
-`libthunderperform.so` on Android is the whole app: entry point, UI, host, engine, ImGui and its two backends. There
-is no Java or Kotlin source and no assets directory; the manifest is `android:hasCode="false"`. The whole APK is the
-library, the manifest, a 568-byte resource table and a 1 KB `classes.dex` holding only the generated `R` class.
+`libthunderperform.so` on Android is the whole app: entry point, the document picker's JNI side, UI, host, engine,
+ImGui and its two backends. There is no Kotlin and no assets directory. The only Java is `ThunderActivity`
+(decision 29): Android hands activity results — the Storage Access Framework's picker — to Java, and `NativeActivity`
+does not forward them, so one class does. `hasCode` is true for it; the rest of the APK is the library, the manifest,
+the resource table and the generated `R` class.
 
 ## Linux
 

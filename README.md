@@ -5,7 +5,8 @@ crossfader and a mixer, laid out like a DJ setup and Ableton's Session View, run
 native engine (the same C++ engine as the Thunder Plus native apps — one engine, no fork).
 
 **Native, not a web app.** The interface is C++ drawn with Dear ImGui (MIT) — Win32/Direct3D 11 on Windows,
-Cocoa/Metal on the Mac, NativeActivity/OpenGL ES 3 on Android. There is no web view, no HTML and, on Android, no Java.
+Cocoa/Metal on the Mac, NativeActivity/OpenGL ES 3 on Android. There is no web view and no HTML; on Android the only
+Java is one activity subclass that forwards the file picker's result to native code (`docs/DECISIONS.md` 29).
 See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 **Status:** Phase 0 is done and waiting on review; phase 1 is in progress — the session core (set model, `.tpset`,
