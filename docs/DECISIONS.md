@@ -500,3 +500,43 @@ per-platform asset lookup (the Android app is a NativeActivity with no assets at
 skin's `.08em`) has no ImGui equivalent and is left out; the pink caret after the wordmark stands in for the skin's
 brand accent. Green is in the palette but no control needs a second accent yet — the first will be the mixer's
 edit/bus language, so the pair stays defined in one place.
+
+## 28. The file dialog belongs to the shell, and SAVE writes the set's own file
+
+**Decision.** Choosing a file is the shell's job, and saving a set is one action.
+
+- **The UI asks; the shell shows.** `Ui::setFileChooser(FileChooser, void*)` takes a plain function pointer
+  (`bool (*)(void* user, const FileRequest&, std::string* path, std::string* error)`) and the shell's own pointer. The
+  shared UI cannot open a dialog itself: Win32's `GetOpenFileName` is owned by the window's HWND, and `NSOpenPanel`
+  must run on the main thread with a window. Windows calls `GetOpenFileNameW`/`GetSaveFileNameW` with
+  `OFN_NOCHANGEDIR` (the app's relative paths assume the working directory it was started in) and links `comdlg32`;
+  macOS calls `NSOpenPanel`/`NSSavePanel` with `runModal`, and `-drawInMTKView` is held off while a panel's nested run
+  loop is running, so a display-link callback cannot start a second ImGui frame under the one that opened it. A shell
+  with no dialog (the Linux harness, a test) hides BROWSE rather than pretending it has one.
+- **A cancel is not an error.** The chooser returns false with `*error` empty when the person closed the dialog, and
+  false with a reason when the dialog itself failed. The UI clears its error line for the first and shows the second: a
+  closed dialog is not something a person needs to be told about.
+- **BROWSE is the same import.** The chosen file fills the footer's path field and runs `importSelected()`, so a file
+  from the dialog and a typed path take one code path — including the copy-and-`setSet` adoption of decision 26 and
+  the header read that decides whether the file is importable at all.
+- **SAVE writes where the set lives.** The file the set came from (its `--set` file or the last save), with the tempo
+  the transport is at. A set that has none asks the shell's save dialog once and adopts the answer, so the second SAVE
+  does not ask. It does not audit the media folder (decision 26 stands) and it does not copy audio: the set points at
+  the files where they are, exactly as an import stored them.
+- **A first save can move the folder, and the stored paths move with it.** A stored `audio` is relative to the set's
+  folder (decision 25), so writing the set into another folder re-bases each path that lived inside the old one
+  (`resolveSetPath` then `setRelativePath`) on a copy adopted by `Perform::setSet` — the same stop-adopt-restart an
+  import uses. A path that was already absolute names the same file wherever the set goes and is left alone.
+
+**Why.** A `std::function` or a C++ object for the dialog would have to know about HWNDs and NSWindows; a function
+pointer plus the shell's own pointer keeps the shared UI free of platform code and the shells free of UI state. The
+alternative to SAVE was the actual bug: the footer could import a WAV and the grid could play its length, and a restart
+would open the `--set` file exactly as it was, with no sign that anything had been done.
+
+**What it costs.** A modal dialog blocks the UI thread, which is what a modal dialog is; on macOS the draw is held off
+while it is open, so the window does not animate behind the panel. A first save into a new folder restarts the audio,
+because the re-based set is adopted the way an import adopts one — the price of never editing a set the launcher is
+reading. And the two `chooseFile()`s are compiled by CI, not by the agent's Linux workspace, the same arrangement (and
+the same risk) as the phase 0 shells. Android's `SAF` picker is deliberately not part of this item: it needs a JNI
+bridge, and the seam it will use is this one.
+
