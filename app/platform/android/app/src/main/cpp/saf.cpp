@@ -6,8 +6,8 @@
 //
 // The result is a content:// URI, and a set stores file paths (decision 25). So the picker copies the chosen document
 // into the set's media folder — the app's own media folder for a set that has no folder yet — after reading the WAV
-// header from the copy in the app's cache, so a file the app would refuse leaves nothing behind and no half-imported
-// clip. The copy is what a set can name after a restart; the URI cannot be.
+// header from a temporary copy in the app's own storage, so a file the app would refuse leaves nothing behind and no
+// half-imported clip. The copy is what a set can name after a restart; the URI cannot be.
 //
 // Threads: the UI asks from inside a frame, on native_app_glue's thread, and this blocks that thread until the result
 // arrives on the Java main thread. The Java thread is not blocked, which is why that is not a deadlock. Lifecycle events
@@ -15,7 +15,6 @@
 // because a TERM_WINDOW handled in here would tear the UI down under the frame that opened the picker.
 #include "saf.h"
 
-#include <android/log.h>
 #include <android_native_app_glue.h>
 #include <jni.h>
 #include <sys/stat.h>
@@ -39,6 +38,9 @@ namespace {
 
 // The one request code this app starts an activity with ("TP"). The callback ignores anything else.
 constexpr jint kPickAudio = 0x5450;
+
+// One chunk, for both the file writes and the Java read buffer.
+constexpr jsize kChunk = 1 << 16;
 
 ANativeActivity* gActivity = nullptr;   // installed once, before the first frame
 JavaVM* gVm = nullptr;
@@ -124,18 +126,13 @@ bool registerResult(JNIEnv* env, std::string* error) {
   return true;
 }
 
+// The media folder is one level below a folder that already exists — the set's own, or the app's — so one mkdir is
+// enough; walking the path would only re-ask about folders that are there.
 bool makeFolder(const std::string& dir, std::string* error) {
   if (dir.empty()) return true;
-  for (size_t i = 1; i <= dir.size(); i++) {
-    if (i != dir.size() && dir[i] != '/') continue;
-    const std::string part = dir.substr(0, i);
-    if (part.empty() || part == "/") continue;
-    if (::mkdir(part.c_str(), 0775) != 0 && errno != EEXIST) {
-      if (error) *error = "cannot make the folder " + part + " (" + std::strerror(errno) + ")";
-      return false;
-    }
-  }
-  return true;
+  if (::mkdir(dir.c_str(), 0775) == 0 || errno == EEXIST) return true;
+  if (error) *error = "cannot make the folder " + dir + " (" + std::strerror(errno) + ")";
+  return false;
 }
 
 bool copyFile(const std::string& from, const std::string& to, std::string* error) {
@@ -150,7 +147,7 @@ bool copyFile(const std::string& from, const std::string& to, std::string* error
     if (error) *error = "cannot write " + to;
     return false;
   }
-  std::vector<char> buffer(1 << 16);
+  std::vector<char> buffer(kChunk);
   bool ok = true;
   for (;;) {
     const size_t n = std::fread(buffer.data(), 1, buffer.size(), in);
@@ -183,35 +180,34 @@ std::string displayName(JNIEnv* env, jobject resolver, jobject uri) {
       resolverClass, "query",
       "(Landroid/net/Uri;[Ljava/lang/String;Ljava/lang/String;[Ljava/lang/String;Ljava/lang/String;)"
       "Landroid/database/Cursor;");
-  if (env->ExceptionCheck()) env->ExceptionClear();   // no name column is fine: the URI is the fallback
-  jclass openable = env->FindClass("android/provider/OpenableColumns");
-  if (env->ExceptionCheck()) env->ExceptionClear();
-  jfieldID nameField = openable ? env->GetStaticFieldID(openable, "DISPLAY_NAME", "Ljava/lang/String;") : nullptr;
-  jstring column = nameField ? (jstring)env->GetStaticObjectField(openable, nameField) : nullptr;
   jclass stringClass = env->FindClass("java/lang/String");
+  jclass openable = env->FindClass("android/provider/OpenableColumns");
+  jfieldID nameField = openable ? env->GetStaticFieldID(openable, "DISPLAY_NAME", "Ljava/lang/String;") : nullptr;
+  // Any of these missing — an old framework, a provider with no name column — is not a failure: the URI's last part is
+  // the fallback. One clear here, rather than after each look-up, so a pending exception cannot take the rest with it.
   if (env->ExceptionCheck()) env->ExceptionClear();
-  if (query && column && stringClass) {
+  if (query && stringClass && nameField) {
+    jstring column = (jstring)env->GetStaticObjectField(openable, nameField);
     jobjectArray projection = env->NewObjectArray(1, stringClass, column);
     jobject cursor = projection ? env->CallObjectMethod(resolver, query, uri, projection, nullptr, nullptr, nullptr)
                                 : nullptr;
     if (cursor) {
       jclass cursorClass = env->FindClass("android/database/Cursor");
-      jmethodID moveToFirst = env->GetMethodID(cursorClass, "moveToFirst", "()Z");
-      jmethodID columnIndex = env->GetMethodID(cursorClass, "getColumnIndex", "(Ljava/lang/String;)I");
-      jmethodID getString = env->GetMethodID(cursorClass, "getString", "(I)Ljava/lang/String;");
-      jmethodID close = env->GetMethodID(cursorClass, "close", "()V");
-      if (moveToFirst && columnIndex && getString && close && env->CallBooleanMethod(cursor, moveToFirst)) {
+      jmethodID moveToFirst = cursorClass ? env->GetMethodID(cursorClass, "moveToFirst", "()Z") : nullptr;
+      jmethodID columnIndex =
+          cursorClass ? env->GetMethodID(cursorClass, "getColumnIndex", "(Ljava/lang/String;)I") : nullptr;
+      jmethodID getString =
+          cursorClass ? env->GetMethodID(cursorClass, "getString", "(I)Ljava/lang/String;") : nullptr;
+      jmethodID close = cursorClass ? env->GetMethodID(cursorClass, "close", "()V") : nullptr;
+      if (moveToFirst && columnIndex && getString && env->CallBooleanMethod(cursor, moveToFirst)) {
         const jint index = env->CallIntMethod(cursor, columnIndex, column);
         if (index >= 0) name = fromJava(env, (jstring)env->CallObjectMethod(cursor, getString, index));
       }
       if (close) env->CallVoidMethod(cursor, close);
     }
   }
-  if (env->ExceptionCheck()) {
-    // A provider with no such column is not a failure: the URI's own name is the fallback.
-    env->ExceptionDescribe();
-    env->ExceptionClear();
-  }
+  // A pending exception from the query above would take the fallback down with it.
+  if (env->ExceptionCheck()) env->ExceptionClear();
   if (name.empty()) {
     jclass uriClass = env->FindClass("android/net/Uri");
     jmethodID lastSegment = uriClass ? env->GetMethodID(uriClass, "getLastPathSegment", "()Ljava/lang/String;") : nullptr;
@@ -219,20 +215,6 @@ std::string displayName(JNIEnv* env, jobject resolver, jobject uri) {
     if (env->ExceptionCheck()) env->ExceptionClear();
   }
   return name;
-}
-
-// The app's own cache folder: where the picked bytes land before the WAV header says they are worth keeping.
-std::string cacheFolder(JNIEnv* env, jobject activity, jclass activityClass) {
-  jmethodID getCacheDir = env->GetMethodID(activityClass, "getCacheDir", "()Ljava/io/File;");
-  jobject cache = getCacheDir ? env->CallObjectMethod(activity, getCacheDir) : nullptr;
-  std::string path;
-  if (cache) {
-    jclass fileClass = env->FindClass("java/io/File");
-    jmethodID absolute = fileClass ? env->GetMethodID(fileClass, "getAbsolutePath", "()Ljava/lang/String;") : nullptr;
-    if (absolute) path = fromJava(env, (jstring)env->CallObjectMethod(cache, absolute));
-  }
-  if (env->ExceptionCheck()) env->ExceptionClear();
-  return path;
 }
 
 bool copyPicked(JNIEnv* env, const std::string& uri, const tp::ui::FileRequest& request, std::string* path,
@@ -243,12 +225,9 @@ bool copyPicked(JNIEnv* env, const std::string& uri, const tp::ui::FileRequest& 
   };
   jobject activity = gActivity->clazz;
   jclass activityClass = env->GetObjectClass(activity);
-  if (!activityClass) {
-    env->ExceptionClear();
-    return fail("the activity is not available");
-  }
-
-  jmethodID getResolver = env->GetMethodID(activityClass, "getContentResolver", "()Landroid/content/ContentResolver;");
+  jmethodID getResolver =
+      activityClass ? env->GetMethodID(activityClass, "getContentResolver", "()Landroid/content/ContentResolver;")
+                    : nullptr;
   jobject resolver = getResolver ? env->CallObjectMethod(activity, getResolver) : nullptr;
   if (!resolver) {
     env->ExceptionClear();
@@ -263,14 +242,18 @@ bool copyPicked(JNIEnv* env, const std::string& uri, const tp::ui::FileRequest& 
     return fail("the picker returned a file this app cannot read");
   }
 
+  // The app's own storage: the picked bytes sit here until the WAV header says they are worth keeping, and every path
+  // below either renames that file away or deletes it, so there is nothing to clean up on a later start.
+  const std::string appDir = gActivity->internalDataPath ? gActivity->internalDataPath : "";
+  if (appDir.empty()) return fail("the app has no storage folder to copy the file into");
   const std::string name = displayName(env, resolver, uriObject);
-  const std::string cache = cacheFolder(env, activity, activityClass);
-  const std::string base = !cache.empty() ? cache : (gActivity->internalDataPath ? gActivity->internalDataPath : "/data/local/tmp");
-  const std::string temp = base + "/tp-pick-" + std::to_string((long long)::getpid()) + ".wav";
+  const std::string temp = appDir + "/tp-pick-" + std::to_string((long long)::getpid()) + ".wav";
 
-  // ---- the bytes, into the cache
+  // ---- the bytes, into the app's own storage, where the header can be read before anything is kept
   jclass resolverClass = env->GetObjectClass(resolver);
-  jmethodID openStream = env->GetMethodID(resolverClass, "openInputStream", "(Landroid/net/Uri;)Ljava/io/InputStream;");
+  jmethodID openStream =
+      resolverClass ? env->GetMethodID(resolverClass, "openInputStream", "(Landroid/net/Uri;)Ljava/io/InputStream;")
+                    : nullptr;
   jobject stream = openStream ? env->CallObjectMethod(resolver, openStream, uriObject) : nullptr;
   if (!stream) {
     env->ExceptionDescribe();
@@ -280,16 +263,20 @@ bool copyPicked(JNIEnv* env, const std::string& uri, const tp::ui::FileRequest& 
   jclass streamClass = env->FindClass("java/io/InputStream");
   jmethodID read = streamClass ? env->GetMethodID(streamClass, "read", "([B)I") : nullptr;
   jmethodID closeStream = streamClass ? env->GetMethodID(streamClass, "close", "()V") : nullptr;
-  jbyteArray buffer = read ? env->NewByteArray(1 << 16) : nullptr;
+  jbyteArray buffer = read ? env->NewByteArray(kChunk) : nullptr;
   if (!read || !buffer) {
     env->ExceptionClear();
     return fail("the picked file could not be read");
   }
 
   std::FILE* out = std::fopen(temp.c_str(), "wb");
-  if (!out) return fail("the app has nowhere to put the picked file (" + temp + ")");
+  if (!out) {   // close the provider's stream too: it is an open file, not just a local reference
+    if (closeStream) env->CallVoidMethod(stream, closeStream);
+    if (env->ExceptionCheck()) env->ExceptionClear();
+    return fail("the app has nowhere to put the picked file (" + temp + ")");
+  }
   bool written = true;
-  std::vector<char> chunk(1 << 16);
+  std::vector<char> chunk(kChunk);
   for (;;) {
     const jint n = env->CallIntMethod(stream, read, buffer);
     if (env->ExceptionCheck()) {
@@ -324,15 +311,13 @@ bool copyPicked(JNIEnv* env, const std::string& uri, const tp::ui::FileRequest& 
   std::string why;
   if (!tp::session::readAudioFileInfo(temp, &info, &why)) {
     std::remove(temp.c_str());
-    const std::string prefix = temp + ": ";
-    if (why.compare(0, prefix.size(), prefix) == 0) why = why.substr(prefix.size());
+    const std::string prefix = temp + ": ";   // readAudioFileInfo names the file it refused, and this one is ours
+    if (why.rfind(prefix, 0) == 0) why.erase(0, prefix.size());
     return fail("the picked file cannot be used: " + why);
   }
 
   // ---- the copy the set can name: <set folder>/media, or the app's own media folder for a set that has no folder
-  const std::string mediaDir =
-      request.folder.empty() ? std::string(gActivity->internalDataPath ? gActivity->internalDataPath : "") + "/media"
-                             : request.folder + "/media";
+  const std::string mediaDir = (request.folder.empty() ? appDir : request.folder) + "/" + tp::session::kMediaFolder;
   std::string mkdirWhy;
   if (!makeFolder(mediaDir, &mkdirWhy)) {
     std::remove(temp.c_str());
@@ -340,7 +325,7 @@ bool copyPicked(JNIEnv* env, const std::string& uri, const tp::ui::FileRequest& 
   }
   const std::string target = tp::session::uniqueImportPath(mediaDir, name);
   if (std::rename(temp.c_str(), target.c_str()) != 0) {
-    // The cache and the set's folder can be on different volumes: copy, then drop the temporary.
+    // The app's storage and the set's folder can be on different volumes: copy, then drop the temporary.
     std::string copyWhy;
     const bool copied = copyFile(temp, target, &copyWhy);
     std::remove(temp.c_str());
@@ -366,44 +351,31 @@ bool pickAudio(const tp::ui::FileRequest& request, std::string* path, std::strin
       if (error) *error = why;
       return false;
     };
-    auto get = [&](auto value, const char* what) {
-      if (env->ExceptionCheck()) {
-        env->ExceptionDescribe();
-        env->ExceptionClear();
-        if (error) *error = what;
-        return false;
-      }
-      if (!value) {
-        if (error) *error = what;
-        return false;
-      }
-      return true;
-    };
-
     jobject activity = gActivity->clazz;
     jclass activityClass = env->GetObjectClass(activity);
+    jclass intentClass = env->FindClass("android/content/Intent");
+    // Nothing is called on a class that is not there, and these look-ups arrive together on any device with
+    // ACTION_OPEN_DOCUMENT (API 19+): one check says "no picker" instead of a diagnosis per call.
     jmethodID startForResult =
         activityClass ? env->GetMethodID(activityClass, "startActivityForResult", "(Landroid/content/Intent;I)V")
                       : nullptr;
-    jclass intentClass = env->FindClass("android/content/Intent");
     jmethodID constructor = intentClass ? env->GetMethodID(intentClass, "<init>", "(Ljava/lang/String;)V") : nullptr;
     jfieldID actionField =
         intentClass ? env->GetStaticFieldID(intentClass, "ACTION_OPEN_DOCUMENT", "Ljava/lang/String;") : nullptr;
+    jfieldID categoryField =
+        intentClass ? env->GetStaticFieldID(intentClass, "CATEGORY_OPENABLE", "Ljava/lang/String;") : nullptr;
     jmethodID addCategory =
         intentClass ? env->GetMethodID(intentClass, "addCategory", "(Ljava/lang/String;)Landroid/content/Intent;")
                     : nullptr;
     jmethodID setType =
-        intentClass ? env->GetMethodID(intentClass, "setType", "(Ljava/lang/String;)Landroid/content/Intent;") : nullptr;
-    jfieldID categoryField =
-        intentClass ? env->GetStaticFieldID(intentClass, "CATEGORY_OPENABLE", "Ljava/lang/String;") : nullptr;
+        intentClass ? env->GetMethodID(intentClass, "setType", "(Ljava/lang/String;)Landroid/content/Intent;")
+                    : nullptr;
 
-    if (!get(startForResult, "this build cannot start the document picker") ||
-        !get(constructor, "this Android version has no document picker") ||
-        !get(actionField, "this Android version has no document picker") ||
-        !get(addCategory, "this Android version has no document picker") ||
-        !get(setType, "this Android version has no document picker") ||
-        !get(categoryField, "this Android version has no document picker") ||
-        !registerResult(env, error)) {
+    if (env->ExceptionCheck() || !startForResult || !constructor || !actionField || !categoryField || !addCategory ||
+        !setType) {
+      env->ExceptionClear();
+      ok = fail("this Android version has no document picker");
+    } else if (!registerResult(env, error)) {
       ok = false;
     } else {
       jobject intent =

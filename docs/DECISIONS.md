@@ -559,7 +559,8 @@ the desktop shells install (decision 28), and the file it returns is copied into
   is free, so the result arrives. Lifecycle commands queue while the picker is open and are handled after the frame
   returns; this deliberately does not pump them, because a `TERM_WINDOW` handled in here would tear the `Ui` down under
   the frame that opened the picker.
-- **A `content://` URI is not a path, so the file is copied.** The bytes land in the app's cache first and
+- **A `content://` URI is not a path, so the file is copied.** The bytes land in a temporary file in the app's own
+  storage first and
   `readAudioFileInfo` decides there: a file the import would refuse is deleted, and nothing appears in the set or in the
   media folder (decision 26's rule, applied before the copy is kept). What survives goes to `<set folder>/media/` — or
   the app's own `media` folder for a set that has no folder, which then stores an absolute path (decision 25) — under

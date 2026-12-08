@@ -26,7 +26,7 @@ set saves to. `ctest` 10/10 on Linux and in a comma locale. The two shells thems
 **And the phone (`phase1/android-saf`, decision 29).** Android's picker is the Storage Access Framework through the
 same `FileChooser`: one Java class (`ThunderActivity`) forwards the activity result to `saf.cpp`, which opens
 `ACTION_OPEN_DOCUMENT` for audio, copies the chosen document into the set's `media` folder (or the app's own, for a
-set that has no folder) once `readAudioFileInfo` accepts it in the cache, and hands that path to the footer's import.
+set that has no folder) once `readAudioFileInfo` accepts it, and hands that path to the footer's import.
 Saving a set on the phone is refused with a reason: a SAF document is not a path. `saf.cpp` and `main_android.cpp`
 compile here with NDK r27's clang, and the Java class with `android.jar` 35; the APK itself is CI's.
 
@@ -49,7 +49,7 @@ commit each and still unmerged, and they rebase onto `dev` cleanly.
 | `02eba35` | The shell owns the dialog: `Ui::setFileChooser()` takes a plain function pointer and the shell's own pointer, installed by the Win32 shell (`GetOpenFileNameW`/`GetSaveFileNameW`, the window's HWND, `OFN_NOCHANGEDIR`, `comdlg32`) and the Cocoa shell (`NSOpenPanel`/`NSSavePanel` `runModal`, with `-drawInMTKView` held off while a panel's nested loop runs). The footer's BROWSE fills the path field and imports through the same `importSelected()` a typed path uses. SAVE writes the open set — imports and the tempo the transport is at — to the file it came from, asks the shell only for a set that has none and adopts that path, and re-bases stored audio paths through a copy and `setSet` when a first save lands in another folder. Decision 28. |
 | `phase1/android-saf` | The phone's picker: `ThunderActivity`, the app's one Java class, forwards the activity result to
   `saf.cpp`, which asks the Storage Access Framework for an audio document, copies it into the set's `media` folder —
-  or the app's own, for a set with no folder — after `readAudioFileInfo` accepts it in the cache (a refused file leaves
+  or the app's own, for a set with no folder — after `readAudioFileInfo` accepts it (a refused file leaves
   nothing behind), names it through `uniqueImportPath()` so a copy never lands on a file a clip points at, and hands
   that path to the footer's import. SAVE on the phone is refused with a reason: a SAF document is not a path.
   Decision 29. |
@@ -223,7 +223,8 @@ crossfader UI, then the Fold's touch results for the grid and the Android input 
   `RegisterNatives` on the activity's own class (a `Java_…` symbol would not resolve: NativeActivity `dlopen`s the
   library, so the app's class loader never sees it), starts `ACTION_OPEN_DOCUMENT` for `audio/*` from the frame thread,
   and waits for the Java main thread's answer with a ten-minute cap. The answer is a `content://` URI and a set stores
-  paths (decision 25), so the bytes are copied into the app's cache first and `readAudioFileInfo` decides there — a file
+  paths (decision 25), so the bytes are copied into a temporary file in the app's own storage first and
+  `readAudioFileInfo` decides there — a file
   the import would refuse is deleted and nothing lands in the set or the media folder — then into `<set folder>/media/`
   (or the app's own `media` for a set with no folder, which stores an absolute path) under the provider's `DISPLAY_NAME`
   through `uniqueImportPath()`, which never overwrites a file a clip points at and cannot be made to choose the folder.
