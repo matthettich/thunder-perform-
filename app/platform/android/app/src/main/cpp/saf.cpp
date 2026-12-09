@@ -9,6 +9,10 @@
 // header from a temporary copy in the app's own storage, so a file the app would refuse leaves nothing behind and no
 // half-imported clip. The copy is what a set can name after a restart; the URI cannot be.
 //
+// The set file is the app's own too: `<the app's private storage>/performance.tpset` (decision 30). SAVE asks this
+// module where the set goes and gets that path back — no dialog, because a SAF save would hand back a document and the
+// UI writes the set with a path. The start of the app opens the same file, so an import survives a restart.
+//
 // Threads: the UI asks from inside a frame, on native_app_glue's thread, and this blocks that thread until the result
 // arrives on the Java main thread. The Java thread is not blocked, which is why that is not a deadlock. Lifecycle events
 // queue up while the picker is open and are handled when the frame returns; this deliberately does not pump them,
@@ -38,6 +42,10 @@ namespace {
 
 // The one request code this app starts an activity with ("TP"). The callback ignores anything else.
 constexpr jint kPickAudio = 0x5450;
+
+// The set this app keeps for itself, in its private storage (decision 30). A fixed name: the phone keeps one set, and a
+// document's URI cannot be a set's path.
+constexpr char kSetFileName[] = "performance.tpset";
 
 // One chunk, for both the file writes and the Java read buffer.
 constexpr jsize kChunk = 1 << 16;
@@ -125,6 +133,14 @@ bool registerResult(JNIEnv* env, std::string* error) {
   gRegistered = true;
   return true;
 }
+
+// `<app storage>/performance.tpset`, or "" when the framework gave the activity no storage folder (it always does).
+std::string setFileIn(const char* appDir) {
+  if (!appDir || !*appDir) return std::string();
+  return std::string(appDir) + "/" + kSetFileName;
+}
+
+std::string appSetPath() { return gActivity ? setFileIn(gActivity->internalDataPath) : std::string(); }
 
 // The media folder is one level below a folder that already exists — the set's own, or the app's — so one mkdir is
 // enough; walking the path would only re-ask about folders that are there.
@@ -436,10 +452,16 @@ bool pickAudio(const tp::ui::FileRequest& request, std::string* path, std::strin
 
 bool chooseFile(void*, const tp::ui::FileRequest& request, std::string* path, std::string* error) {
   if (request.purpose == tp::ui::FilePurpose::SaveSet) {
-    // A set saved through SAF is a document, not a path, and the set's media folder is a path (decision 25). Set files
-    // on the phone are their own slice; until then the phone opens the starter set.
-    if (error) *error = "saving a set on Android is not wired yet; it needs a set file on the phone first";
-    return false;
+    // The phone has one set file, in its own storage (decision 30): the UI writes the set to a path, and this is that
+    // path. A SAF save would hand back a document, which a set cannot store (decision 25).
+    const std::string file = appSetPath();
+    if (file.empty()) {
+      if (error) *error = "the app has no storage folder to save the set in";
+      return false;
+    }
+    if (path) *path = file;
+    if (error) error->clear();
+    return true;
   }
   return pickAudio(request, path, error);
 }
@@ -451,6 +473,10 @@ void install(ui::Ui& ui, android_app* app) {
   gActivity = app->activity;
   gVm = app->activity->vm;
   ui.setFileChooser(&chooseFile);
+}
+
+std::string setPath(android_app* app) {
+  return setFileIn(app && app->activity ? app->activity->internalDataPath : nullptr);
 }
 
 }  // namespace android
