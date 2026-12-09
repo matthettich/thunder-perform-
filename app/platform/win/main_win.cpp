@@ -70,6 +70,8 @@ std::wstring toWide(const std::string& s) {
 // it is not the same thing as a person changing their mind. `user` is the window the dialog is modal to.
 bool chooseFile(void* user, const tp::ui::FileRequest& request, std::string* path, std::string* error) {
   const bool save = request.purpose == tp::ui::FilePurpose::SaveSet;
+  // A set, opened or saved, is a .tpset; the import takes a .wav (decision 31).
+  const bool set = request.purpose != tp::ui::FilePurpose::OpenAudio;
   wchar_t file[1024] = L"";
   if (save) {
     const std::wstring suggested = toWide(request.suggested);
@@ -83,13 +85,13 @@ bool chooseFile(void* user, const tp::ui::FileRequest& request, std::string* pat
   OPENFILENAMEW ofn = {};
   ofn.lStructSize = sizeof(ofn);
   ofn.hwndOwner = (HWND)user;
-  ofn.lpstrFilter = save ? L"Thunder Perform sets (*.tpset)\0*.tpset\0All files\0*.*\0"
-                         : L"WAV files (*.wav)\0*.wav\0All files\0*.*\0";
+  ofn.lpstrFilter = set ? L"Thunder Perform sets (*.tpset)\0*.tpset\0All files\0*.*\0"
+                        : L"WAV files (*.wav)\0*.wav\0All files\0*.*\0";
   ofn.lpstrFile = file;
   ofn.nMaxFile = (DWORD)(sizeof(file) / sizeof(file[0]));
   ofn.lpstrTitle = title.empty() ? nullptr : title.c_str();
   ofn.lpstrInitialDir = folder.empty() ? nullptr : folder.c_str();
-  ofn.lpstrDefExt = save ? L"tpset" : L"wav";
+  ofn.lpstrDefExt = set ? L"tpset" : L"wav";
   // NOCHANGEDIR: the app's paths are relative to where it was started, so a dialog must not move the process there.
   ofn.Flags = save ? (OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR)
                    : (OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR);

@@ -485,6 +485,46 @@ int main() {
         check(fs::exists(dir / "performance.tpset"), "which is on disk");
       }
 
+      // OPEN: a .tpset from somewhere else goes through the same load a --set path does, and SAVE then writes that file
+      // (decision 31).
+      {
+        tp::session::Set brought;
+        brought.reset(2, 2);
+        brought.name = "brought in";
+        brought.bpm = 88.0;
+        const std::string other = (dir / "brought.tpset").string();
+        check(tp::session::saveSet(brought, other, &why),
+              "the test writes a second set to open" + (why.empty() ? std::string() : ": " + why));
+
+        FakeDialog pickSet;
+        pickSet.next = other;
+        fromDisk.setFileChooser(&fakeDialog, &pickSet);
+        const bool opened = fromDisk.openSet(&why);
+        check(opened, "OPEN loads the set the dialog chose" + (why.empty() ? std::string() : ": " + why));
+        check(pickSet.calls == 1 && pickSet.lastPurpose == tp::ui::FilePurpose::OpenSet,
+              "the dialog was asked for a set, not a WAV");
+        check(fromDisk.perform().set().name == "brought in" && fromDisk.bpm() == 88.0,
+              "the set that opens is the file's, at the tempo the file has");
+        check(fromDisk.setPath() == other && fromDisk.setFolder() == dir.generic_string(),
+              "and SAVE writes back to the file it came from");
+
+        pickSet.cancel = true;
+        check(!fromDisk.openSet(&why) && why.empty() && fromDisk.perform().set().name == "brought in",
+              "a cancelled OPEN keeps the set that was open, and is not an error");
+
+        pickSet.cancel = false;
+        const std::string notASet = (dir / "notaset.tpset").string();
+        std::FILE* f = std::fopen(notASet.c_str(), "wb");
+        if (f) {
+          std::fputs("not a set", f);
+          std::fclose(f);
+        }
+        check(f != nullptr, "the test writes a file that is not a set");
+        pickSet.next = notASet;
+        check(!fromDisk.openSet(&why) && !why.empty() && fromDisk.perform().set().name == "brought in",
+              "a file that is not a set is refused with a reason, and the set that was open stays open");
+      }
+
       // A build with no dialog cannot save a set that has no file, and says why instead of writing somewhere.
       {
         tp::ui::Ui lonely(host);

@@ -13,6 +13,10 @@
 // module where the set goes and gets that path back — no dialog, because a SAF save would hand back a document and the
 // UI writes the set with a path. The start of the app opens the same file, so an import survives a restart.
 //
+// A set that came from somewhere else is opened through the same picker (decision 31): the document goes to a temporary
+// file and the set's parser has to accept it before it replaces the phone's set file, so a file that is not a set
+// costs the person nothing.
+//
 // Threads: the UI asks from inside a frame, on native_app_glue's thread, and this blocks that thread until the result
 // arrives on the Java main thread. The Java thread is not blocked, which is why that is not a deadlock. Lifecycle events
 // queue up while the picker is open and are handled when the frame returns; this deliberately does not pump them,
@@ -34,6 +38,7 @@
 #include <vector>
 
 #include "audiofile.h"   // readAudioFileInfo, uniqueImportPath: the picked file is checked and named here
+#include "session.h"     // loadSet: a picked set is parsed before it replaces the phone's
 #include "ui.h"
 
 namespace tp {
@@ -233,44 +238,18 @@ std::string displayName(JNIEnv* env, jobject resolver, jobject uri) {
   return name;
 }
 
-bool copyPicked(JNIEnv* env, const std::string& uri, const tp::ui::FileRequest& request, std::string* path,
-                std::string* error) {
+// The bytes of the document the picker returned, into `temp` in the app's own storage. The provider's stream is closed
+// on every path, and a copy that fails leaves no file behind. `resolver` and `uri` are getResolver()/Uri.parse()'s.
+bool copyDocument(JNIEnv* env, jobject resolver, jobject uri, const std::string& temp, std::string* error) {
   auto fail = [&](const std::string& why) {
     if (error) *error = why;
     return false;
   };
-  jobject activity = gActivity->clazz;
-  jclass activityClass = env->GetObjectClass(activity);
-  jmethodID getResolver =
-      activityClass ? env->GetMethodID(activityClass, "getContentResolver", "()Landroid/content/ContentResolver;")
-                    : nullptr;
-  jobject resolver = getResolver ? env->CallObjectMethod(activity, getResolver) : nullptr;
-  if (!resolver) {
-    env->ExceptionClear();
-    return fail("the app cannot reach the file the picker returned");
-  }
-
-  jclass uriClass = env->FindClass("android/net/Uri");
-  jmethodID parse = uriClass ? env->GetStaticMethodID(uriClass, "parse", "(Ljava/lang/String;)Landroid/net/Uri;") : nullptr;
-  jobject uriObject = parse ? env->CallStaticObjectMethod(uriClass, parse, env->NewStringUTF(uri.c_str())) : nullptr;
-  if (!uriObject) {
-    env->ExceptionClear();
-    return fail("the picker returned a file this app cannot read");
-  }
-
-  // The app's own storage: the picked bytes sit here until the WAV header says they are worth keeping, and every path
-  // below either renames that file away or deletes it, so there is nothing to clean up on a later start.
-  const std::string appDir = gActivity->internalDataPath ? gActivity->internalDataPath : "";
-  if (appDir.empty()) return fail("the app has no storage folder to copy the file into");
-  const std::string name = displayName(env, resolver, uriObject);
-  const std::string temp = appDir + "/tp-pick-" + std::to_string((long long)::getpid()) + ".wav";
-
-  // ---- the bytes, into the app's own storage, where the header can be read before anything is kept
   jclass resolverClass = env->GetObjectClass(resolver);
   jmethodID openStream =
       resolverClass ? env->GetMethodID(resolverClass, "openInputStream", "(Landroid/net/Uri;)Ljava/io/InputStream;")
                     : nullptr;
-  jobject stream = openStream ? env->CallObjectMethod(resolver, openStream, uriObject) : nullptr;
+  jobject stream = openStream ? env->CallObjectMethod(resolver, openStream, uri) : nullptr;
   if (!stream) {
     env->ExceptionDescribe();
     env->ExceptionClear();
@@ -320,6 +299,41 @@ bool copyPicked(JNIEnv* env, const std::string& uri, const tp::ui::FileRequest& 
     std::remove(temp.c_str());
     return fail("the picked file could not be copied out of the picker's app");
   }
+  return true;
+}
+
+bool copyAudio(JNIEnv* env, const std::string& uri, const tp::ui::FileRequest& request, std::string* path,
+               std::string* error) {
+  auto fail = [&](const std::string& why) {
+    if (error) *error = why;
+    return false;
+  };
+  jobject activity = gActivity->clazz;
+  jclass activityClass = env->GetObjectClass(activity);
+  jmethodID getResolver =
+      activityClass ? env->GetMethodID(activityClass, "getContentResolver", "()Landroid/content/ContentResolver;")
+                    : nullptr;
+  jobject resolver = getResolver ? env->CallObjectMethod(activity, getResolver) : nullptr;
+  if (!resolver) {
+    env->ExceptionClear();
+    return fail("the app cannot reach the file the picker returned");
+  }
+
+  jclass uriClass = env->FindClass("android/net/Uri");
+  jmethodID parse = uriClass ? env->GetStaticMethodID(uriClass, "parse", "(Ljava/lang/String;)Landroid/net/Uri;") : nullptr;
+  jobject uriObject = parse ? env->CallStaticObjectMethod(uriClass, parse, env->NewStringUTF(uri.c_str())) : nullptr;
+  if (!uriObject) {
+    env->ExceptionClear();
+    return fail("the picker returned a file this app cannot read");
+  }
+
+  // The app's own storage: the picked bytes sit here until the WAV header says they are worth keeping, and every path
+  // below either renames that file away or deletes it, so there is nothing to clean up on a later start.
+  const std::string appDir = gActivity->internalDataPath ? gActivity->internalDataPath : "";
+  if (appDir.empty()) return fail("the app has no storage folder to copy the file into");
+  const std::string name = displayName(env, resolver, uriObject);
+  const std::string temp = appDir + "/tp-pick-" + std::to_string((long long)::getpid()) + ".wav";
+  if (!copyDocument(env, resolver, uriObject, temp, error)) return false;
 
   // ---- the header, before anything is kept: what the import would refuse leaves nothing behind (decision 26's rule,
   // done here too because the copy is already a file of ours)
@@ -352,7 +366,66 @@ bool copyPicked(JNIEnv* env, const std::string& uri, const tp::ui::FileRequest& 
   return true;
 }
 
-bool pickAudio(const tp::ui::FileRequest& request, std::string* path, std::string* error) {
+// The set the picker returned: its bytes first, then the set's own parser. A document that is not a set must not
+// replace the one the phone already has, so the temporary is deleted and the set file is left alone (decision 31).
+bool copySet(JNIEnv* env, const std::string& uri, const tp::ui::FileRequest& request, std::string* path,
+             std::string* error) {
+  (void)request;   // a set goes to the one fixed name, not into a folder the request names
+  auto fail = [&](const std::string& why) {
+    if (error) *error = why;
+    return false;
+  };
+  jobject activity = gActivity->clazz;
+  jclass activityClass = env->GetObjectClass(activity);
+  jmethodID getResolver =
+      activityClass ? env->GetMethodID(activityClass, "getContentResolver", "()Landroid/content/ContentResolver;")
+                    : nullptr;
+  jobject resolver = getResolver ? env->CallObjectMethod(activity, getResolver) : nullptr;
+  if (!resolver) {
+    env->ExceptionClear();
+    return fail("the app cannot reach the set file the picker returned");
+  }
+
+  jclass uriClass = env->FindClass("android/net/Uri");
+  jmethodID parse = uriClass ? env->GetStaticMethodID(uriClass, "parse", "(Ljava/lang/String;)Landroid/net/Uri;") : nullptr;
+  jobject uriObject = parse ? env->CallStaticObjectMethod(uriClass, parse, env->NewStringUTF(uri.c_str())) : nullptr;
+  if (!uriObject) {
+    env->ExceptionClear();
+    return fail("the picker returned a file this app cannot read");
+  }
+
+  const std::string appDir = gActivity->internalDataPath ? gActivity->internalDataPath : "";
+  const std::string target = setFileIn(appDir.c_str());
+  if (target.empty()) return fail("the app has no storage folder to copy the set into");
+  const std::string temp = appDir + "/tp-set-" + std::to_string((long long)::getpid()) + ".tpset";
+  if (!copyDocument(env, resolver, uriObject, temp, error)) return false;
+
+  tp::session::Set parsed;
+  std::string why;
+  if (!tp::session::loadSet(temp, &parsed, &why)) {
+    std::remove(temp.c_str());
+    const std::string prefix = temp + ": ";   // loadSet names the file it refused, and this one is ours
+    if (why.rfind(prefix, 0) == 0) why.erase(0, prefix.size());
+    return fail("the picked file is not a set: " + why);
+  }
+  if (std::rename(temp.c_str(), target.c_str()) != 0) {
+    // The app's storage and the picked document can be on different volumes: copy, then drop the temporary.
+    std::string copyWhy;
+    const bool copied = copyFile(temp, target, &copyWhy);
+    std::remove(temp.c_str());
+    if (!copied) return fail(copyWhy);
+  }
+  if (path) *path = target;
+  if (error) error->clear();
+  return true;
+}
+
+// Starts the picker for `mime` and hands its answer to `copy`.
+using CopyDocument = bool (*)(JNIEnv* env, const std::string& uri, const tp::ui::FileRequest& request,
+                              std::string* path, std::string* error);
+
+bool pickDocument(const char* mime, CopyDocument copy, const tp::ui::FileRequest& request, std::string* path,
+                  std::string* error) {
   if (!gActivity) {
     if (error) *error = "the file picker is not installed";
     return false;
@@ -399,7 +472,7 @@ bool pickAudio(const tp::ui::FileRequest& request, std::string* path, std::strin
       jobject category = env->GetStaticObjectField(intentClass, categoryField);
       if (intent && category) {
         env->CallObjectMethod(intent, addCategory, category);
-        env->CallObjectMethod(intent, setType, env->NewStringUTF("audio/*"));
+        env->CallObjectMethod(intent, setType, env->NewStringUTF(mime));
       }
       if (!intent || env->ExceptionCheck()) {
         env->ExceptionDescribe();
@@ -435,7 +508,7 @@ bool pickAudio(const tp::ui::FileRequest& request, std::string* path, std::strin
           } else {
             const std::string uri = gUri;
             lock.unlock();
-            ok = uri.empty() ? fail("the picker returned no file") : copyPicked(env, uri, request, path, error);
+            ok = uri.empty() ? fail("the picker returned no file") : copy(env, uri, request, path, error);
           }
         }
       }
@@ -450,7 +523,18 @@ bool pickAudio(const tp::ui::FileRequest& request, std::string* path, std::strin
   return ok;
 }
 
+bool pickAudio(const tp::ui::FileRequest& request, std::string* path, std::string* error) {
+  return pickDocument("audio/*", &copyAudio, request, path, error);
+}
+
+bool pickSet(const tp::ui::FileRequest& request, std::string* path, std::string* error) {
+  // A .tpset has no registered type, so the picker shows every file; the set's own parser refuses one that is not a
+  // set, before the phone's set file is replaced (decision 31).
+  return pickDocument("*/*", &copySet, request, path, error);
+}
+
 bool chooseFile(void*, const tp::ui::FileRequest& request, std::string* path, std::string* error) {
+  if (request.purpose == tp::ui::FilePurpose::OpenSet) return pickSet(request, path, error);
   if (request.purpose == tp::ui::FilePurpose::SaveSet) {
     // The phone has one set file, in its own storage (decision 30): the UI writes the set to a path, and this is that
     // path. A SAF save would hand back a document, which a set cannot store (decision 25).

@@ -9,7 +9,8 @@
 // button per track underneath, the transport and the tempo above, and an import footer under the grid that takes a
 // WAV path into the clip on the pad picked last (decision 26: the stored file is re-checked there and nowhere on the
 // audio path). The footer's BROWSE asks the shell for a native file dialog (decision 28: the UI cannot open one
-// itself), and its SAVE writes the open set back to its own file, so an import survives a restart. A press becomes
+// itself), its SAVE writes the open set back to its own file so an import survives a restart, and its OPEN opens a
+// `.tpset` that came from somewhere else (decision 31). A press becomes
 // `perform::Perform::press()`, which timestamps a launch at the moment the finger landed; the pads light from the
 // state the audio thread published (docs/ARCHITECTURE.md, "The session in the host").
 // The engine's test tone is still there, behind a small button: it is the one thing that proves the audio path end to
@@ -54,8 +55,12 @@ struct Display {
 // The shared UI cannot open a file dialog itself: Win32's GetOpenFileName belongs to the window's HWND, and macOS's
 // NSOpenPanel must run on the main thread with a window. So a shell installs one (app/platform/<os>) and the UI only
 // asks it. A build with none — the Linux harness, a test — hides BROWSE and can still save a set that already has a
-// file. Android's SAF picker is the same seam, installed by its shell (saf.cpp, decision 29).
-enum class FilePurpose { OpenAudio, SaveSet };
+// file. Android's SAF picker is the same seam, installed by its shell (saf.cpp, decisions 29 and 31).
+enum class FilePurpose {
+  OpenAudio,   // a .wav for the footer's import
+  OpenSet,     // a .tpset to open (a set that came from somewhere else)
+  SaveSet      // where SAVE writes the set
+};
 
 struct FileRequest {
   FilePurpose purpose = FilePurpose::OpenAudio;
@@ -122,6 +127,10 @@ class Ui {
   // does. False with error() set when the dialog or the import refused it; false with error() empty when the person
   // closed the dialog (a cancelled dialog is not an error).
   bool browseImport(std::string* error = nullptr);
+  // OPEN: asks the shell for a .tpset and opens it exactly as a `--set` path is opened — the audio stops, the folder it
+  // lives in becomes the base its stored audio paths resolve against, and SAVE then writes that file. False with error()
+  // set when the dialog or the file refused it; false with error() empty when the person closed the dialog.
+  bool openSet(std::string* error = nullptr);
   // SAVE: writes the open set — its imports and the tempo the transport is at — to the file it came from, or, for a
   // set that has none yet, to the path the shell's save dialog names, and adopts that path. A set saved into another
   // folder carries its stored audio paths with it (decision 28). False with error() set on a refusal; false with

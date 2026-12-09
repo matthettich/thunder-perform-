@@ -309,6 +309,34 @@ bool Ui::browseImport(std::string* error) {
   return importSelected(path, error);
 }
 
+bool Ui::openSet(std::string* error) {
+  auto fail = [&](const std::string& why) {
+    error_ = why;
+    note("set: " + why);
+    if (error) *error = why;
+    return false;
+  };
+  // Without a dialog there is no way to name a set the app was not started with, and saying so is better than an OPEN
+  // button that does nothing.
+  if (!chooser_) return fail("this build has no file dialog; open a set with --set first");
+  FileRequest request;
+  request.purpose = FilePurpose::OpenSet;
+  request.title = "Open a set";
+  request.folder = setFolder_;
+  std::string path, why;
+  if (!chooser_(chooserUser_, request, &path, &why)) {
+    if (why.empty()) {   // cancelled: nothing was opened, and nothing is wrong
+      if (error) error->clear();
+      return false;
+    }
+    return fail(why);
+  }
+  if (path.empty()) return fail("the dialog named no file");
+  // The same call a shell's --set makes: one way in, so a picked set and a named one behave the same (its refusals say
+  // why, and the set that was open stays open).
+  return loadSet(path, error);
+}
+
 bool Ui::save(std::string* error) {
   auto fail = [&](const std::string& why) {
     error_ = why;
@@ -780,9 +808,20 @@ void Ui::frame() {
       importSelected(importPath_, &why);   // the reason lands in error_, which the state block shows in red
     }
 
-    // ---- the set's own file: an import changes the open set only, so SAVE is what carries it across a restart
+    // ---- the set's own file: an import changes the open set only, so SAVE is what carries it across a restart, and
+    // OPEN takes a .tpset from somewhere else (on the phone the picker copies it into the app's own storage, decision
+    // 31). Both are the shell's dialog, so a build with none shows neither.
     {
       ImGui::Dummy(ImVec2(0, S(2)));
+      const float open = S(72);
+      ImGui::BeginDisabled(!chooser_);
+      if (ImGui::Button("OPEN", ImVec2(open, 0))) {
+        std::string why;
+        openSet(&why);   // a refusal lands in error_; a cancelled dialog says nothing
+      }
+      ImGui::EndDisabled();
+      if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("open a .tpset");
+      ImGui::SameLine();
       ImGui::BeginDisabled(setPath_.empty() && !chooser_);
       if (ImGui::Button("SAVE", ImVec2(button, 0))) {
         std::string why;
@@ -791,7 +830,7 @@ void Ui::frame() {
       ImGui::EndDisabled();
       ImGui::SameLine();
       const std::string shown = setPath_.empty() ? std::string("set: not saved yet") : "set: " + setPath_;
-      const std::string clipped = fit(shown, gFont, smallSize, width - button - gap);
+      const std::string clipped = fit(shown, gFont, smallSize, width - open - button - gap * 2.0f);
       ImGui::TextDisabled("%s", clipped.c_str());
     }
   }
