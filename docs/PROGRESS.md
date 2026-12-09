@@ -261,7 +261,8 @@ is the next slice if Matt wants it (decision 30).
   set, and a file that will not load leaves it open and logs the reason. The set and its `media` copies share the one
   folder the app can write without a permission, and a set with no folder already names them absolutely (decision 25),
   so the first save moves nothing. `saf.cpp` and `main_android.cpp` compile with NDK r27's clang (arm64-v8a, API 29,
-  `-Wall -Wextra`) and `ctest` is 10/10 on Linux; the APK and SAVE on the Fold are CI's and Matt's.
+  `-Wall -Wextra`) and `ctest` is 10/10 on Linux; CI run 59 is green on all six jobs, the APK included. Not verified:
+  SAVE and the picker on the Fold, which are Matt's test.
 
 ## Next
 

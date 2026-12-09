@@ -74,8 +74,8 @@ could not see; both are fixed on `phase1/android-saf`: the Android CMake now gen
 includes (`tp_fonts`, as the desktop build does), and the three test checks that compared a forward-slash path with a
 Windows temp path compare `generic_string()`. The Windows `Tests` step also writes `test.log` and turns a failure into
 annotations, so a red test is readable without the login-only log. With those in, run 58 is green on all five jobs,
-the APK included. 10 is 10/10 on Linux (it changes no shared code) and its two Android files compile with NDK r27's
-clang; its APK is CI's.
+the APK included. 10 is 10/10 on Linux (it changes no shared code), its two Android files compile with NDK r27's clang,
+and its CI run (59) is green on all six jobs, the APK included.
 
 **Not done here.** Nothing is audible yet: a launch is exact and drawn, and it reaches `NullPads`. Making a clip
 sound needs the engine's scheduled pad start (decision 19), which is a PR into `thunder-plus/native` that the agent
