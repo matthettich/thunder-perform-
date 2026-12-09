@@ -79,10 +79,10 @@ phase 0 shells. The Linux build, the ten tests and the shot tool are the evidenc
 `saf.cpp` and `main_android.cpp` with `-Wall -Wextra` and no warnings, and `ThunderActivity.java` compiles against
 `android.jar` 35 with `-Xlint:all`. CI's `android` job then found what a single file cannot show: `ui.cpp` includes
 the generated font headers, and only the desktop CMake generated them, so the Android CMake now generates both from
-the same fonts and script (`tp_fonts`, as `tp_ui` does). Its Windows job also failed two path comparisons in
+the same fonts and script (`tp_fonts`, as `tp_ui` does). Its Windows job also failed three path comparisons in
 `tests/test_ui` and `tests/test_clip_import`: they compared a forward-slash path the code keeps with a Windows temp
-path, so both now compare `generic_string()`. **Not verified:** the APK (CI's next run) and the picker on the Fold,
-which is still Matt's test.
+path, so all three now compare `generic_string()`. Run 58 is green on all five jobs, the APK and the rolling test
+link included. **Not verified:** the picker itself on the Fold, which is still Matt's test.
 
 **Next slice, in order.** (1) The engine's scheduled pad start as a small PR into `thunder-plus/native` (decision 19)
 — the one thing between the grid and a sound, with `PadOutput::padEvent` as its single plug-in point; the agent cannot
