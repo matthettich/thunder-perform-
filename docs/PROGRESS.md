@@ -43,10 +43,11 @@ checks, the gotchas that cost time and the next slice in order. The full history
 ## Picking up tomorrow (last session: 8 Dec 2026, latest)
 
 **Where the work is.** `dev` is at `5015ea5`: the phase 1 stack merged (session core, the host wiring, clip import, the
-app's import footer and the IDM Pink & Green skin; decisions 24–27). Three branches are stacked on it and pushed:
+app's import footer and the IDM Pink & Green skin; decisions 24–27). Four branches are stacked on it and pushed:
 `phase1/file-dialog-save` (`02eba35`: the desktop dialogs and SAVE, decision 28), `phase1/android-saf` on top of it
-(the phone's picker, decision 29) and `phase1/android-set-file` on top of that (the phone's set file, decision 30).
-Merge them in that order; each is a thin commit on the one below. The three
+(the phone's picker, decision 29), `phase1/android-set-file` on top of that (the phone's set file, decision 30) and
+`phase1/android-set-open` on top of that (sets from elsewhere, decision 31). Merge them in that order; each is a thin
+commit on the one below. The three
 phase 1 review-fix branches (`phase1/session-test-links`, `phase1/tap-reset`, `phase1/tojson-guard`) are still one
 commit each and still unmerged, and they rebase onto `dev` cleanly.
 
@@ -65,6 +66,9 @@ commit each and still unmerged, and they rebase onto `dev` cleanly.
   storage>/performance.tpset`, so SAVE writes there instead of refusing, and `main_android.cpp` opens that file before
   the audio starts, so an import survives a restart. The set and its `media` copies share the one folder the app can
   write without a permission. Decision 30. |
+| `phase1/android-set-open` | A set from somewhere else: the footer's OPEN asks the shell for a `.tpset` and loads it
+  the way `--set` does (decision 31). The phone's answer is a SAF open whose document is copied into the app's storage
+  and parsed first, so a file that is not a set never replaces the phone's. Windows and macOS use the `.tpset` filter. |
 
 **Checks that were green on this branch** — run the same before the next push (this workspace starts without cmake,
 ninja or the submodule, and `apt-get` is not available here: `python3 -m venv ~/.venv && ~/.venv/bin/pip install cmake
@@ -98,15 +102,15 @@ link included. **Not verified:** the picker and SAVE on the Fold, which is still
 — the one thing between the grid and a sound, with `PadOutput::padEvent` as its single plug-in point; the agent cannot
 merge it. (2) The three review-fix branches, which now merge independently of the phase 1 stack. (3) The mixer and
 crossfader UI, then the Fold's touch results for the grid and the Android input decision. (4) The Fold's run of the
-picker and SAVE; opening a `.tpset` that came from somewhere else on the phone needs a SAF open of the set file, and
-is the next slice if Matt wants it (decision 30).
+picker, SAVE and OPEN; whole sets with their audio need a SAF folder pick, which is the next slice if Matt wants it
+(decision 31).
 
 ## Now
 
 | Phase | Content | Percent complete | State |
 |---|---|---|---|
 | 0 | Repo reset, submodule, architecture doc, native UI, CI, test tone on 3 platforms | **100%** (review pending) | Reset, submodule, native app (Dear ImGui, no web view), tests and CI are pushed and CI is green on Linux/Windows/macOS; the tone is measured on Linux, the Windows and Mac apps pass their own self-test in CI, the phone needs the Fold |
-| 1 | Grid, scenes, launch quantization, mixer, crossfader, audio clips | **52%** | `phase1/session-core` + `phase1/host-session`: the set model and `.tpset`, the transport, the launch scheduler and the grid, all on the audio clock with exact-frame tests and a pad seam for the engine. `phase1/clip-import`: a clip's length read from a real audio file (decision 25). `phase1/clip-import-app`: the app opens a `.tpset` and imports a WAV into the pad picked last (decision 26). `phase1/file-dialog-save`: each desktop shell's native dialog and SAVE, so an import survives a restart (decision 28). `phase1/android-saf`: the phone's document picker through the same seam, copied into the set's media folder (decision 29). `phase1/android-set-file`: the phone's set in the app's own storage, so SAVE works there (decision 30). A clip is not audible yet (engine PR, decision 19); the mixer and the Fold's touch input are next |
+| 1 | Grid, scenes, launch quantization, mixer, crossfader, audio clips | **52%** | `phase1/session-core` + `phase1/host-session`: the set model and `.tpset`, the transport, the launch scheduler and the grid, all on the audio clock with exact-frame tests and a pad seam for the engine. `phase1/clip-import`: a clip's length read from a real audio file (decision 25). `phase1/clip-import-app`: the app opens a `.tpset` and imports a WAV into the pad picked last (decision 26). `phase1/file-dialog-save`: each desktop shell's native dialog and SAVE, so an import survives a restart (decision 28). `phase1/android-saf`: the phone's document picker through the same seam, copied into the set's media folder (decision 29). `phase1/android-set-file`: the phone's set in the app's own storage, so SAVE works there (decision 30). `phase1/android-set-open`: the footer's OPEN, and the phone's copy of a set that came from elsewhere (decision 31). A clip is not audible yet (engine PR, decision 19); the mixer and the Fold's touch input are next |
 | 2 | Stretch, tempo detection, warp markers, clip editor | 0% | — |
 | 3 | DJ EQ/filter, sends/returns, FX, cue output | 0% | — |
 | 4 | MIDI Learn, controller profiles | 0% | — |
@@ -264,6 +268,26 @@ is the next slice if Matt wants it (decision 30).
   `-Wall -Wextra`) and `ctest` is 10/10 on Linux; CI run 59 is green on all six jobs, the APK included. Not verified:
   SAVE and the picker on the Fold, which are Matt's test.
 
+- **`phase1/android-set-open` (phase 1, a set from elsewhere; decision 31).** The footer's OPEN button asks the shell's
+  dialog for a `.tpset` (`FilePurpose::OpenSet`) and runs the same `loadSet()` a `--set` path does: the audio stops, the
+  file's folder becomes the base for its stored audio paths, and SAVE writes that file. The Windows and macOS dialogs
+  show the `.tpset` filter (the import keeps `.wav`), and a build with no dialog shows no OPEN button. On the phone
+  `saf.cpp` picks the document with `ACTION_OPEN_DOCUMENT` and `*/*` (a `.tpset` has no registered type), copies the
+  bytes through the same `copyDocument()` the audio import uses, and has `session::loadSet()` parse them: a file that
+  is not a set is deleted with the parser's reason and the phone keeps the set it had, and only an accepted set replaces
+  `performance.tpset`. The picker code is now one `pickDocument(mime, copy)` for both purposes. `test_ui` gains an OPEN
+  section (the purpose the dialog is asked with, the loaded set and its tempo, a cancel, a file that is not a set);
+  `ctest` 10/10 on Linux, and both Android files compile here. CI run 60 is green on all six jobs — the Windows and
+  macOS jobs build each shell's new `.tpset` filter, and the APK builds the Android side. Not verified: OPEN and the
+  picker on the Fold, which are Matt's test.
+
+**And sets that came from elsewhere (`phase1/android-set-open`, decision 31).** The footer has an OPEN button beside
+SAVE. It asks the shell's dialog for a `.tpset` (`FilePurpose::OpenSet` on decision 28's seam) and runs the same
+`loadSet()` a `--set` path does, so a picked set keeps its folder and SAVE writes it back. On the phone the picked
+document is copied into the app's storage, the set's own parser must accept it there, and only then does it replace
+`performance.tpset`; a file that is not a set is deleted with the parser's reason, and the phone keeps the set it had.
+The Windows and macOS shells show the `.tpset` filter for it. `ctest` 10/10, with an OPEN section in `test_ui`.
+
 ## Next
 
 1. The engine's scheduled pad start as a small PR into `thunder-plus/native` (`docs/DECISIONS.md` 19) — the one thing
@@ -271,9 +295,9 @@ is the next slice if Matt wants it (decision 30).
 2. The phase 1 reviews: `docs/PR-PHASE-1.md` names the eight branches and their order; #1–#4 merge independently of
    #5–#8.
 3. Clip import's app side is complete — the footer (`phase1/clip-import-app`), a native dialog per desktop shell and
-   SAVE (`phase1/file-dialog-save`, decision 28) — and on the phone through the `SAF` picker (`phase1/android-saf`) and
-   its own set file (`phase1/android-set-file`, decision 30). Then the mixer and crossfader UI, then the Fold's touch
-   results for the grid and the Android input decision.
+   SAVE (`phase1/file-dialog-save`, decision 28) — and on the phone through the `SAF` picker (`phase1/android-saf`), its
+   own set file (`phase1/android-set-file`, decision 30) and a set from elsewhere (`phase1/android-set-open`, decision
+   31). Then the mixer and crossfader UI, then the Fold's touch results for the grid and the Android input decision.
 4. Review phase 0 (branches above, into `dev` in that order; `phase0/review-fixes` goes after `phase0/native-ui`,
    since it is the phase 0 code the review was about, and `phase1/session-core` after both). Every finding has now been
    acted on; #11, #12 and the rest of the second pass live in the platform shells, which this workspace cannot

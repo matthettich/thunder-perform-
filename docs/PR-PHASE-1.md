@@ -19,6 +19,7 @@ reviewed and merged without anyone reconstructing it from the log.
 | 8 | `phase1/file-dialog-save` | `dev` (it holds 1–7) | The rest of the clip-import slice: `Ui::setFileChooser()` and a native dialog in each desktop shell (Win32 `GetOpenFileNameW`/`GetSaveFileNameW` with `comdlg32`, macOS `NSOpenPanel`/`NSSavePanel`), the footer's BROWSE, and SAVE writing the set back to its own file or asking once where it should go. Decision 28. |
 | 9 | `phase1/android-saf` | `phase1/file-dialog-save` | Android's document picker through the same seam: `ThunderActivity` (the app's one Java class) forwards the activity result to `saf.cpp`, which opens `ACTION_OPEN_DOCUMENT` for audio, copies the document into the set's media folder once the WAV header accepts it, and hands that path to the footer's import. Decision 29. |
 | 10 | `phase1/android-set-file` | `phase1/android-saf` | The phone's set file: SAVE writes `<the app's private storage>/performance.tpset` instead of refusing, and `main_android.cpp` opens that file before the audio starts, so an import survives a restart. Decision 30. |
+| 11 | `phase1/android-set-open` | `phase1/android-set-file` | A set from somewhere else: the footer's OPEN asks the shell for a `.tpset` and loads it as `--set` does; on the phone the picked document is copied into the app's storage and parsed before it replaces the phone's set file. Decision 31. |
 
 2, 3 and 4 are independent of each other and of 5, and merge in any order after 1. 6 adds `session/audiofile.cpp` to
 `tp_session` (and to the Android CMake root), one test target, and docs; it does not touch a file 1–5 changes except
@@ -60,6 +61,9 @@ Where they do overlap, both sides are wanted — nothing is superseded.
 - **10, the phone's set file.** `setPath()` being one name shared by SAVE and the start of the app; why a
   `FilePurpose::SaveSet` answer is a path and not a SAF document; `loadSet()` running before `start()` and a bad file
   leaving the starter set open; the first save moving nothing (the set already names its media absolutely).
+- **11, a set from elsewhere.** `Ui::openSet()` ending in the same `loadSet()` as `--set`; `pickDocument(mime, copy)`
+  replacing the audio-only picker; the parser running on the temporary before `performance.tpset` is written over;
+  OPEN having no prompt (the phone keeps one set); the desktop `.tpset` filters.
 
 **Checks.** Every branch is green on its own base, on Linux with the null output: `ctest` 8/8 for 1–4, 9/9 for 5 (which adds `tests/test_host_session`), 10/10 for 6
 (which adds `tests/test_clip_import`) 10/10 for 7 (which extends both `test_ui` and `test_clip_import`) 10/10 for 8 (which extends `test_ui` with the
@@ -75,10 +79,13 @@ includes (`tp_fonts`, as the desktop build does), and the three test checks that
 Windows temp path compare `generic_string()`. The Windows `Tests` step also writes `test.log` and turns a failure into
 annotations, so a red test is readable without the login-only log. With those in, run 58 is green on all five jobs,
 the APK included. 10 is 10/10 on Linux (it changes no shared code), its two Android files compile with NDK r27's clang,
-and its CI run (59) is green on all six jobs, the APK included.
+and its CI run (59) is green on all six jobs, the APK included. 11 is 10/10 on Linux with an OPEN section in `test_ui`
+and both Android files compile here; its CI run (60) is green on all six jobs, the two shell dialogs and the APK
+included.
 
 **Not done here.** Nothing is audible yet: a launch is exact and drawn, and it reaches `NullPads`. Making a clip
 sound needs the engine's scheduled pad start (decision 19), which is a PR into `thunder-plus/native` that the agent
 cannot open or merge either; clip import is complete on the desktop — 6 its model, 7 the footer, 8 the native
-dialogs and SAVE — and on the phone through the picker (9) and the app's own set file (10). The Fold's run of the
-picker and SAVE is Matt's test, and opening a `.tpset` from elsewhere on the phone is the next slice (decision 30).
+dialogs and SAVE — and on the phone through the picker (9), the app's own set file (10) and a set from elsewhere (11).
+The Fold's run of the picker, SAVE and OPEN is Matt's test, and a whole set with its audio needs a SAF folder pick
+(decision 31).

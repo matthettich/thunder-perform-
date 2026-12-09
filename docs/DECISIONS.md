@@ -602,4 +602,31 @@ starts.
 
 **What it costs.** The set is inside the app's private storage: a file manager and Google Drive cannot see it, an
 uninstall deletes it unless Android's backup keeps it, and an install has one set. Opening a `.tpset` that someone put
-on the phone needs a SAF open of the set file, which is a later slice if Matt wants it.
+on the phone needs a SAF open of the set file, which is decision 31.
+
+## 31. A set from somewhere else is opened through the picker, and the phone copies it in
+
+**Decision.** The footer has an OPEN button beside SAVE. It asks the shell's dialog for a `.tpset` through the same
+`FileChooser` seam; on Android the picked document is copied into the app's own storage, and the UI opens that copy
+exactly as it opens a `--set` file.
+
+- **One control, three shells.** `FilePurpose::OpenSet` is a third purpose on decision 28's seam, and `Ui::openSet()`
+  ends in the same `loadSet()` a `--set` path takes, so a picked set and a named one behave the same: the audio stops,
+  the file's folder becomes the base for its stored audio paths, and SAVE then writes that file. A build with no dialog
+  shows no OPEN button. Windows and macOS use the `.tpset` filter; the import keeps `.wav`.
+- **The phone copies because a set is a path.** The picker returns a `content://` URI; the bytes go to a temporary
+  file in the app's storage and `session::loadSet()` parses it there. A file that is not a set is deleted and the
+  message names the parser's reason, so the phone keeps the set it had. Only a set the parser accepts replaces
+  `<app storage>/performance.tpset` (decision 30), and the UI opens that path.
+- **OPEN replaces the phone's one set.** That is what the button means, and the same rule the desktop's `--set` has at
+  start: the previous set file is written over without a prompt.
+- **Only the set file crosses.** Its `media/...` names resolve against the app's storage, so a set that came with its
+  audio on the desktop shows missing files on the phone until those files are imported there. The footer's stored-file
+  check says which one is missing (decision 26). A SAF pick returns one document, not a folder.
+
+**Why.** A `.tpset` on a phone comes from a message, a download or a desktop copy; without OPEN the phone can only ever
+play the set it saved itself. This is the smallest way in: one purpose on the seam that already exists, and the phone's
+own storage as the landing place, which needs no permission and no second Java method.
+
+**What it costs.** A set arrives without its audio, and the phone keeps one set, so opening another discards the
+current one. Whole sets, media included, need a SAF directory pick (a tree, not a document) and a copy per folder.
