@@ -18,6 +18,7 @@ reviewed and merged without anyone reconstructing it from the log.
 | 7 | `phase1/clip-import-app` | `phase1/clip-import` | The app's side of clip import: `--set FILE.tpset` in the dev harness, the shot tool and both desktop shells (`Perform::loadSet`, the folder = the file's parent, `starterSet()` without it), the `setFolderFor()`/`resolveSetPath()` helpers, and the grid's import footer — a path field that imports a WAV into the pad picked last and says why a file is refused. Decision 26. |
 | 8 | `phase1/file-dialog-save` | `dev` (it holds 1–7) | The rest of the clip-import slice: `Ui::setFileChooser()` and a native dialog in each desktop shell (Win32 `GetOpenFileNameW`/`GetSaveFileNameW` with `comdlg32`, macOS `NSOpenPanel`/`NSSavePanel`), the footer's BROWSE, and SAVE writing the set back to its own file or asking once where it should go. Decision 28. |
 | 9 | `phase1/android-saf` | `phase1/file-dialog-save` | Android's document picker through the same seam: `ThunderActivity` (the app's one Java class) forwards the activity result to `saf.cpp`, which opens `ACTION_OPEN_DOCUMENT` for audio, copies the document into the set's media folder once the WAV header accepts it, and hands that path to the footer's import. Decision 29. |
+| 10 | `phase1/android-set-file` | `phase1/android-saf` | The phone's set file: SAVE writes `<the app's private storage>/performance.tpset` instead of refusing, and `main_android.cpp` opens that file before the audio starts, so an import survives a restart. Decision 30. |
 
 2, 3 and 4 are independent of each other and of 5, and merge in any order after 1. 6 adds `session/audiofile.cpp` to
 `tp_session` (and to the Android CMake root), one test target, and docs; it does not touch a file 1–5 changes except
@@ -55,7 +56,10 @@ Where they do overlap, both sides are wanted — nothing is superseded.
 - **9, the phone's picker.** `ThunderActivity` being the only Java and doing only the forward; `RegisterNatives` on the
   activity's class rather than a `Java_…` symbol (NativeActivity `dlopen`s the library); the wait on the frame thread
   with the Java main thread free, and the lifecycle commands it deliberately does not pump; the copy into `media/`
-  after the header check, `uniqueImportPath()`'s naming, and SAVE's refusal.
+  after the header check and `uniqueImportPath()`'s naming.
+- **10, the phone's set file.** `setPath()` being one name shared by SAVE and the start of the app; why a
+  `FilePurpose::SaveSet` answer is a path and not a SAF document; `loadSet()` running before `start()` and a bad file
+  leaving the starter set open; the first save moving nothing (the set already names its media absolutely).
 
 **Checks.** Every branch is green on its own base, on Linux with the null output: `ctest` 8/8 for 1–4, 9/9 for 5 (which adds `tests/test_host_session`), 10/10 for 6
 (which adds `tests/test_clip_import`) 10/10 for 7 (which extends both `test_ui` and `test_clip_import`) 10/10 for 8 (which extends `test_ui` with the
@@ -70,10 +74,11 @@ could not see; both are fixed on `phase1/android-saf`: the Android CMake now gen
 includes (`tp_fonts`, as the desktop build does), and the three test checks that compared a forward-slash path with a
 Windows temp path compare `generic_string()`. The Windows `Tests` step also writes `test.log` and turns a failure into
 annotations, so a red test is readable without the login-only log. With those in, run 58 is green on all five jobs,
-the APK included.
+the APK included. 10 is 10/10 on Linux (it changes no shared code) and its two Android files compile with NDK r27's
+clang; its APK is CI's.
 
 **Not done here.** Nothing is audible yet: a launch is exact and drawn, and it reaches `NullPads`. Making a clip
 sound needs the engine's scheduled pad start (decision 19), which is a PR into `thunder-plus/native` that the agent
 cannot open or merge either; clip import is complete on the desktop — 6 its model, 7 the footer, 8 the native
-dialogs and SAVE — and the phone can pick a clip (9); a set file on the phone, so SAVE works there, is what is left of
-that slice.
+dialogs and SAVE — and on the phone through the picker (9) and the app's own set file (10). The Fold's run of the
+picker and SAVE is Matt's test, and opening a `.tpset` from elsewhere on the phone is the next slice (decision 30).

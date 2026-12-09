@@ -566,9 +566,8 @@ the desktop shells install (decision 28), and the file it returns is copied into
   the app's own `media` folder for a set that has no folder, which then stores an absolute path (decision 25) — under
   the provider's `DISPLAY_NAME` through `uniqueImportPath()`, which never writes over a file a clip already points at
   and never lets a display name choose the folder. The footer's import then takes that path exactly as a typed one.
-- **SAVE is refused on the phone, with a reason.** A SAF "save" hands back a document, not a path, and a set's folder is
-  a path: saving a set on the phone needs its own slice. Until then the picker says so and the phone opens the starter
-  set.
+- **SAVE writes the app's own set file.** A SAF "save" hands back a document, not a path, so it is not used: SAVE
+  writes `<the app's private storage>/performance.tpset`, and the app opens that file when it starts (decision 30).
 
 **Why.** The alternatives fail: no picker leaves the phone able to play only the starter set; a directory browser over
 app storage is not SAF and is a file manager to build; a Java UI layer is the shell rewritten. One class that forwards a
@@ -580,3 +579,27 @@ two desktop shells, so the UI's half is one code path on three platforms.
 duplicated on the device, and replacing the original in the picker's app does not change the set: the set points at its
 own copy, the same promise the desktop's in-place import makes (decision 25). While the picker is open the app stops
 drawing behind it.
+
+## 30. The phone's set is one file in the app's own storage
+
+**Decision.** Android saves the set to `<the app's private storage>/performance.tpset`, and opens that file when it
+starts.
+
+- **SAVE gives the UI a path, not a document.** A SAF `ACTION_CREATE_DOCUMENT` answers with a `content://` URI, and the
+  shared UI writes a set with `session::saveSet(path)` — a path. So the phone's answer to `FilePurpose::SaveSet` is
+  `saf.cpp`'s `setPath()`: the app's own storage, one fixed name. There is no dialog, because there is nothing to
+  choose; it needs no provider, no permission and no second Java method.
+- **The start of the app opens it.** `main_android.cpp` asks `saf.cpp` for the same path and calls `Ui::loadSet()` when
+  the file exists, before the audio starts. A first start has no file and keeps `starterSet()`. A file that will not
+  load leaves the starter set open and logs the reason, because an app that refuses to start leaves the person no way
+  to replace its file.
+- **One folder holds the set and its copies.** An import made before the first save goes to `<app storage>/media` and
+  is stored as an absolute path (decision 25). After a save, the set's folder is the app storage and the same files
+  resolve as they were written: nothing moves on the first save, because a set with no folder stores what it names.
+- **The save is the desktop's rule.** SAVE writes where the set lives; on the phone that is the one folder Android
+  gives the app without a permission dialog. SAF keeps the job it does well, which is reading a document a person
+  points at (decision 29).
+
+**What it costs.** The set is inside the app's private storage: a file manager and Google Drive cannot see it, an
+uninstall deletes it unless Android's backup keeps it, and an install has one set. Opening a `.tpset` that someone put
+on the phone needs a SAF open of the set file, which is a later slice if Matt wants it.
