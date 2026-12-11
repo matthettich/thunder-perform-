@@ -1,4 +1,4 @@
-From d776613f2eb15718c35534f0dbe8574ce98e4e33 Mon Sep 17 00:00:00 2001
+From c7d70cf68c6e04fe0b04df22ecc2d7cb39a487b1 Mon Sep 17 00:00:00 2001
 From: Buffy <noreply@codebuff.com>
 Date: Fri, 11 Dec 2026 22:15:30 +0000
 Subject: [PATCH] live: a pad starts on a host frame (thunder_live_pad_start)
@@ -18,15 +18,16 @@ Decision 19 of Thunder Perform's clip-launcher plan.
 🤖 Generated with Codebuff
 Co-Authored-By: Codebuff <noreply@codebuff.com>
 ---
- native/core/include/thunder/live.h   | 17 ++++++++
- native/core/src/live/live_api.cpp    |  2 +
- native/core/src/live/live_host.cpp   |  7 ++++
- native/core/src/live/live_host.h     |  6 ++-
- native/core/src/render/players.cpp   | 38 +++++++++++++----
- native/core/src/render/players.h     |  7 +++-
- native/tests/CMakeLists.txt          |  3 ++
- native/tests/test_live_pad_start.cpp | 62 ++++++++++++++++++++++++++++
- 8 files changed, 133 insertions(+), 9 deletions(-)
+ native/core/include/thunder/live.h   |  17 ++++
+ native/core/src/live/live_api.cpp    |   2 +
+ native/core/src/live/live_host.cpp   |   7 ++
+ native/core/src/live/live_host.h     |   6 +-
+ native/core/src/render/players.cpp   |  38 ++++++--
+ native/core/src/render/players.h     |   7 +-
+ native/tests/CMakeLists.txt          |   3 +
+ native/tests/rt_harness.cpp          |  46 +++++++++
+ native/tests/test_live_pad_start.cpp | 133 +++++++++++++++++++++++++++
+ 9 files changed, 250 insertions(+), 9 deletions(-)
  create mode 100644 native/tests/test_live_pad_start.cpp
 
 diff --git a/native/core/include/thunder/live.h b/native/core/include/thunder/live.h
@@ -265,12 +266,76 @@ index 50efc23..520014f 100644
  thunder_live_test(test_live_threads test_live_threads.cpp)
  add_test(NAME live_threads COMMAND test_live_threads)
  add_test(NAME live_step_dump COMMAND test_live_step_dump)
+diff --git a/native/tests/rt_harness.cpp b/native/tests/rt_harness.cpp
+index f38f6fd..29b1f38 100644
+--- a/native/tests/rt_harness.cpp
++++ b/native/tests/rt_harness.cpp
+@@ -716,6 +716,51 @@ static int run_live_host() {
+   return 0;
+ }
+ 
++// ---- decision 19: the scheduled pad start under the guard (thunder_live_pad_start -> LiveHost::padStart -> Players::startPad) ----
++// The pads are made on the control side (outside the guard). Inside the guard: every process call. Between calls the control side starts pads at
++// named frames (some with an offset into the pad), starts a second pad on a track that already plays (the takeover), starts two tracks at once, stops a
++// track, and then plays ELECTRO and starts pads on it while the song runs. Nothing in process may allocate; no sample may be non-finite.
++static int run_live_pad_start() {
++  using namespace thunder;
++  std::string text; { std::ifstream f(std::string(THUNDER_ROOT) + "/sounds/ELECTRO.thunder", std::ios::binary); if (!f) return fail("cannot read sounds/ELECTRO.thunder"); std::ostringstream o; o << f.rdbuf(); text = o.str(); }
++  const int PN = 64, NS = 24000;
++  for (int pass = 0; pass < 2; pass++) {   // 0: no song published and no play; 1: ELECTRO playing, pads started on top of it
++    thunder_live_opts o; std::memset(&o, 0, sizeof o); o.size = sizeof o; o.sample_rate = 48000; o.max_block = 1024; o.flags = 0;
++    char err[256] = {0}; LiveHost* H = LiveHost::create(o, err, sizeof err); if (!H) return fail("LiveHost::create");
++    std::vector<float> d((size_t)NS);
++    auto setp = [&](int p) { for (int i = 0; i < NS; i++) d[(size_t)i] = (float)std::sin(0.01 * (p % 7 + 1) * i + 0.7) * (1.0f - (float)i / NS) * 0.3f; return H->padSet(p, d.data(), nullptr, NS, 48000); };
++    for (int p = 0; p < PN; p++) if (setp(p) || H->padKit(p, p == 3 ? 1 : 0, p >= 8 ? 1 : 0, p >= 8 ? 0.1 : 0)) return fail("LiveHost pad");
++    if (H->padsPublish()) return fail("LiveHost pads publish");
++    if (pass == 1) { char e2[128]; if (H->songPublish((const uint8_t*)text.data(), text.size(), nullptr, 0, 1, e2, sizeof e2)) return fail("LiveHost song publish");
++      thunder_live_play_opts po; std::memset(&po, 0, sizeof po); po.size = sizeof po; po.t0 = THUNDER_LIVE_NOW; po.spp = -1; if (H->play(po)) return fail("LiveHost play"); }
++    static float L[1024], R[1024]; uint32_t rng = 20261211u; auto rnd = [&]() { rng = rng * 1664525u + 1013904223u; return (rng >> 8) / 16777216.0; };
++    const int64_t total = 48000 * (pass == 0 ? 6 : 12); int64_t frame = 0; int calls = 0, starts = 0, busy = 0; double peak = 0; bool finite = true;
++    while (frame < total) {
++      const int n = 1 + (int)(rnd() * 1023);
++      // control side, between blocks
++      if (calls % 30 == 7) { const int rc = H->padStart((int)(rnd() * 8), (int)(rnd() * PN), frame + (int64_t)(rnd() * 8000), rnd() < 0.4 ? (int64_t)(rnd() * 6000) : 0); if (rc == 0) starts++; else if (rc == THUNDER_LIVE_E_BUSY) busy++; else return fail("padStart refused a valid command"); }
++      if (calls % 30 == 22) { const int rc = H->padStart((int)(rnd() * 8), 2, frame + 2000, 0); if (rc == 0) starts++; else if (rc == THUNDER_LIVE_E_BUSY) busy++; else return fail("padStart (second on the track) refused"); }
++      if (calls % 37 == 9) { const int t = (int)(rnd() * 8); if (H->padStart(t, (int)(rnd() * PN), frame + 3000, 0) == 0) starts++; if (H->padStart((t + 1) % 8, (int)(rnd() * PN), frame + 3000, 0) == 0) starts++; }   // two tracks at once
++      if (calls % 211 == 43) H->stopTrack((int)(rnd() * 8), frame + (int64_t)(rnd() * 4000));
++      { rt_guard g; if (H->process(L, R, n, frame, 0)) return fail("LiveHost::process"); }
++      frame += n; calls++;
++      for (int i = 0; i < n; i++) { if (!(L[i] == L[i]) || !(R[i] == R[i])) finite = false; peak = std::max(peak, (double)std::fabs(L[i])); }
++    }
++    thunder_live_stats st; std::memset(&st, 0, sizeof st); st.size = sizeof st; H->statsGet(&st);
++    if (!finite || peak < 0.01) return fail("the pad start run was silent or non-finite");
++    if (starts < 40) { std::printf("pad starts: %d\n", starts); return fail("too few pad starts landed"); }
++    if (st.cmds_cleared) return fail("a pad start was cleared (nothing here sends stop or play)");
++    // a note the voice pool refuses (full, 64 voices) touches nothing (live.h): a start or two may not sound when every track is busy
++    if (st.notes_played + 2 < starts) { std::printf("pad starts %d, notes played %d\n", starts, st.notes_played); return fail("a pad start did not reach the voice pool"); }
++    if (st.live_failed || st.notes_var_missing) return fail("the pad start run counted a failure");
++    if (pass == 1 && st.steps < 100) return fail("the song did not step under the pad starts");
++    std::printf("rt_harness: live pad start (%s): %d process calls, %d starts (%d busy), %d notes played, %llu song steps, peak %.3f, no allocation in process\n",
++                pass == 1 ? "with ELECTRO playing" : "no song, no play", calls, starts, busy, st.notes_played, (unsigned long long)st.steps, peak);
++    delete H;
++  }
++  return 0;
++}
++
+ // ---- U11: the master processor under the guard -----------------------------------------------------------------------------------------
+ // All three stages (and the loudness meters) on a loud noisy signal, blocks of mixed sizes (not multiples of 128: the quantum split), settings
+ // changed between blocks (stages on / off, every parameter, the limiter's look-ahead, junk values), samples outside +-64 and NaN now and then,
+@@ -1450,6 +1495,7 @@ int main(int argc, char** argv) {
+   if (int r = run_live_eng()) return r;
+   if (int r = run_pads_snap()) return r;
+   if (int r = run_live_host()) return r;
++  if (int r = run_live_pad_start()) return r;
+   if (int r = run_live_c_api()) return r;
+   return run_song();
+ }
 diff --git a/native/tests/test_live_pad_start.cpp b/native/tests/test_live_pad_start.cpp
 new file mode 100644
-index 0000000..18c92b2
+index 0000000..2999749
 --- /dev/null
 +++ b/native/tests/test_live_pad_start.cpp
-@@ -0,0 +1,62 @@
+@@ -0,0 +1,133 @@
 +// The scheduled pad start (thunder_live_pad_start; decision 19 of Thunder Perform's clip-launcher plan): a pad plays on a host frame with NO song published and NO play running, the
 +// voice starts on the exact frame `at` (not on the quantum's boundary), the offset starts the pad that many frames in, and thunder_live_stop_track stops it. The pads here are the
 +// tests' own (live_common.h: 24000 frames, the first sample is NOT zero, so a start one sample off shows).
@@ -329,8 +394,79 @@ index 0000000..18c92b2
 +  CHECK((thunder_live_caps() & THUNDER_LIVE_CAP_PAD_START) != 0, "the caps word says the pad start exists");
 +}
 +
++// 6. The takeover: a start on a track that already plays ends the old voice (4 ms) and the new pad plays on its own frame.
++// A second host starts only the second pad, so after the release the two outputs must be identical, sample for sample.
++static void takesOverTheTrack() {
++  Host A(opts()); PadSet ps; CHECK(A.loadPads(ps) == 0, "pads"); int64_t af = 0;
++  Host B(opts()); CHECK(B.loadPads(ps) == 0, "pads"); int64_t bf = 0;
++  CHECK(A->padStart(0, 2, 500, 0) == 0, "pad 2 on track 0");
++  CHECK(B->padStart(0, 5, 3000, 0) == 0, "pad 5 on track 0 alone");
++  CHECK(A->padStart(0, 5, 3000, 0) == 0, "pad 5 on the same track, at 3000 (the takeover)");
++  std::vector<float> al, ar, bl, br;
++  CHECK(A.run(al, ar, 7000, Q, af) == 0 && B.run(bl, br, 7000, Q, bf) == 0, "7 blocks each");
++  CHECK(al[2999] != 0.0f && bl[2999] == 0.0f, "the first pad sounds up to the takeover, and it alone");
++  CHECK(al[3000] != 0.0f && bl[3000] != 0.0f, "the new pad starts on frame 3000 itself (%g)", (double)al[3000]);
++  bool overlap = false; for (int i = 3000; i < 5000; i++) if (al[i] != bl[i]) overlap = true;
++  CHECK(overlap, "the two pads overlap while the first one lets go");
++  bool same = true; for (int i = 5400; i < 7000; i++) if (al[i] != bl[i] || ar[i] != br[i]) same = false;   // 48 ms after 3000
++  CHECK(same, "after the 48 ms release only the new pad is left (bit-identical to the second host)");
++  CHECK(al[6999] != 0.0f, "and it is still sounding at the end of the run");
++}
++
++// 7. Two tracks at once: each pad plays on its own track, the two together are the sum of the two alone, and stopping one
++// track leaves the other exactly as it was.
++static void twoTracksAtOnce() {
++  Host both(opts()), one(opts()), two(opts()); PadSet ps;
++  CHECK(both.loadPads(ps) == 0 && one.loadPads(ps) == 0 && two.loadPads(ps) == 0, "pads");
++  int64_t bf = 0, of = 0, tf = 0;
++  CHECK(both->padStart(0, 2, 1000, 0) == 0 && both->padStart(1, 4, 1000, 0) == 0, "pad 2 on track 0 and pad 4 on track 1");
++  CHECK(one->padStart(0, 2, 1000, 0) == 0, "track 0 alone");
++  CHECK(two->padStart(1, 4, 1000, 0) == 0, "track 1 alone");
++  std::vector<float> bl, br, ol, orr, tl, tr;
++  CHECK(both.run(bl, br, 3000, Q, bf) == 0 && one.run(ol, orr, 3000, Q, of) == 0 && two.run(tl, tr, 3000, Q, tf) == 0, "3 blocks each");
++  CHECK(bl[2000] != 0.0f, "both tracks sound (%g)", (double)bl[2000]);
++  int off = 0; for (int i = 1100; i < 3000; i += 37) { const double sum = (double)ol[i] + (double)tl[i]; if (std::fabs((double)bl[i] - sum) > 1e-6 * (std::fabs(sum) + 1e-6)) off++; }
++  CHECK(off == 0, "the two tracks together are the sum of each alone (%d samples off)", off);
++  CHECK(both->stopTrack(0, THUNDER_LIVE_NOW) == 0, "stop track 0");
++  std::vector<float> bl2, br2, tl2, tr2;
++  CHECK(both.run(bl2, br2, 4000, Q, bf) == 0 && two.run(tl2, tr2, 4000, Q, tf) == 0, "4 blocks each");
++  CHECK(bl2[0] != 0.0f, "track 0 was still sounding when the stop was sent");
++  bool same = true; for (int i = 2400; i < 4000; i++) if (bl2[i] != tl2[i] || br2[i] != tr2[i]) same = false;
++  CHECK(same, "track 1 plays on unchanged after the stop of track 0 (48 ms later)");
++  CHECK(tl2[3999] != 0.0f, "and it is still sounding at the end");
++}
++
++// 8. A start while a song plays: the song runs on its own, a pad start on a playing track is heard on its exact frame and
++// changes nothing before it. Two hosts, one with the start: identical up to the frame, different on it.
++static void startsWhileASongPlays() {
++  const std::string text = electro();
++  Host A(opts()), B(opts()); PadSet ps;
++  CHECK(A.loadPads(ps) == 0 && B.loadPads(ps) == 0, "pads");
++  CHECK(A.song(text) == 0 && B.song(text) == 0, "ELECTRO published");
++  CHECK(A->play(playOpts(THUNDER_LIVE_NOW)) == 0 && B->play(playOpts(THUNDER_LIVE_NOW)) == 0, "play");
++  int64_t af = 0, bf = 0; std::vector<float> al, ar, bl, br;
++  CHECK(A.run(al, ar, 40000, Q, af) == 0 && B.run(bl, br, 40000, Q, bf) == 0, "the song runs");
++  const thunder_live_stats s0 = stats(A.h);
++  CHECK(s0.state == THUNDER_LIVE_STATE_PLAYING && s0.steps > 0, "the song is playing (%d, %llu steps)", (int)s0.state, (unsigned long long)s0.steps);
++  CHECK(A->padStart(0, 2, 48000, 0) == 0, "a pad starts on track 0 while the song plays");
++  std::vector<float> a2, ar2, b2, br2;
++  CHECK(A.run(a2, ar2, 20000, Q, af) == 0 && B.run(b2, br2, 20000, Q, bf) == 0, "the song runs on");
++  bool same = true; for (int i = 0; i < 8000; i++) if (a2[i] != b2[i] || ar2[i] != br2[i]) same = false;
++  CHECK(same, "the pad start changes nothing before its frame (48000)");
++  CHECK(a2[8000] != b2[8000], "it sounds from frame 48000 itself (%g vs %g)", (double)a2[8000], (double)b2[8000]);
++  bool differs = false; for (int i = 8000; i < 20000; i++) if (a2[i] != b2[i] || ar2[i] != br2[i]) differs = true;
++  CHECK(differs, "and it is heard after it");
++  const thunder_live_stats sA = stats(A.h), sB = stats(B.h);
++  CHECK(sA.state == THUNDER_LIVE_STATE_PLAYING, "the song still plays");
++  CHECK(sA.steps > s0.steps, "and keeps stepping (%llu steps)", (unsigned long long)sA.steps);
++  CHECK(sA.notes_played == sB.notes_played + 1, "the start is one note more than the song's own (%d vs %d)", sA.notes_played, sB.notes_played);
++}
++
 +int main() {
 +  startsWithNothingPlaying();
++  takesOverTheTrack();
++  twoTracksAtOnce();
++  startsWhileASongPlays();
 +  std::printf("live_pad_start: %d checks, %d failed\n", g_checks, g_fail); return g_fail ? 1 : 0;
 +}
 -- 

@@ -66,7 +66,8 @@ voice start. No struct crosses the ABI (no `size` rule needed), and no existing 
 | `core/src/live/live_host.cpp` | Validation (track 0..31, pad 0..255, offset 0..2^28, `at` above 2^62 is E_ARG through `push`), the queue, and the `applyOne` case. |
 | `core/src/render/players.h` | `Players::startPad`; `note()` takes `const Seq*` / `const Song*`. |
 | `core/src/render/players.cpp` | `startPad` builds the event and routes it through the existing `note()`; `note()` reads `seq` / `song` only when they are there. |
-| `tests/test_live_pad_start.cpp`, `tests/CMakeLists.txt` | The new test below. |
+| `tests/test_live_pad_start.cpp`, `tests/CMakeLists.txt` | The new test below, with the takeover, two-track and song-playing cases. |
+| `tests/rt_harness.cpp` | `run_live_pad_start`: the pad-start path under the allocation guard, with no song and with ELECTRO playing. |
 
 `Players::note` is private and its only caller is `Players::dispatch`, so the signature change stays inside the class.
 
@@ -75,7 +76,7 @@ voice start. No struct crosses the ABI (no `size` rule needed), and no existing 
 ```
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DTHUNDER_WITH_LXR=OFF
 cmake --build build --target test_live_pad_start -j
-./build/tests/test_live_pad_start        # live_pad_start: 27 checks, 0 failed
+./build/tests/test_live_pad_start        # live_pad_start: 63 checks, 0 failed
 ```
 
 `tests/test_live_pad_start.cpp` proves:
@@ -88,19 +89,31 @@ cmake --build build --target test_live_pad_start -j
 4. A pad with no audio is accepted, silent and counted in `stats.notes_no_pad` (a silent pad is not an error).
 5. `thunder_live_stop_track` stops it (silent 48 ms after the stop: the kill's 12 tc end), and a bad track, pad or offset
    is `E_ARG`.
+6. **The takeover.** A start on a track that already plays ends the old voice over 4 ms. A second host that starts only
+   the new pad is bit-identical to the first one from 48 ms after the second start.
+7. **Two tracks at once.** Pads on tracks 0 and 1 together are the sum of each alone, and `stop_track` on track 0 leaves
+   track 1 bit-identical 48 ms later.
+8. **A start while a song plays.** ELECTRO plays; a pad start on track 0 at frame 48000 changes nothing before 48000,
+   is heard on 48000 itself (the first sample differs), the song keeps stepping, and the run has exactly one more note
+   played than the same run without the start.
 
 Results on this machine (Linux x86-64, RelWithDebInfo, Ninja, 2 jobs):
 
 | Test | Result |
 |---|---|
-| `live_pad_start` (new) | 27 checks, 0 failed |
+| `live_pad_start` (new) | 63 checks, 0 failed |
 | `live_equals_render` (LiveHost bit-equal to `SongRenderer`) | 108 checks, 0 failed; 0 samples differ of 1920000 in every call size |
 | `live_pads` | 47 checks, 0 failed |
 | `live_notes` | 270 checks, 0 failed |
+| `rt_harness` (the whole gate, the pad start included) | exit 0; `rt_harness --selftest` kills all 5 cases |
 
-Not run here: the sanitizer builds (ASan / UBSan / TSan) and `rt_harness`. The change adds no allocation to the audio
-thread (one command, one event, one voice start; `Players::startPad` calls the existing `note()`), but the PR's CI will
-be the first to say so with the guards on.
+The new `run_live_pad_start` part of `rt_harness` runs two passes with `process()` inside the allocation guard (any
+`new`, `malloc` or `free` there aborts the run). Pass 0 has no song and no play: 67 starts, 66 notes played (one note
+the full 64-voice pool refused, which touches nothing), 0 busy, no allocation. Pass 1 plays ELECTRO and starts pads on
+top of it: 137 starts, 275 notes played, 213 song steps, no allocation. Both passes print `no allocation in process`.
+
+Not run here: the sanitizer builds (ASan / UBSan / TSan). The allocation guard covers the audio thread, not memory
+errors; the PR's CI will be the first to say that with ASan on.
 
 ## Not in this PR
 
