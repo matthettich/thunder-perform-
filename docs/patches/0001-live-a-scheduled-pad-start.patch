@@ -1,0 +1,338 @@
+From d776613f2eb15718c35534f0dbe8574ce98e4e33 Mon Sep 17 00:00:00 2001
+From: Buffy <noreply@codebuff.com>
+Date: Fri, 11 Dec 2026 22:15:30 +0000
+Subject: [PATCH] live: a pad starts on a host frame (thunder_live_pad_start)
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+A clip launcher must start a sample when a person taps a clip, on the frame
+the tap was quantized to, with no song or sequencer involved. The live API
+had no host pad trigger (D16), so add one command: track, pad, `at` and an
+offset. It is applied at the top of the quantum that contains `at` and the
+voice starts on that exact frame; the pad plays as a mono note through the
+existing routing, and no song is read. Stopping stays stop_track.
+
+Decision 19 of Thunder Perform's clip-launcher plan.
+
+🤖 Generated with Codebuff
+Co-Authored-By: Codebuff <noreply@codebuff.com>
+---
+ native/core/include/thunder/live.h   | 17 ++++++++
+ native/core/src/live/live_api.cpp    |  2 +
+ native/core/src/live/live_host.cpp   |  7 ++++
+ native/core/src/live/live_host.h     |  6 ++-
+ native/core/src/render/players.cpp   | 38 +++++++++++++----
+ native/core/src/render/players.h     |  7 +++-
+ native/tests/CMakeLists.txt          |  3 ++
+ native/tests/test_live_pad_start.cpp | 62 ++++++++++++++++++++++++++++
+ 8 files changed, 133 insertions(+), 9 deletions(-)
+ create mode 100644 native/tests/test_live_pad_start.cpp
+
+diff --git a/native/core/include/thunder/live.h b/native/core/include/thunder/live.h
+index fe2d1e3..2b32a08 100644
+--- a/native/core/include/thunder/live.h
++++ b/native/core/include/thunder/live.h
+@@ -430,6 +430,23 @@ int thunder_live_perf(thunder_live* L, int what, int index, double v, int64_t at
+    republishes the song FIRST (a song_publish), then calls this. track 0 .. 31. */
+ int thunder_live_stop_track(thunder_live* L, int track, int64_t at);
+ 
++/* CONTROL. THE SCHEDULED PAD START (THUNDER_LIVE_CAP_PAD_START): play pad `pad` on `track` from `offset_frames` frames into the pad, the voice starting at host frame `at`. This is the one
++   call a clip launcher needs to make a clip audible; the sequencer has no way to start a pad on demand (live.h, NOT IN THIS API: note.on / note.off), and publishing a one-line song per
++   press would parse on every press and enter at a quantum.
++   TIMING. `at` is a HOST frame, judged like every other timed command (see TIME): NOW applies at the top of the next quantum; a future `at` waits in the waiting list and is applied at the
++   top of the quantum that CONTAINS it, and the voice then starts on the EXACT frame `at` inside that quantum (the pools start a voice on its own frame, as a sequencer note does). An `at`
++   in the past starts at the top of the next quantum. A stop or a play that starts clears a waiting pad start, as it clears every timed command (stats.cmds_cleared).
++   THE VOICE. The pad is played as a MONO note (poly false): the track's other voices, of the sampler, the SoundFont and the live pools, let go over 4 ms at `at`. That is what one clip
++   per track needs. No instrument, no arpeggio and no song are read: the pads snapshot, the pad and its kit entry are the whole input, so a pad starts with NO SONG PUBLISHED and NO PLAY
++   RUNNING (a sequencer is not needed to hear a sample). A pad with no audio, or one routed to a SoundFont or live engine with no preset or node, is silent and counted as its note is
++   (stats.notes_no_pad / notes_sf / notes_live).
++   `offset_frames` 0 .. THUNDER_LIVE_MAX_PAD_FRAMES (2^28): where in the pad the voice begins, so a legato launch starts where the clip it replaces was. A start past the first 0.5 ms of the pad fades in over
++   1.5 ms (the sampler's own rule, VoicePool::note).
++   STOPPING is thunder_live_stop_track. Errors: E_ARG (a track outside 0 .. 31, a pad outside 0 .. 255, a negative offset or one above THUNDER_LIVE_MAX_PAD_FRAMES, an `at` above 2^62), E_STATE (a dead
++   handle), E_BUSY (the command ring is full: nothing changed, retry after the next process call). Built in every build; a build without CAP_PAD_START does not export the function. */
++#define THUNDER_LIVE_CAP_PAD_START 0x4000u   /* bit 14: thunder_live_pad_start exists (set in every build) */
++int thunder_live_pad_start(thunder_live* L, int track, int pad, int64_t at, int64_t offset_frames);
++
+ /* ---- 5. MIXER --------------------------------------------------------------------------------------------------------------------------------------------- */
+ 
+ #define THUNDER_LIVE_MIX_VOL 0     /* MixKey::Vol (track 0 .. 31; 32 = MASTER VOL) */
+diff --git a/native/core/src/live/live_api.cpp b/native/core/src/live/live_api.cpp
+index ba8f95c..f043fa9 100644
+--- a/native/core/src/live/live_api.cpp
++++ b/native/core/src/live/live_api.cpp
+@@ -80,6 +80,7 @@ uint32_t thunder_live_caps(void) {
+   c |= THUNDER_LIVE_CAP_METERS2;   /* M1 */
+   c |= THUNDER_LIVE_CAP_NOTES;     /* N1 */
+   c |= THUNDER_LIVE_CAP_METRO;     /* NC */
++  c |= THUNDER_LIVE_CAP_PAD_START; /* decision 19 (Thunder Perform): the scheduled pad start */
+   return c;
+ }
+ 
+@@ -182,6 +183,7 @@ int thunder_live_bpm(thunder_live* L, double bpm, int64_t at) { return ctl(L, [&
+ int thunder_live_lead(thunder_live* L, double seconds, int64_t at) { return ctl(L, [&](LiveHost& h) { return h.lead(seconds, at); }); }
+ int thunder_live_perf(thunder_live* L, int what, int index, double v, int64_t at) { return ctl(L, [&](LiveHost& h) { return h.perf(what, index, v, at); }); }
+ int thunder_live_stop_track(thunder_live* L, int track, int64_t at) { return ctl(L, [&](LiveHost& h) { return h.stopTrack(track, at); }); }
++int thunder_live_pad_start(thunder_live* L, int track, int pad, int64_t at, int64_t offset_frames) { return ctl(L, [&](LiveHost& h) { return h.padStart(track, pad, at, offset_frames); }); }
+ 
+ // ---- 5. MIXER ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ 
+diff --git a/native/core/src/live/live_host.cpp b/native/core/src/live/live_host.cpp
+index b17ab5f..ae5651c 100644
+--- a/native/core/src/live/live_host.cpp
++++ b/native/core/src/live/live_host.cpp
+@@ -582,6 +582,12 @@ int LiveHost::stopTrack(int track, int64_t at) {
+   if (track < 0 || track >= THUNDER_LIVE_TRACKS) return THUNDER_LIVE_E_ARG;
+   LiveCmd c; c.type = LiveCmdType::StopTrack; c.at = at; c.i0 = track; return push(c);
+ }
++int LiveHost::padStart(int track, int pad, int64_t at, int64_t offsetFrames) {
++  if (track < 0 || track >= THUNDER_LIVE_TRACKS) return THUNDER_LIVE_E_ARG;
++  if (pad < 0 || pad >= kRenderPads) return THUNDER_LIVE_E_ARG;
++  if (offsetFrames < 0 || offsetFrames > (int64_t)THUNDER_LIVE_MAX_PAD_FRAMES) return THUNDER_LIVE_E_ARG;
++  LiveCmd c; c.type = LiveCmdType::PadStart; c.at = at; c.i0 = track; c.i1 = pad; c.i64a = offsetFrames; return push(c);
++}
+ int LiveHost::mixSet(int track, int key, double value, double ramp, int64_t at) {
+   if (track < 0 || track > THUNDER_LIVE_MASTER || !finite(value) || value < 0 || value > 255 || !finite(ramp)) return THUNDER_LIVE_E_ARG;
+   switch (key) {
+@@ -1101,6 +1107,7 @@ void LiveHost::applyOne(const LiveCmd& c, int64_t qStart) {
+       if (runner_.seq()) { Seq* s = runner_.seq(); if (c.i0 == THUNDER_LIVE_PERF_XF) s->setXf(c.x); else if (c.i0 == THUNDER_LIVE_PERF_MACRO) s->setMac(c.i1, c.x); else s->setFill(c.x != 0); } else cmdsNoSeq_++;
+       break;
+     case LiveCmdType::StopTrack: players_->stopTrack(c.i0, at); break;
++    case LiveCmdType::PadStart: players_->startPad(c.i0, c.i1, at, c.i64a); break;   // the voice starts on this exact frame (the pools time their own start)
+     case LiveCmdType::MixSet: {
+       MixSet m; m.tr = c.i0; m.k = static_cast<MixKey>(c.i1); m.i = c.i2; m.v = c.x; m.ramp = c.y; m.at = at;   // sample-accurate from `at` (a time before this quantum is its start)
+       mix_->set(m);
+diff --git a/native/core/src/live/live_host.h b/native/core/src/live/live_host.h
+index 678f9e8..34e54e8 100644
+--- a/native/core/src/live/live_host.h
++++ b/native/core/src/live/live_host.h
+@@ -52,6 +52,7 @@ enum class LiveCmdType : uint8_t {
+   Lead,         // x = seconds
+   Perf,         // i0 = what (THUNDER_LIVE_PERF_*), i1 = index, x = v
+   StopTrack,    // i0 = track; at = when (also the time of the voices' release)
++  PadStart,     // i0 = track, i1 = pad, i64a = offset frames; at = when the voice starts (sample-accurate inside the quantum: Players::startPad carries it)
+   MixSet,       // i0 = track, i1 = key (MixKey as int), i2 = Send's index (always 0), x = value, y = ramp frames; at = when
+   FxCommit,     // i0 = track; p = FxPlan* (ownership to the audio side; the plan comes back through fxBack_ after the commit)
+   Meters,       // x = rate Hz (0: off)
+@@ -210,6 +211,9 @@ class LiveHost {
+   int lead(double seconds, int64_t at);              // LiveCmd::Lead: lead_ = seconds (the runner's `lead` argument; render.h:173 `lead`)
+   int perf(int what, int index, double v, int64_t at);   // LiveCmd::Perf: Seq::setXf / setMac / setFill (seq.h:170-172)
+   int stopTrack(int track, int64_t at);              // LiveCmd::StopTrack: Players::stopTrack (players.h:47)
++  // padStart(): thunder_live_pad_start (decision 19 of Thunder Perform): LiveCmd::PadStart; validated here (track 0 .. 31, pad 0 .. 255, offset 0 .. 2^28-1), applied at the top of the quantum that
++  // contains `at` by Players::startPad (players.h), which builds a mono note with no instrument and no song: the pads snapshot is all it reads.
++  int padStart(int track, int pad, int64_t at, int64_t offsetFrames);
+ 
+   // ======================================================================================================================================================================================================
+   // CONTROL: mixer, effects, master
+@@ -267,7 +271,7 @@ class LiveHost {
+   void quantum();                                    // template: SongRenderer::quantum (render.cpp:93-120)
+   void applyCommands(int64_t qStart, int64_t qEnd);  // step 1: pop cmds_ into the waiting list / apply what is due, in ring order (see applyOne)
+   void applyOne(const LiveCmd& c, int64_t qStart);   // the switch: Play -> applyPlay; Stop -> runner stop, players_->stopAll(at), mix_->songLanesReset(), clockStop(at), state IDLE, STATE record; Hold -> runner_.hold();
+-                                                     // Loop / Bpm / Perf -> the running Seq's setters; Lead -> lead_; StopTrack -> players_->stopTrack; MixSet -> mix_->set; SongAck -> a SONG record. (P3: FxCommit, Meters)
++                                                     // Loop / Bpm / Perf -> the running Seq's setters; Lead -> lead_; StopTrack -> players_->stopTrack; PadStart -> players_->startPad; MixSet -> mix_->set; SongAck -> a SONG record. (P3: FxCommit, Meters)
+   void applyPlay(PlayPlan* p, int64_t qStart);       // adopt the play's snapshot (tryStartPlay), runner_.start, setTime(t0), mix_->load, tempo seed, STATE PLAYING; a play whose snapshot cannot be adopted yet is kept (stalledPlay_)
+   bool tryStartPlay(PlayPlan* p, int64_t qStart);
+   void resetFxLanes(double at);                       // AUDIO THREAD: every effect host's command lanes back to rest (Stop, and the start of a play)
+diff --git a/native/core/src/render/players.cpp b/native/core/src/render/players.cpp
+index 3bce5bd..3f059de 100644
+--- a/native/core/src/render/players.cpp
++++ b/native/core/src/render/players.cpp
+@@ -1,6 +1,8 @@
+ // See players.h. The code here is SongRenderer::dispatch / capPoly / takeAll as they were in render.cpp (N1 / U09 and the SoundFont route), moved.
+ #include "render/players.h"
+ 
++#include <cmath>
++
+ #include "midi/midisched.h"   // seq_note_late: the one lateness rule of pad and MIDI
+ #include "rt/num.h"
+ 
+@@ -21,18 +23,40 @@ bool Players::dispatch(const SeqEvent& e, const Seq& seq, const Song& song) {
+     case SEV_OFF: if (e.track >= 0) { pool_.off(e); sfpool_.off(e); live_->off(e); } return true;
+     case SEV_MOD: if (e.track >= 0) { const double* arp = seq.arp(e); pool_.mod(e, arp); sfpool_.mod(e, arp); live_->mod(e, arp); } return true;
+     case SEV_ENG: live_->eng(e); return false;   // (the live nodes take it; the sampler has nothing to do with it: still counted as ignored for the renderer, as before)
+-    case SEV_NOTE: note(e, seq, song); return true;
++    case SEV_NOTE: note(e, &seq, &song); return true;
+     case SEV_TEMPO: live_->tempo(e.t, e.v); return false;   // (the live bass nodes follow it; the event still counts as ignored for the renderer, as before)
+     default: return false;
+   }
+ }
+ 
+-void Players::note(const SeqEvent& e, const Seq& seq, const Song& song) {
++// The note routing. `seq` and `song` may be null (a host pad start: Players::startPad): then there is no arp, the tempo is 0 and no instrument is looked up, and a pad whose route needs
++// either (a live engine's tempo) sounds as it does with no node. Every other caller (the sequencer's dispatch) passes both.
++// thunder_live_pad_start (decision 19 of Thunder Perform): one mono note with no instrument and no song, so a host can start a pad on its own clock with nothing playing.
++bool Players::startPad(int track, int pad, double t, int64_t offsetFrames) {
++  if (track < 0 || track >= kVoiceTracks || pad < 0 || pad >= kRenderPads) return false;
++  SeqEvent e;
++  e.type = SEV_NOTE; e.track = track; e.pad = pad; e.t = t;
++  e.poly = false; e.col = 0;                          // one voice per track: the track's others let go over 4 ms at `t`
++  e.ii = std::nan("");                                // no instrument (N1 C3: NaN is "none"): no variation, no shaping, no MIDI-only route
++  e.vel = 1; e.gain = 1; e.rate = 1; e.pan = 128;     // unity gain, the pad's own rate, centred
++  if (offsetFrames > 0 && pads_ && pads_->buf[pad].data && pads_->buf[pad].sr > 0) {
++    const VoiceBuf& b = pads_->buf[pad];
++    e.has |= SH_CHOP;                                 // the same offset a sliced note carries: seconds into the pad
++    e.ofsSec = (double)offsetFrames / b.sr;
++    e.durSec = (double)b.len / b.sr;
++  }
++  note(e, nullptr, nullptr);
++  return true;
++}
++
++void Players::note(const SeqEvent& e, const Seq* seq, const Song* song) {
+   if (e.track < 0) return;
+   if (!this->pads_) { st_.notes++; st_.notesNoPad++; return; }   // U37 P1 (verify-276 F3): no pads handed in yet (a live host before its first snapshot): silent, counted; never taken where the pads are always set (every render)
+   const RenderPads& pads_ = *this->pads_;
++  const double bpm = seq ? seq->bpm() : 0;
++  const double* const arp = seq ? seq->arp(e) : nullptr;
+   st_.notes++;
+-  { const int ii = to_int_sat(e.ii, -1, 1 << 20); /* N1 C3: NaN is "none" */ if (ii >= 0 && ii < kNI && song.insts[ii].mo == 1) { st_.notesMidiOnly++; return; } }   // MIDI gear only: nothing sounds here
++  { const int ii = to_int_sat(e.ii, -1, 1 << 20); /* N1 C3: NaN is "none" */ if (ii >= 0 && ii < kNI && song && song->insts[ii].mo == 1) { st_.notesMidiOnly++; return; } }   // MIDI gear only: nothing sounds here
+   const int pad = to_int_sat(e.pad, -1, 1 << 20);   // (N1 C3: a part without `pad` gives NaN: no pad, what x86 gave and what the JS's kit.voices[NaN] is)
+   if (pad < 0 || pad >= kRenderPads) { st_.notesNoPad++; return; }
+   // B7 (setDropLate): too late to play, on any route (the web's core would play it at once: see players.h). A mono note still ends the track's previous voices (and its choke group), as MidiSched does for the gear; a poly one touches nothing.
+@@ -42,7 +66,7 @@ void Players::note(const SeqEvent& e, const Seq& seq, const Song& song) {
+     st_.notesLive++;
+     const int ck = pads_.kit[pad].choke; const uint64_t sr = ++serial_; pool_.stamp(sr); sfpool_.stamp(sr); live_->stamp(sr);
+     bool polyVox = false;
+-    if (live_->has(pad) && live_->note(e, pad, seq.bpm(), seq.arp(e), ck, &polyVox)) {   // a pad with live params plays; one without stays silent (counted)
++    if (live_->has(pad) && live_->note(e, pad, bpm, arp, ck, &polyVox)) {   // a pad with live params plays; one without stays silent (counted)
+       st_.notesLivePlayed++;
+       // liveNote: polyVox takes nothing over; every other live note is the MONO branch whatever ev.poly says (P2): the sampler's and SoundFont voices of the track give way, and the choke group
+       if (!polyVox) { SeqEvent m = e; m.poly = false; takeAll(m, pad); }
+@@ -58,7 +82,7 @@ void Players::note(const SeqEvent& e, const Seq& seq, const Song& song) {
+     capPoly(e);
+     live_->take(e, pads_.kit[pad].choke);
+     pool_.take(e, &pads_.kit[pad]);
+-    if (sfpool_.note(e, seq.arp(e), sp, pads_.kit[pad])) st_.notesSfPlayed++;
++    if (sfpool_.note(e, arp, sp, pads_.kit[pad])) st_.notesSfPlayed++;
+     return;
+   }
+   if (!pads_.buf[pad].data) { st_.notesNoPad++; return; }   // a slot the kit doesn't have is silent
+@@ -66,7 +90,7 @@ void Players::note(const SeqEvent& e, const Seq& seq, const Song& song) {
+   // D3, varRec: an instrument with slc > 1 or sync plays the pad as it is (no variation, no shaping). The JS: `S.insts[ev.ii]`, a whole index.
+   const int ii = (e.ii == e.ii && e.ii >= 0 && e.ii < kNI && e.ii == (double)(int)e.ii) ? (int)e.ii : -1;
+   bool useVar = false;
+-  if (ii >= 0 && (song.insts[ii].slc > 1 || song.insts[ii].sync)) { b.noShape = true; if (e.has & (SH_VK | SH_TW)) st_.notesUnshaped++; }
++  if (ii >= 0 && song && (song->insts[ii].slc > 1 || song->insts[ii].sync)) { b.noShape = true; if (e.has & (SH_VK | SH_TW)) st_.notesUnshaped++; }
+   else if (e.has & SH_VK) {   // D2: MUT / GEN: the variation the host rendered, by instrument, kind, number and pad; none: silent (never the base pad)
+     const RenderVar* v = ii >= 0 ? pads_.findVar(ii, e.vkKind, e.vkNum, pad) : nullptr;
+     if (!v) { st_.notesVarMissing++; takeAll(e, pad); live_->take(e, pads_.kit[pad].choke); return; }
+@@ -76,7 +100,7 @@ void Players::note(const SeqEvent& e, const Seq& seq, const Song& song) {
+   if (VoicePool::playable(e, b)) { capPoly(e); live_->take(e, pads_.kit[pad].choke); }   // (a note the pool refuses touches nothing)
+   sfpool_.take(e, &pads_.kit[pad]);   // the sampler's note takes the track's SoundFont voices over too (VoicePool::note does the sampler's own)
+   if (e.has & SH_ST) st_.notesStretched++;   // sync 2 / 3: the page plays the stretched pad; here the pad unstretched at `rate` (counted)
+-  if (pool_.note(e, seq.arp(e), b, pads_.kit[pad], seq.bpm())) { st_.notesPlayed++; if (useVar) st_.notesVar++; }
++  if (pool_.note(e, arp, b, pads_.kit[pad], bpm)) { st_.notesPlayed++; if (useVar) st_.notesVar++; }
+ }
+ 
+ // startNote / sfNote: `else while (T.length >= POLY) kill(T.shift(), ev.t, 0.006)` on ONE list per track, after the dead voices are removed. Here the list is split in two (the sampler's, the SoundFont's), each in start order, so the oldest is the one
+diff --git a/native/core/src/render/players.h b/native/core/src/render/players.h
+index 837a442..55c7a8b 100644
+--- a/native/core/src/render/players.h
++++ b/native/core/src/render/players.h
+@@ -42,6 +42,11 @@ class Players {
+ 
+   // A note, off, mod or stp event (any other type: returns false, nothing done). `seq` gives the arp table and the bpm the voices read.
+   bool dispatch(const SeqEvent& e, const Seq& seq, const Song& song);
++  // A PAD START from the host (thunder_live_pad_start, decision 19 of Thunder Perform): `pad` plays on `track` from `offsetFrames` into the pad, the voice starting at `t` (seconds on the
++  // quantum's clock). MONO (the track's other voices let go over 4 ms), with no instrument and no arpeggio, and no Song or Seq is read: the pads snapshot and the pad's kit entry are all
++  // it needs, so it works with no song published and no play running. `t` is the quantum's start or later (the host clamps a past `at`); the pools start the voice on that exact frame.
++  // false: a track or pad outside the range (nothing done). A pad with no audio, or a live / SoundFont pad with no node or preset, is silent and counted as its note would be.
++  bool startPad(int track, int pad, double t, int64_t offsetFrames);
+   // RESET TRACK (web #251: the core's message {op:'stp', track, t}): this track's voices in BOTH pools let go as STOP lets them go (a voice booked to start later never sounds). Not the sequencer's STP
+   // command (that is dispatch(SEV_STP), stop = false). Control / audio thread between blocks, as dispatch(); allocation-free. The pump NOTES FROM routing (the page's pmNotes) has no native counterpart yet.
+   void stopTrack(int track, double t) { pool_.stopTrack(track, t); sfpool_.stopTrack(track, t); live_->stopTrack(track, t); }
+@@ -72,7 +77,7 @@ class Players {
+   void setLiveOverridesRoute(bool on) { liveOverride_ = on; }
+ 
+  private:
+-  void note(const SeqEvent& e, const Seq& seq, const Song& song);
++  void note(const SeqEvent& e, const Seq* seq, const Song* song);   // seq / song may be null: a host pad start reads neither
+   void capPoly(const SeqEvent& e);                       // a poly note: the track's cap of four is shared by both pools, oldest first (core-processor.js :442-443, :582-583: one list)
+   void takeAll(const SeqEvent& e, int pad);              // a note the sampler does not play: the track's voices in BOTH pools give way (one voice list in the JS)
+   const RenderPads* pads_;
+diff --git a/native/tests/CMakeLists.txt b/native/tests/CMakeLists.txt
+index 50efc23..520014f 100644
+--- a/native/tests/CMakeLists.txt
++++ b/native/tests/CMakeLists.txt
+@@ -1390,6 +1390,9 @@ thunder_live_test(test_live_events test_live_events.cpp)
+ add_test(NAME live_events COMMAND test_live_events)
+ thunder_live_test(test_live_pads test_live_pads.cpp)
+ add_test(NAME live_pads COMMAND test_live_pads)
++# Decision 19 of Thunder Perform's plan: the scheduled pad start (thunder_live_pad_start), with no song and no play.
++thunder_live_test(test_live_pad_start test_live_pad_start.cpp)
++add_test(NAME live_pad_start COMMAND test_live_pad_start)
+ thunder_live_test(test_live_threads test_live_threads.cpp)
+ add_test(NAME live_threads COMMAND test_live_threads)
+ add_test(NAME live_step_dump COMMAND test_live_step_dump)
+diff --git a/native/tests/test_live_pad_start.cpp b/native/tests/test_live_pad_start.cpp
+new file mode 100644
+index 0000000..18c92b2
+--- /dev/null
++++ b/native/tests/test_live_pad_start.cpp
+@@ -0,0 +1,62 @@
++// The scheduled pad start (thunder_live_pad_start; decision 19 of Thunder Perform's clip-launcher plan): a pad plays on a host frame with NO song published and NO play running, the
++// voice starts on the exact frame `at` (not on the quantum's boundary), the offset starts the pad that many frames in, and thunder_live_stop_track stops it. The pads here are the
++// tests' own (live_common.h: 24000 frames, the first sample is NOT zero, so a start one sample off shows).
++#include "live_common.h"
++using namespace lt;
++constexpr int Q = THUNDER_LIVE_QUANTUM;
++
++static bool silent(const std::vector<float>& v, int from, int to) { for (int i = from; i < to; i++) if (v[(size_t)i] != 0.0f) return false; return true; }
++static int loadConst(Host& H, int pad, const std::vector<float>& v) {
++  const int rc = H->padSet(pad, v.data(), nullptr, (int64_t)v.size(), SR);
++  return rc ? rc : H->padsPublish();
++}
++
++// 1. No song, no play: a pad starts and sounds, on the frame it named.
++static void startsWithNothingPlaying() {
++  Host H(opts()); PadSet ps; CHECK(H.loadPads(ps) == 0, "pads"); int64_t fr = 0;
++  CHECK(stats(H.h).state == THUNDER_LIVE_STATE_IDLE, "no song, no play: IDLE");
++  CHECK(H->padStart(0, 2, 1000, 0) == 0, "the pad start is accepted");
++  std::vector<float> l, r; CHECK(H.run(l, r, 4000, Q, fr) == 0, "4 blocks");   // from frame 0: index i is frame i
++  CHECK(silent(l, 0, 1000) && silent(r, 0, 1000), "silent up to the frame it named");
++  CHECK(l[1000] != 0.0f && r[1000] != 0.0f, "it sounds from frame 1000 (%g, %g)", l[1000], r[1000]);
++  const float* p = ps.pad(2);
++  const double g = l[1000] / p[0];   // the mixer's own gain, so the check does not depend on a default level
++  CHECK(g != 0, "the first sample is the pad's first sample (%g / %g)", (double)l[1000], (double)p[0]);
++  CHECK(std::fabs(l[1001] / p[1] - g) < std::fabs(g) * 1e-3 && std::fabs(l[2000] / p[1000] - g) < std::fabs(g) * 1e-3,
++        "and it plays the pad in step (%g, %g, %g)", (double)(l[1001] / p[1]), (double)(l[2000] / p[1000]), g);
++  CHECK(l[1000] == r[1000], "a mono pad is centred (equal channels)");
++  CHECK(stats(H.h).notes_played == 1, "one note played (%d)", stats(H.h).notes_played);
++  // 2. the exact frame: not a quantum boundary, and a call of 4096 frames is cut into quanta all the same
++  Host K(opts()); CHECK(K.loadPads(ps) == 0, "pads"); int64_t kf = 0;
++  CHECK(K->padStart(0, 2, 1043, 0) == 0, "a start at 1043, inside a quantum");
++  std::vector<float> kl, kr; K.run(kl, kr, 8192, 4096, kf);
++  CHECK(silent(kl, 0, 1043), "silent up to 1043");
++  CHECK(kl[1043] != 0.0f && kl[1042] == 0.0f, "the voice starts on 1043 itself, not on the quantum's first frame (%g)", kl[1043]);
++  // 3. the offset: where in the pad the voice begins (0 .. 2^28-1 frames)
++  Host O(opts()); CHECK(O.loadPads(ps) == 0, "pads"); int64_t of = 0;
++  CHECK(O->padStart(0, 2, 1000, 4000) == 0, "a start 4000 frames into the pad");
++  std::vector<float> ol, orr; O.run(ol, orr, 4000, Q, of);
++  CHECK(silent(ol, 0, 1000), "silent up to 1000");
++  CHECK(std::fabs(ol[1200] / p[4200] - g) < std::fabs(g) * 1e-3, "and it starts 4000 frames in (%g vs %g)", (double)(ol[1200] / p[4200]), g);
++  // 4. a pad with no audio: accepted, silent, counted
++  Host Z(opts()); std::vector<float> c(24000, 0.5f); CHECK(loadConst(Z, 0, c) == 0, "one pad"); int64_t zf = 0;
++  CHECK(Z->padStart(1, 5, 1000, 0) == 0, "a pad with no audio is accepted (a silent pad is not an error)");
++  std::vector<float> zl, zr; Z.run(zl, zr, 3000, Q, zf);
++  CHECK(silent(zl, 0, 3000), "and it stays silent");
++  CHECK(stats(Z.h).notes_no_pad == 1, "counted as a note on a pad with no audio (%d)", stats(Z.h).notes_no_pad);
++  // 5. stop_track stops it (4 ms release), and the arguments are checked
++  CHECK(H->stopTrack(0, THUNDER_LIVE_NOW) == 0, "stop the track");
++  std::vector<float> sl, sr; H.run(sl, sr, 4000, Q, fr);   // the stop's 4 ms release ends the voice at 12 tc = 48 ms later (kill's own rule)
++  CHECK(l[3999] != 0.0f, "the pad was still sounding when the stop was sent");
++  CHECK(silent(sl, 2400, 4000), "and the track is silent 48 ms after the stop");
++  CHECK(H->padStart(-1, 0, 0, 0) == THUNDER_LIVE_E_ARG && H->padStart(THUNDER_LIVE_TRACKS, 0, 0, 0) == THUNDER_LIVE_E_ARG
++        && H->padStart(0, -1, 0, 0) == THUNDER_LIVE_E_ARG && H->padStart(0, THUNDER_LIVE_PADS, 0, 0) == THUNDER_LIVE_E_ARG
++        && H->padStart(0, 0, 0, -1) == THUNDER_LIVE_E_ARG && H->padStart(0, 0, 0, (int64_t)THUNDER_LIVE_MAX_PAD_FRAMES + 1) == THUNDER_LIVE_E_ARG,
++        "bad track / pad / offset: E_ARG");
++  CHECK((thunder_live_caps() & THUNDER_LIVE_CAP_PAD_START) != 0, "the caps word says the pad start exists");
++}
++
++int main() {
++  startsWithNothingPlaying();
++  std::printf("live_pad_start: %d checks, %d failed\n", g_checks, g_fail); return g_fail ? 1 : 0;
++}
+-- 
+2.43.0
+

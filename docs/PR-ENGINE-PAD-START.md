@@ -1,0 +1,125 @@
+# PR for `thunder-plus/native`: the scheduled pad start (decision 19)
+
+The work is on the local branch **`feature/live-pad-start`** in `thunder-plus/` (the submodule), one commit. The patch is
+in [`docs/patches/0001-live-a-scheduled-pad-start.patch`](patches/0001-live-a-scheduled-pad-start.patch): the submodule's
+remote wants a token this workspace does not have, so the branch could not be pushed. Apply it and push:
+
+```
+cd thunder-plus
+git am < ../docs/patches/0001-live-a-scheduled-pad-start.patch
+git push -u origin feature/live-pad-start        # then open the PR against `native`
+```
+
+Everything below the rule is the PR description, ready to paste.
+
+---
+
+**Title:** `live: a pad starts on a host frame (thunder_live_pad_start)`
+
+## Why
+
+The live API has no way for a host to start a pad: `note.on` / `note.off` are listed in NOT IN THIS API (D16), and the
+sequencer only plays pads from song rows. A clip launcher needs the opposite: a pad starts when a person taps a clip,
+on the frame the tap was quantized to, with nothing else scheduled. Thunder Perform's plan needs exactly one addition
+for this (`docs/CLIP-LAUNCHER-PLAN.md`, decision 19 in its repo): a pad start at a host frame, with the same timing
+rules that `stop`, `stop_track`, `mix_set` and `fx_param` already use.
+
+The alternatives inside today's API are worse, and Thunder Perform measured them: `song_publish` is adopted at a quantum
+(up to 127 frames early, and it parses a song on every press); `mix_set` mute/unmute is sample-accurate but
+position-blind, so a one-shot enters wherever its buffer happens to be — the wrong instrument for a clip launcher.
+
+## What
+
+```c
+int thunder_live_pad_start(thunder_live* L, int track, int pad, int64_t at, int64_t offset_frames);
+```
+
+- **A command, like every other timed call.** `at` is a HOST frame or `THUNDER_LIVE_NOW`. It is validated on the control
+  thread and queued (E_BUSY when the ring is full: nothing changed, retry after the next process call). It is applied at
+  the top of the quantum that contains `at`, and the voice then starts on the **exact frame** `at` inside that quantum:
+  the voice pools start a voice on its own frame, so nothing is rounded to a quantum. An `at` in the past starts at the
+  top of the next quantum. A `stop` or a `play` that starts clears a waiting pad start, as it clears every timed command
+  (`stats.cmds_cleared`).
+- **A mono note.** The pad's other voices on that track — sampler, SoundFont and live pools — let go over 4 ms at `at`.
+  That is what one clip per track wants, and it is `Players::note`'s own mono rule, not a new one.
+- **No song and no sequencer needed.** The event carries no instrument (NaN, "none") and no arpeggio, and
+  `Players::note` now takes `seq` and `song` as pointers: a host pad start passes null and reads neither. The pads
+  snapshot, the pad and its kit entry are the whole input, so a clip plays with no song published and no play running.
+  A pad with no audio, or a live-engine / SoundFont pad with no node or preset, is silent and counted as its note would be.
+- **An offset.** `offset_frames` (0 .. `THUNDER_LIVE_MAX_PAD_FRAMES`) is where in the pad the voice begins, carried as the
+  same slice offset a sequenced note carries (`SH_CHOP`), so a legato launch starts where the clip it replaces was. A
+  start past the pad's first 0.5 ms fades in over 1.5 ms (the sampler's own rule).
+- **Stopping stays `thunder_live_stop_track`.** No new stop call: it is sample-accurate already, and a clip's stop is
+  that call at the quantized frame.
+- **A caps bit.** `THUNDER_LIVE_CAP_PAD_START` (bit 14, `0x4000`) says the function exists. It is set in every build.
+
+Everything the audio thread does here allocates nothing, locks nothing and frees nothing: one command, one event, one
+voice start. No struct crosses the ABI (no `size` rule needed), and no existing call changes behaviour.
+
+## Changes
+
+| File | What |
+|---|---|
+| `core/include/thunder/live.h` | The contract: the function, its timing, voice and error rules, the caps bit. |
+| `core/src/live/live_api.cpp` | The wrapper (the `ctl` pattern, as every other call) and the caps bit. |
+| `core/src/live/live_host.h` | `LiveCmdType::PadStart`, `LiveHost::padStart`, the `applyOne` note. |
+| `core/src/live/live_host.cpp` | Validation (track 0..31, pad 0..255, offset 0..2^28, `at` above 2^62 is E_ARG through `push`), the queue, and the `applyOne` case. |
+| `core/src/render/players.h` | `Players::startPad`; `note()` takes `const Seq*` / `const Song*`. |
+| `core/src/render/players.cpp` | `startPad` builds the event and routes it through the existing `note()`; `note()` reads `seq` / `song` only when they are there. |
+| `tests/test_live_pad_start.cpp`, `tests/CMakeLists.txt` | The new test below. |
+
+`Players::note` is private and its only caller is `Players::dispatch`, so the signature change stays inside the class.
+
+## Tests
+
+```
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DTHUNDER_WITH_LXR=OFF
+cmake --build build --target test_live_pad_start -j
+./build/tests/test_live_pad_start        # live_pad_start: 27 checks, 0 failed
+```
+
+`tests/test_live_pad_start.cpp` proves:
+
+1. With **no song published and no play** (state IDLE), a pad start at host frame 1000 is silent up to 1000, sounds from
+   1000, plays the pad's own samples in step, and is centred on both channels.
+2. The start frame is exact: at 1043 (inside a quantum) frame 1042 is silent and 1043 sounds, also when the host is called
+   with 4096-frame blocks (cut into quanta).
+3. `offset_frames` 4000 starts the pad 4000 frames in (the sample at 1200 is the pad's sample 4200, scaled by the same gain).
+4. A pad with no audio is accepted, silent and counted in `stats.notes_no_pad` (a silent pad is not an error).
+5. `thunder_live_stop_track` stops it (silent 48 ms after the stop: the kill's 12 tc end), and a bad track, pad or offset
+   is `E_ARG`.
+
+Results on this machine (Linux x86-64, RelWithDebInfo, Ninja, 2 jobs):
+
+| Test | Result |
+|---|---|
+| `live_pad_start` (new) | 27 checks, 0 failed |
+| `live_equals_render` (LiveHost bit-equal to `SongRenderer`) | 108 checks, 0 failed; 0 samples differ of 1920000 in every call size |
+| `live_pads` | 47 checks, 0 failed |
+| `live_notes` | 270 checks, 0 failed |
+
+Not run here: the sanitizer builds (ASan / UBSan / TSan) and `rt_harness`. The change adds no allocation to the audio
+thread (one command, one event, one voice start; `Players::startPad` calls the existing `note()`), but the PR's CI will
+be the first to say so with the guards on.
+
+## Not in this PR
+
+- No per-start gain, velocity or pan: the mixer owns the level, and the launcher's clip gain arrives with the mixer slice.
+- No SoundFont or live-engine pad sound of its own: those routes behave exactly as a sequenced note on the same pad.
+- No loop: a clip's loop is the launcher's own re-trigger (`Retrigger`), which is a second `pad_start` with offset 0 and
+  takes the pad over — the plan's rule, not a pad loop.
+- No `note.off` / `note.on` generalisation (D16 stays as it is). If a later host needs keys through the core, this command
+  is the shape to grow, and the review should say so now rather than after.
+
+## How a clip launcher plugs in
+
+Thunder Perform already carries the frame and the legato offset for every launch (`perform::PadEvent`), and it has one
+seam for the engine: `PadOutput::padEvent`. This PR is what that seam was waiting for. Its implementation is one class
+over the engine and one line in `app/perform/perform.cpp`:
+
+```
+Launch   at (frame, offset)  ->  thunder_live_pad_start(L, track, pad, frame, offset)
+Stop     at frame            ->  thunder_live_stop_track(L, track, frame)
+```
+
+Nothing in the launcher's model, the grid or the tests' timing changes.

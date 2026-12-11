@@ -61,6 +61,10 @@ the null one. TSan was re-run at `d567ba0` and is clean (9/9, 0 failures).
 1. **The engine's scheduled pad start** (decision 19) as a small PR into `thunder-plus/native` — the one thing between
    the grid and a sound, with `PadOutput::padEvent` as its single plug-in point. The agent cannot open or merge that
    PR, so a session can draft it and hand it over, but nothing is audible until it lands.
+   **Drafted** (11 Dec): `docs/PR-ENGINE-PAD-START.md` is the paste-ready PR text and
+   `docs/patches/0001-live-a-scheduled-pad-start.patch` is the change, tested on Linux (`live_pad_start` 27 checks;
+   `live_equals_render`, `live_pads`, `live_notes` still green). It is a local branch only (`feature/live-pad-start` in
+   the submodule, commit `d776613`): the submodule's remote needs a token this workspace does not have.
 2. **Clip import's app side — done on `phase1/clip-import-app` (`d567ba0`).** `--set FILE.tpset` loads a set
    (the folder = the file's parent, `starterSet()` without it), the grid's footer imports a WAV into the pad picked
    last and shows why a file is refused, and decision 26 answers who re-checks a stored file. What is left of this
