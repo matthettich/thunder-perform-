@@ -64,8 +64,11 @@ the null one. TSan was re-run at `d567ba0` and is clean (9/9, 0 failures).
    **Drafted** (11 Dec): `docs/PR-ENGINE-PAD-START.md` is the paste-ready PR text and
    `docs/patches/0001-live-a-scheduled-pad-start.patch` is the change, tested on Linux (`live_pad_start` 63 checks, the
    takeover, two tracks and a start while a song plays included; `live_equals_render`, `live_pads`, `live_notes` still
-   green; `rt_harness` exit 0, its new `run_live_pad_start` shows no allocation in `process`). It is a local branch only
-   (`feature/live-pad-start` in the submodule, commit `c7d70cf`): the submodule's remote needs a token this workspace
+   green; `rt_harness` exit 0, its new `run_live_pad_start` shows no allocation in `process`). The sanitizer builds ran
+   too (11 Dec, Debug): `live_pad_start` 63 checks, 0 failed and `rt_harness` exit 0 under ASan + UBSan and under TSan, no
+   report in any of them. TSan found one fault, in the harness: its `malloc` / `free` counting wrapper crashed TSan at
+   startup, so the wrapper now stays out of TSan builds (as it already did for ASan). It is a local branch only
+   (`feature/live-pad-start` in the submodule, commit `1236865`): the submodule's remote needs a token this workspace
    does not have.
 2. **Clip import's app side — done on `phase1/clip-import-app` (`d567ba0`).** `--set FILE.tpset` loads a set
    (the folder = the file's parent, `starterSet()` without it), the grid's footer imports a WAV into the pad picked

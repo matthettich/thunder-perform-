@@ -1,4 +1,4 @@
-From c7d70cf68c6e04fe0b04df22ecc2d7cb39a487b1 Mon Sep 17 00:00:00 2001
+From 1236865263dae1e138d6d71cd195206f86d31d3f Mon Sep 17 00:00:00 2001
 From: Buffy <noreply@codebuff.com>
 Date: Fri, 11 Dec 2026 22:15:30 +0000
 Subject: [PATCH] live: a pad starts on a host frame (thunder_live_pad_start)
@@ -25,9 +25,9 @@ Co-Authored-By: Codebuff <noreply@codebuff.com>
  native/core/src/render/players.cpp   |  38 ++++++--
  native/core/src/render/players.h     |   7 +-
  native/tests/CMakeLists.txt          |   3 +
- native/tests/rt_harness.cpp          |  46 +++++++++
+ native/tests/rt_harness.cpp          |  51 +++++++++-
  native/tests/test_live_pad_start.cpp | 133 +++++++++++++++++++++++++++
- 9 files changed, 250 insertions(+), 9 deletions(-)
+ 9 files changed, 253 insertions(+), 11 deletions(-)
  create mode 100644 native/tests/test_live_pad_start.cpp
 
 diff --git a/native/core/include/thunder/live.h b/native/core/include/thunder/live.h
@@ -267,10 +267,29 @@ index 50efc23..520014f 100644
  add_test(NAME live_threads COMMAND test_live_threads)
  add_test(NAME live_step_dump COMMAND test_live_step_dump)
 diff --git a/native/tests/rt_harness.cpp b/native/tests/rt_harness.cpp
-index f38f6fd..29b1f38 100644
+index f38f6fd..45cc4a2 100644
 --- a/native/tests/rt_harness.cpp
 +++ b/native/tests/rt_harness.cpp
-@@ -716,6 +716,51 @@ static int run_live_host() {
+@@ -69,7 +69,7 @@ static void rt_violation(const char* what) {
+ }
+ struct rt_guard { rt_guard() { rt_depth++; } ~rt_guard() { rt_depth--; } };
+ 
+-static thread_local unsigned long rt_mallocs = 0;   // malloc / calloc calls outside the guard (glibc, not under ASan: U25's per-thread workspace)
++static thread_local unsigned long rt_mallocs = 0;   // malloc / calloc calls outside the guard (glibc, not under a sanitizer: U25's per-thread workspace)
+ static thread_local unsigned long rt_allocs = 0;   // operator new calls outside the guard (U33: what an event-bearing block of pump's synths allocates is counted, not forbidden)
+ void* operator new(std::size_t n) { if (rt_depth) rt_violation("operator new"); rt_allocs++; void* p = std::malloc(n ? n : 1); if (!p) std::abort(); return p; }
+ void* operator new[](std::size_t n) { if (rt_depth) rt_violation("operator new[]"); void* p = std::malloc(n ? n : 1); if (!p) std::abort(); return p; }
+@@ -82,7 +82,8 @@ void operator delete[](void* p, std::size_t) noexcept { if (rt_depth && p) rt_vi
+ 
+ // malloc / free themselves (C code, std::vector's allocator on some platforms): glibc lets us wrap them.
+ // (Not under AddressSanitizer: it brings its own malloc / free / posix_memalign, and wrapping a part of them hands its memory to glibc: "free(): invalid size". The operator new / delete guards above stay.)
+-#if defined(__GLIBC__) && !defined(__SANITIZE_ADDRESS__)
++#if defined(__GLIBC__) && !defined(__SANITIZE_ADDRESS__) && !defined(__SANITIZE_THREAD__)
++// (ThreadSanitizer too: its malloc is an interceptor of its own, so a `free` that calls __libc_free hands it glibc's bookkeeping and the run dies at startup, before main.)
+ extern "C" {
+ void* __libc_malloc(size_t); void* __libc_calloc(size_t, size_t); void* __libc_realloc(void*, size_t); void __libc_free(void*);
+ void* malloc(size_t n) { if (rt_depth) rt_violation("malloc"); rt_mallocs++; return __libc_malloc(n); }
+@@ -716,6 +717,51 @@ static int run_live_host() {
    return 0;
  }
  
@@ -322,7 +341,7 @@ index f38f6fd..29b1f38 100644
  // ---- U11: the master processor under the guard -----------------------------------------------------------------------------------------
  // All three stages (and the loudness meters) on a loud noisy signal, blocks of mixed sizes (not multiples of 128: the quantum split), settings
  // changed between blocks (stages on / off, every parameter, the limiter's look-ahead, junk values), samples outside +-64 and NaN now and then,
-@@ -1450,6 +1495,7 @@ int main(int argc, char** argv) {
+@@ -1450,6 +1496,7 @@ int main(int argc, char** argv) {
    if (int r = run_live_eng()) return r;
    if (int r = run_pads_snap()) return r;
    if (int r = run_live_host()) return r;

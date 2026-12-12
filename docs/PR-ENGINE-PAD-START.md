@@ -67,7 +67,7 @@ voice start. No struct crosses the ABI (no `size` rule needed), and no existing 
 | `core/src/render/players.h` | `Players::startPad`; `note()` takes `const Seq*` / `const Song*`. |
 | `core/src/render/players.cpp` | `startPad` builds the event and routes it through the existing `note()`; `note()` reads `seq` / `song` only when they are there. |
 | `tests/test_live_pad_start.cpp`, `tests/CMakeLists.txt` | The new test below, with the takeover, two-track and song-playing cases. |
-| `tests/rt_harness.cpp` | `run_live_pad_start`: the pad-start path under the allocation guard, with no song and with ELECTRO playing. |
+| `tests/rt_harness.cpp` | `run_live_pad_start`: the pad-start path under the allocation guard, with no song and with ELECTRO playing. The harness's own `malloc` / `free` wrapper now stays out of ThreadSanitizer builds (TSan brings its own `malloc`, and the wrapped `free` crashed the run before `main`; ASan was already excluded). |
 
 `Players::note` is private and its only caller is `Players::dispatch`, so the signature change stays inside the class.
 
@@ -106,14 +106,34 @@ Results on this machine (Linux x86-64, RelWithDebInfo, Ninja, 2 jobs):
 | `live_pads` | 47 checks, 0 failed |
 | `live_notes` | 270 checks, 0 failed |
 | `rt_harness` (the whole gate, the pad start included) | exit 0; `rt_harness --selftest` kills all 5 cases |
+| `live_pad_start` under ASan + UBSan | 63 checks, 0 failed; no report, no leak |
+| `live_pad_start` under TSan | 63 checks, 0 failed; no race |
+| `rt_harness` under ASan + UBSan | exit 0, both pad-start passes; no report, no leak |
+| `rt_harness` under TSan | exit 0, both pad-start passes; no race |
 
 The new `run_live_pad_start` part of `rt_harness` runs two passes with `process()` inside the allocation guard (any
 `new`, `malloc` or `free` there aborts the run). Pass 0 has no song and no play: 67 starts, 66 notes played (one note
 the full 64-voice pool refused, which touches nothing), 0 busy, no allocation. Pass 1 plays ELECTRO and starts pads on
 top of it: 137 starts, 275 notes played, 213 song steps, no allocation. Both passes print `no allocation in process`.
 
-Not run here: the sanitizer builds (ASan / UBSan / TSan). The allocation guard covers the audio thread, not memory
-errors; the PR's CI will be the first to say that with ASan on.
+### The sanitizer runs
+
+GCC 13, Linux x86-64, Debug, Ninja, 2 jobs. ASan + UBSan come from `-DTHUNDER_SANITIZE=ON` (UB fatal). ThreadSanitizer
+comes from `-fsanitize=thread` flags passed by hand: the repo has no TSan switch. Both binaries link their runtime
+(`libasan.so.8`, `libtsan.so.2`).
+
+- `test_live_pad_start`: exit 0 under ASan + UBSan and under TSan, 63 checks, 0 failed in both. No report of any kind.
+- `rt_harness`: exit 0 under both. The `live pad start` lines are the same as in the Release run (67 starts / 66 notes
+  and 137 starts / 275 notes / 213 steps), and ASan's LeakSanitizer found no leak at exit.
+
+The TSan run found one thing, in the harness, not in the engine. `rt_harness` wraps `malloc` and `free` to count
+allocations, and ThreadSanitizer brings its own `malloc`. The wrapped `free` gave TSan's memory to glibc, and the process
+died with SIGSEGV before `main`. The wrapper now stays out of TSan builds, as it already did for ASan. The `new` /
+`delete` guard stays in every build; only the malloc counter is off there, so a TSan run checks memory and races, and
+counts allocations only in the normal build.
+
+On this machine TSan also needs `setarch $(uname -m) -R`: without it the runtime stops with "unexpected memory mapping"
+(this kernel's ASLR). That is a run setting, not a code change.
 
 ## Not in this PR
 
