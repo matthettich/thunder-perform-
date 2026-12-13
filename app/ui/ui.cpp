@@ -377,6 +377,13 @@ void Ui::pump() {
 void Ui::frame() {
   pump();
 
+  // What the engine's pad pool refused (a clip with no file, a clip past its 256 pads): said once, in the log, where
+  // the launch lines are. A launch on such a clip is refused at the press, so this is the same story, earlier.
+  if (perform_.padError() != padErrorSaid_) {
+    padErrorSaid_ = perform_.padError();
+    if (!padErrorSaid_.empty()) note("pad: " + padErrorSaid_);
+  }
+
   ImGuiIO& io = ImGui::GetIO();
   ImGui::SetNextWindowPos(ImVec2(0, 0));
   ImGui::SetNextWindowSize(io.DisplaySize);

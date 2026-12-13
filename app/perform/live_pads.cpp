@@ -79,13 +79,19 @@ bool EnginePads::loadPads(const session::Set& set, const std::string& setFolder,
 
   const int clips = (int)set.clips.size();
   // A pad this set no longer has would keep the previous set's audio: remove it (0 frames is how the engine removes one).
-  for (int i = clips; i < 256; i++) {
+  for (int i = clips; i < kEnginePads; i++) {
     if (!hasAudio_[i]) continue;
     thunder_live_pad_set(L, i, nullptr, nullptr, 0, 1.0);
     hasAudio_[i] = false;
   }
+  // A clip past the engine's 256 pads cannot be heard at all: say which one, rather than loading the ones before it and
+  // leaving that clip to launch into silence.
+  if (clips > kEnginePads) {
+    fail("clip " + std::to_string(kEnginePads) + " and after: the engine has " + std::to_string(kEnginePads) +
+         " pads (0 .. " + std::to_string(kEnginePads - 1) + "), so this clip cannot be heard");
+  }
   loaded_ = 0;
-  for (int i = 0; i < clips && i < 256; i++) {
+  for (int i = 0; i < clips && i < kEnginePads; i++) {
     const session::Clip& clip = set.clips[(size_t)i];
     if (clip.audio.empty()) {
       // No file (a clip typed by hand, or an import that never happened): its pad must not keep an older clip's audio.

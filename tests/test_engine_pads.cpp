@@ -168,8 +168,8 @@ void offline() {
   check(silent(l, 28000, 30000), "with nothing rendered");
 }
 
-// A WAV the test writes: 16-bit PCM (mono, or stereo with `right`) or 32-bit float, at 48000 Hz. The app's reader is
-// what reads it back, so a file written here is exactly the shape an import produces.
+// A WAV the test writes: `bits` of PCM (8, 16, 24 or 32) or float (32 or 64), mono or stereo with `right`, at
+// 48000 Hz. The app's reader is what reads it back, so a file written here is exactly the shape an import produces.
 void put16(std::vector<unsigned char>& v, unsigned x) {
   v.push_back((unsigned char)(x & 0xff));
   v.push_back((unsigned char)((x >> 8) & 0xff));
@@ -177,9 +177,10 @@ void put16(std::vector<unsigned char>& v, unsigned x) {
 void put32(std::vector<unsigned char>& v, uint32_t x) {
   for (int i = 0; i < 4; i++) v.push_back((unsigned char)((x >> (8 * i)) & 0xff));
 }
-void writeWav(const std::string& path, const std::vector<float>& left, const std::vector<float>* right, bool floatSamples) {
+void writeWav(const std::string& path, const std::vector<float>& left, const std::vector<float>* right, bool floatSamples,
+              int bits) {
   const int channels = right ? 2 : 1;
-  const int bytes = floatSamples ? 4 : 2;
+  const int bytes = bits / 8;
   const uint32_t dataBytes = (uint32_t)(left.size() * (size_t)channels * (size_t)bytes);
   std::vector<unsigned char> v;
   auto tag = [&v](const char* t) { v.insert(v.end(), t, t + 4); };
@@ -193,18 +194,29 @@ void writeWav(const std::string& path, const std::vector<float>& left, const std
   put32(v, 48000);
   put32(v, 48000u * (uint32_t)channels * (uint32_t)bytes);
   put16(v, (unsigned)(channels * bytes));
-  put16(v, (unsigned)(bytes * 8));
+  put16(v, (unsigned)bits);
   tag("data");
   put32(v, dataBytes);
   for (size_t i = 0; i < left.size(); i++) {
     const float frame[2] = {left[i], right ? (*right)[i] : 0.0f};
     for (int c = 0; c < channels; c++) {
-      if (floatSamples) {
-        const unsigned char* p = (const unsigned char*)&frame[c];
+      const double s = std::max(-1.0, std::min(1.0, (double)frame[c]));
+      if (floatSamples && bits == 64) {
+        const unsigned char* p = (const unsigned char*)&s;
+        v.insert(v.end(), p, p + 8);
+      } else if (floatSamples) {
+        const float f = (float)s;
+        const unsigned char* p = (const unsigned char*)&f;
         v.insert(v.end(), p, p + 4);
+      } else if (bits == 8) {
+        v.push_back((unsigned char)(int)std::lround(s * 127.0) + 128);   // 8-bit WAV is unsigned, 128 is silence
+      } else if (bits == 16) {
+        put16(v, (unsigned)(int32_t)std::lround(s * 32767.0) & 0xffffu);
+      } else if (bits == 24) {
+        const uint32_t x = (uint32_t)(int32_t)std::lround(s * 8388607.0);
+        for (int k = 0; k < 3; k++) v.push_back((unsigned char)(x >> (8 * k)));
       } else {
-        const double s = std::max(-1.0, std::min(1.0, (double)frame[c]));
-        put16(v, (unsigned)(int)(s < 0 ? s * 32767.0 - 0.5 : s * 32767.0 + 0.5) & 0xffffu);
+        put32(v, (uint32_t)(int32_t)std::lround(s * 2147483647.0));
       }
     }
   }
@@ -220,8 +232,8 @@ void fromFiles() {
   std::filesystem::create_directories(dir / "media");
   const std::string mono = (dir / "media" / "tone.wav").string();
   const std::string stereo = (dir / "media" / "stereo.wav").string();
-  writeWav(mono, sig, nullptr, false);
-  writeWav(stereo, sig, &sig, true);
+  writeWav(mono, sig, nullptr, false, 16);
+  writeWav(stereo, sig, &sig, true, 32);
 
   // 1. The reader: the file's own frames, rate and samples, scaled the way a WAV is.
   std::vector<float> l, r;
@@ -237,8 +249,32 @@ void fromFiles() {
   check(info.channels == 2 && info.floatSamples && r.size() == sig.size(), "with both channels");
   check(std::fabs(l[500] - sig[500]) < 1e-6 && std::fabs(r[500] - sig[500]) < 1e-6, "and float samples exactly");
   l.clear(); r.clear();
-  check(!tp::session::readAudioSamples((dir / "media" / "nothing.wav").string(), &l, &r, &info, &why) && !why.empty(),
-        "a file that is not there is refused with a reason: " + why);
+  const bool noFile = !tp::session::readAudioSamples((dir / "media" / "nothing.wav").string(), &l, &r, &info, &why);
+  check(noFile && !why.empty(), "a file that is not there is refused with a reason: " + why);
+
+  // 1b. Every sample size the reader takes, one file each: 8, 24 and 32-bit PCM and 64-bit float, with the shape it
+  // says and the sample that comes back (a tolerance per size: 8 bits is coarse by nature).
+  struct Format {
+    const char* name;
+    int bits;
+    bool floatSamples;
+    double tolerance;
+  };
+  const Format formats[] = {
+      {"8-bit PCM", 8, false, 0.01}, {"24-bit PCM", 24, false, 1e-6}, {"32-bit PCM", 32, false, 1e-6}, {"64-bit float", 64, true, 1e-9}};
+  for (const Format& f : formats) {
+    const std::string p = (dir / "media" / ("fmt-" + std::to_string(f.bits) + ".wav")).string();
+    writeWav(p, sig, nullptr, f.floatSamples, f.bits);
+    std::vector<float> a, b;
+    tp::session::AudioFileInfo fi;
+    const bool read = tp::session::readAudioSamples(p, &a, &b, &fi, &why);
+    check(read, std::string(f.name) + " reads" + (why.empty() ? std::string() : ": " + why));
+    check(fi.bits == f.bits && fi.floatSamples == f.floatSamples && fi.frames == (int64_t)sig.size() && b.empty(),
+          std::string(f.name) + ": the shape it says (" + std::to_string(fi.bits) + " bits, " + std::to_string(fi.channels) + " channel)");
+    check(a.size() == sig.size() && std::fabs(a[1000] - sig[1000]) <= f.tolerance && std::fabs(a[20000] - sig[20000]) <= f.tolerance,
+          std::string(f.name) + ": its samples come back (" + std::to_string((double)a[1000]) + " vs " +
+              std::to_string((double)sig[1000]) + ")");
+  }
 
   // 2. A set whose clip is that file: the performance loads it into the engine, and a press is a sound.
   tp::HostOptions o = hostOptions();
@@ -359,10 +395,44 @@ void onTheHost() {
 
 }  // namespace
 
+// A clip past the engine's 256 pads: the performance says so, and a press on it says so instead of launching a clip
+// that can never be heard.
+void pastThePads() {
+  tp::HostOptions o = hostOptions();
+  tp::HostCore host(o);
+  tp::session::Set set;
+  set.reset(1, 1);
+  set.name = "one too many";
+  set.bpm = 400.0;
+  set.quantize = tp::session::Quantize::Sixteenth;
+  set.clips.resize((size_t)tp::perform::kEnginePads + 1);   // 257 clips: the last one is past the engine's pad pool
+  set.clips.back().name = "one too many";
+  set.clips.back().frames = 24000;
+  set.clips.back().rate = 48000;
+  tp::session::Cell cell;
+  cell.kind = tp::session::CellKind::Clip;
+  cell.clip = tp::perform::kEnginePads;
+  set.setCell(0, 0, cell);
+
+  tp::perform::Perform perform(host, set);
+  std::string why;
+  check(perform.play(&why), "the audio starts" + (why.empty() ? std::string() : ": " + why));
+  check(perform.padError().find("256 pads") != std::string::npos && perform.padError().find("clip 256") != std::string::npos,
+        "the clip past the pads is said: " + perform.padError());
+  why.clear();
+  const int64_t refused = perform.press(0, 0, &why);
+  check(refused < 0 && why.find("256 pads") != std::string::npos,
+        "and a press on it is refused (" + std::to_string(refused) + "): " + why);
+  check(!perform.trackQueued(0), "nothing is queued for a clip that cannot be heard");
+  host.stop();
+  perform.hostStopped();
+}
+
 int main() {
   offline();
   onTheHost();
   fromFiles();
+  pastThePads();
 
   std::printf("\n%s (%d failures)\n", failures ? "FAILED" : "PASS", failures);
   return failures ? 1 : 0;

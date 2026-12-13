@@ -131,6 +131,7 @@ class Ui {
   int selectedTrack_ = -1;      // the pad picked last (a press selects it): the footer imports into its clip
   int selectedScene_ = -1;
   char importPath_[512] = "";   // the footer's path field, kept between frames
+  std::string padErrorSaid_;    // the engine's pad error the log has already said ("" = none yet)
   std::string fileCheckFor_;    // the stored path the footer's file check last ran on ("" = never)
   int fileCheckState_ = 0;      // 0 = not checked, 1 = the file is there, 2 = it is gone
   bool tonePlaying_ = false;

@@ -53,7 +53,7 @@ setarch $(uname -m) -R ./build-tsan/tests/test_session_threads   # setarch: this
 
 The eleven targets are `test_tone`, `test_bridge`, `test_report` (10 checks), `test_ui` (55), `test_session` (74),
 `test_transport` (30), `test_launcher` (63), `test_session_threads` (9), `test_host_session` (37),
-`test_clip_import` (62) and `test_engine_pads` (56). None of them needs a network, a window or a real audio device: the
+`test_clip_import` (62) and `test_engine_pads` (72). None of them needs a network, a window or a real audio device: the
 ones that touch a device use the null one. TSan was re-run at `d567ba0` and is clean (9/9, 0 failures).
 
 **Where a new session should start, in order.**
@@ -74,14 +74,16 @@ ones that touch a device use the null one. TSan was re-run at `d567ba0` and is c
    `PadOutput` (one line in `app/perform/perform.cpp`): Launch and Retrigger call `thunder_live_pad_start`, Stop calls
    `thunder_live_stop_track`, `allPadsStopped` calls `thunder_live_stop`, and the host renders that engine in the same
    callback (`HostCore::setPadRender`, and the block sink now runs before the render so a start lands in its own block).
-   `tests/test_engine_pads` (56 checks) drives it frame by frame — silent up to the frame, sound on it, the legato
+   `tests/test_engine_pads` (72 checks) drives it frame by frame — silent up to the frame, sound on it, the legato
    offset inside the pad, stop_track silent 48 ms later, the stop command 50 ms — and on the null device: a press on the
    grid is a measured peak, and STOP is silence.
    **A clip plays from its file** (13 Dec): `session::readAudioSamples` reads the clip's WAV (PCM 8/16/24/32, float
    32/64, mono or stereo), and `EnginePads::loadPads` gives each clip's samples to `thunder_live_pad_set` with the
    clip's index and publishes the set once — when the engine opens and when a set is adopted, so an import is audible as
-   soon as the grid restarts. The test writes real WAVs, presses a pad on that set, and measures the peak (0.354) with
-   `notes_played 1, notes_no_pad 0`; a clip whose file is missing stays silent and says why in `Perform::padError()`.
+   soon as the grid restarts. The test writes real WAVs (8-, 16-, 24- and 32-bit PCM, 32- and 64-bit float, mono or
+   stereo), presses a pad on that set, and measures the peak (0.354) with `notes_played 1, notes_no_pad 0`; a clip whose
+   file is missing stays silent and says why in `Perform::padError()`. A clip past the engine's 256 pads is said too,
+   and a press on it is refused with the reason instead of launching silence (13 Dec).
    Two things this slice taught: the engine applies a quantum's commands before it adopts that quantum's pads (the
    performance waits at most 10 ms for the adoption before the grid starts, or the first launch is silent), and the first
    play anchors the clock after the device started (the transport is caught up to the host's frame once).

@@ -39,6 +39,11 @@ struct thunder_live;   // the engine's live host (thunder-plus/native/core/inclu
 namespace tp {
 namespace perform {
 
+// The engine's pad pool: a clip's index is its pad (thunder-plus/native/core/include/thunder/live.h,
+// THUNDER_LIVE_PADS). A clip at or past this index has no pad, so it cannot be heard; the app says so instead of
+// launching it into silence.
+constexpr int kEnginePads = 256;
+
 // One change the launcher decided on, at the frame it lands on. `frame` is a host frame: the count the audio output
 // has rendered since start(), the same timeline the engine's `at` takes.
 struct PadEvent {
@@ -108,7 +113,8 @@ class EnginePads final : public PadOutput, public PadRender {
   // pool: clip <i> becomes pad <i>, with its file's own rate, and one snapshot is published at the end
   // (thunder_live_pads_publish). A clip with no file — or one this set no longer has — has its pad removed, so a
   // swapped set never plays the previous clip's audio. False, with the first reason, when a file or the engine refused
-  // a clip; the clips that did load still play.
+  // a clip, or when a clip is past the engine's kEnginePads pads (it cannot be heard); the clips that did load still
+  // play.
   bool loadPads(const session::Set& set, const std::string& setFolder, std::string* error = nullptr);
   // The pads with audio the last loadPads() left in the engine.
   int loadedPads() const { return loaded_; }

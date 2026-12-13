@@ -353,7 +353,9 @@ run while the engine plays; the engine applies a quantum's commands before it ad
 performance waits (at most 10 ms) for the adoption before the grid starts. Two consequences, both measured: the first
 play anchors the clock after the device started, so the transport is caught up to the host's frame once (the counter
 `frameMismatches()` shows that one, and only that one); and a clip with no file, or one the engine refuses, leaves the
-grid running and silent with the reason in `Perform::padError()`. The engine PR is still a local branch of the submodule
+grid running and silent with the reason in `Perform::padError()`. A clip at or past the engine's 256 pads
+(`THUNDER_LIVE_PADS`, `perform::kEnginePads`) has no pad at all: `loadPads` reports it, `press` refuses it with the same
+reason (nothing is queued), and the UI writes it in the log once. The engine PR is still a local branch of the submodule
 (`docs/PR-ENGINE-PAD-START.md`), so the app builds against a pinned engine that does not have `thunder_live_pad_start`
 until it lands: this branch of the app is not mergeable before that one.
 

@@ -151,6 +151,15 @@ int64_t Perform::press(int track, int scene, std::string* error) {
     if (error) *error = "that cell is empty";
     return -1;
   }
+  // A clip's index is its pad in the engine, which has kEnginePads of them. A press on a later clip would launch it
+  // into silence: refuse it with the reason (the same one loadEnginePads() records for the whole set).
+  if (cell.kind == session::CellKind::Clip && (cell.clip < 0 || cell.clip >= kEnginePads)) {
+    if (error) {
+      *error = "that clip is number " + std::to_string(cell.clip) + ": the engine has only " +
+               std::to_string(kEnginePads) + " pads, so it cannot be heard";
+    }
+    return -1;
+  }
   // A press on a cell is a press on the clock: a grid whose pads wait for a separate play button feels broken, and
   // it is what a DJ expects. The press is timestamped just after, so its boundary is one on the new grid. A clock that
   // was anchored offline (anchorClock) is already running, so nothing is opened here.

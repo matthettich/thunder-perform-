@@ -157,14 +157,17 @@ Stop               at frame            ->  thunder_live_stop_track(L, track, fra
 allPadsStopped()                       ->  thunder_live_stop(L, THUNDER_LIVE_NOW)
 ```
 
-Nothing in the launcher's model, the grid or the tests' timing changes. `tests/test_engine_pads` (56 checks, PASS) drives
+Nothing in the launcher's model, the grid or the tests' timing changes. `tests/test_engine_pads` (72 checks, PASS) drives
 it frame by frame and through the app's null device: silent up to the named frame and sound on it, the legato offset
 starting inside the pad, `stop_track` silent 48 ms later, `allPadsStopped` silent 50 ms later, a clip with no pad audio
 accepted and silent (`notes_no_pad`), a clip above 255 refused and counted, and a press on the grid measured as a peak
 at the host's output with STOP as silence. The clip's audio is a pad too: the test writes real WAVs, the performance
 reads the set's files into `thunder_live_pad_set` (with the clip's index and the file's rate) and publishes the set
 once, and the press that starts the audio is the measured peak (`notes_played 1, notes_no_pad 0`); a clip whose file is
-missing stays silent with the reason in `Perform::padError()`.
+missing stays silent with the reason in `Perform::padError()`. Every sample size the reader takes is covered by a file
+of its own (8-, 16-, 24- and 32-bit PCM, 32- and 64-bit float). `THUNDER_LIVE_PADS` is the app's limit too: a clip at or
+past 256 has no pad, so the performance says so (`padError`) and refuses a press on it with the reason, instead of
+launching a clip that can never be heard.
 
 Three things this side taught us, for the app rather than for this PR: the engine's command ring has one producer, so
 the app keeps the audio thread as its only engine caller for commands (a stop from the UI is a flag the audio thread
