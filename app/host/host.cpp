@@ -169,11 +169,20 @@ void HostCore::onAudio(float* interleaved, int frames) {
   // The block's first frame on the host's timeline: what the session's clock and the engine's `at` both name. Read
   // before the counter moves, so a sink that advances a transport by `frames` stays on the same timeline as `frames()`.
   const int64_t blockStart = frames_.load(std::memory_order_relaxed);
+
+  // The session's clock comes FIRST: a launch's pad start names a frame of this block, so the engine's own render of
+  // this block has to know about it already (docs/ARCHITECTURE.md, "The session in the host"). Nothing here reads the
+  // engine's output, so the sink does not care where in the callback it runs.
+  if (BlockSink* sink = sink_.load(std::memory_order_acquire)) sink->onBlock(blockStart, frames);
+
+  // The engine whose pads the grid starts: rendered on the same frames, added to the test core's output.
+  PadRender* pads = padRender_.load(std::memory_order_acquire);
   double ss = 0.0;
   float pk = 0.0f;
   for (int done = 0; done < frames;) {
     const int n = std::min(frames - done, kScratch);
     thunder_process(core, left_.data(), right_.data(), n);
+    if (pads) pads->renderPads(blockStart + done, n, left_.data(), right_.data());
     for (int i = 0; i < n; i++) {
       const float l = left_[i], r = right_[i];
       interleaved[2 * (done + i)] = l;
@@ -190,11 +199,6 @@ void HostCore::onAudio(float* interleaved, int frames) {
   }
   frames_.fetch_add(frames, std::memory_order_relaxed);
   windowFrames_.fetch_add(frames, std::memory_order_relaxed);
-
-  // The session's clock: one block of transport and launcher, through the reading the block started at. One acquire
-  // load, and the pointer is only replaced with the audio stopped, so a callback either sees a sink that outlives it
-  // or none at all.
-  if (BlockSink* sink = sink_.load(std::memory_order_acquire)) sink->onBlock(blockStart, frames);
 }
 
 void HostCore::resetMeters() {
@@ -310,8 +314,9 @@ std::string HostCore::drain() {
 // ---- the headless proof -------------------------------------------------------------------------------------------
 // The engine pointer is read on the audio thread: that only works without a lock if the atomic is lock-free, on every
 // target this app has. If a port ever breaks that, this line is where the build says so.
-static_assert(std::atomic<thunder_core*>::is_always_lock_free,
-              "the audio thread reads the engine pointer without a lock");
+static_assert(std::atomic<thunder_core*>::is_always_lock_free && std::atomic<BlockSink*>::is_always_lock_free &&
+                  std::atomic<PadRender*>::is_always_lock_free,
+              "the audio thread reads the engine and the renderer pointers without a lock");
 
 HostCore::ToneResult HostCore::selfTest(double seconds) {
   ToneResult r;

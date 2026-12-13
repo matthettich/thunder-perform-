@@ -51,10 +51,10 @@ setarch $(uname -m) -R ./build-tsan/tests/test_session_threads   # setarch: this
 ./build/app/thunder_perform_shot --out /tmp/ui.ppm --playing --seconds 3 --size 1280 800
 ```
 
-The ten targets are `test_tone`, `test_bridge`, `test_report` (10 checks), `test_ui` (55), `test_session` (74),
-`test_transport` (30), `test_launcher` (63), `test_session_threads` (9), `test_host_session` (37) and
-`test_clip_import` (62). None of them needs a network, a window or a real audio device: the two that touch a device use
-the null one. TSan was re-run at `d567ba0` and is clean (9/9, 0 failures).
+The eleven targets are `test_tone`, `test_bridge`, `test_report` (10 checks), `test_ui` (55), `test_session` (74),
+`test_transport` (30), `test_launcher` (63), `test_session_threads` (9), `test_host_session` (37),
+`test_clip_import` (62) and `test_engine_pads` (41). None of them needs a network, a window or a real audio device: the
+ones that touch a device use the null one. TSan was re-run at `d567ba0` and is clean (9/9, 0 failures).
 
 **Where a new session should start, in order.**
 
@@ -70,6 +70,14 @@ the null one. TSan was re-run at `d567ba0` and is clean (9/9, 0 failures).
    startup, so the wrapper now stays out of TSan builds (as it already did for ASan). It is a local branch only
    (`feature/live-pad-start` in the submodule, commit `1236865`): the submodule's remote needs a token this workspace
    does not have.
+   **The app's pad output is done too** (13 Dec): `app/perform/live_pads.cpp` (`EnginePads`) is the performance's default
+   `PadOutput` (one line in `app/perform/perform.cpp`): Launch and Retrigger call `thunder_live_pad_start`, Stop calls
+   `thunder_live_stop_track`, `allPadsStopped` calls `thunder_live_stop`, and the host renders that engine in the same
+   callback (`HostCore::setPadRender`, and the block sink now runs before the render so a start lands in its own block).
+   `tests/test_engine_pads` (41 checks) drives it frame by frame — silent up to the frame, sound on it, the legato
+   offset inside the pad, stop_track silent 48 ms later, the stop command 50 ms — and on the null device: a press on the
+   grid is a measured peak, and STOP is silence. **The app branch needs the engine branch**: it calls a function that is
+   only in the submodule's local `feature/live-pad-start`, so it cannot be merged before the engine PR.
 2. **Clip import's app side — done on `phase1/clip-import-app` (`d567ba0`).** `--set FILE.tpset` loads a set
    (the folder = the file's parent, `starterSet()` without it), the grid's footer imports a WAV into the pad picked
    last and shows why a file is refused, and decision 26 answers who re-checks a stored file. What is left of this
@@ -107,7 +115,7 @@ looks like a bug the first time:
 | Phase | Content | Percent complete | State |
 |---|---|---|---|
 | 0 | Repo reset, submodule, architecture doc, native UI, CI, test tone on 3 platforms | **100%** (review pending) | Reset, submodule, native app (Dear ImGui, no web view), tests and CI are pushed and CI is green on Linux/Windows/macOS; the tone is measured on Linux, the Windows and Mac apps pass their own self-test in CI, the phone needs the Fold |
-| 1 | Grid, scenes, launch quantization, mixer, crossfader, audio clips | **45%** | `phase1/session-core` + `phase1/host-session`: the set model and `.tpset`, the transport, the launch scheduler and the grid, all on the audio clock with exact-frame tests and a pad seam for the engine. `phase1/clip-import`: a clip's length read from a real audio file (decision 25). `phase1/clip-import-app`: the app opens a `.tpset` and imports a WAV into the pad picked last (decision 26). A clip is not audible yet (engine PR, decision 19); a native file dialog / Android SAF, a set Save action, the mixer and the Fold's touch input are next |
+| 1 | Grid, scenes, launch quantization, mixer, crossfader, audio clips | **50%** | `phase1/session-core` + `phase1/host-session`: the set model and `.tpset`, the transport, the launch scheduler and the grid, all on the audio clock with exact-frame tests and a pad seam for the engine. `phase1/clip-import`: a clip's length read from a real audio file (decision 25). `phase1/clip-import-app`: the app opens a `.tpset` and imports a WAV into the pad picked last (decision 26). The grid's pads start pads in the engine (13 Dec, `EnginePads`), but a clip is still not audible: its audio is not loaded into the engine's pad pool yet, so a launch is a silent note the engine counts. A native file dialog / Android SAF, a set Save action, the clip audio into the engine's pads, the mixer and the Fold's touch input are next |
 | 2 | Stretch, tempo detection, warp markers, clip editor | 0% | — |
 | 3 | DJ EQ/filter, sends/returns, FX, cue output | 0% | — |
 | 4 | MIDI Learn, controller profiles | 0% | — |

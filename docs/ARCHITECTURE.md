@@ -147,7 +147,8 @@ app/ui  →  app/perform (set · transport · launcher · pad events)  →  app/
                                                                 ↘  app/session (model, timing)
 ```
 
-One block, in this order, on the audio thread — and nothing in it allocates, locks, waits, logs or touches a file:
+One block, in this order, on the audio thread — and nothing in it allocates, locks, waits, logs or touches a file. The
+host calls the sink before it renders the block: the launcher's events name frames of the block being rendered.
 
 1. `now = transport.now()`: the clock the block **starts** at. This reading, not the one after the advance, is what
    the press queue and the launcher's loop-restart check both assume.
@@ -163,11 +164,25 @@ device counts from zero again, so a block **behind** the clock re-anchors the tr
 it up to the block's frame) instead of scheduling launches into frames the engine has already passed; a block ahead of
 the clock is only a lagging clock and is left to the next one.
 
-**The pads are a seam.** `PadOutput` is where the engine's scheduled pad start goes (`docs/DECISIONS.md` item 19):
-the app runs `NullPads`, which counts the events and does nothing else, and a test runs a recorder and asserts the
-frames (96000 for a bar line at 120 BPM; 192000 for a 96000-frame loop's restart, reported as a `Retrigger`). When
-that engine PR lands, the implementation is one class and one line in `app/perform/perform.cpp`; nothing in the UI or
-the session changes.
+**The pads go to the engine.** `PadOutput` is where the engine's scheduled pad start goes (`docs/DECISIONS.md` item
+19), and the app's own is `EnginePads` (`app/perform/live_pads.cpp`): Launch and Retrigger are
+`thunder_live_pad_start(track, clip, frame, offset)`, Stop is `thunder_live_stop_track(track, frame)`, and the engine is
+rendered by the host's callback through `HostCore::setPadRender` on the same frames, mixed with the test core's output.
+It is the performance's default pad output (one line in `app/perform/perform.cpp`), opened at the device's rate when the
+clock is anchored; a shell or a test can pass another one instead, and a test runs a recorder and asserts the frames
+(96000 for a bar line at 120 BPM; 192000 for a 96000-frame loop's restart, reported as a `Retrigger`). `NullPads` is the
+silent one, still there for a caller that wants the grid with no engine.
+
+**The block sink runs first.** The host calls `BlockSink::onBlock` BEFORE it renders the block, so a launch's pad start
+names a frame of the block the engine is about to render and is applied inside it; the sink reads no engine output, so
+its order does not matter to anything else. `renderPads` is the engine's audio, called per scratch chunk with the
+block's frames, added to the test core's output.
+
+The engine's command ring has one producer, and in this app it is the audio thread: `allPadsStopped` from the UI thread
+is a flag the audio thread empties at its next block (or a direct call when the audio is not running). The pads' audio
+is published into the engine while the audio is stopped, which is how a set is swapped anyway (`Perform::setSet`).
+The clip's audio is not loaded into the engine yet: a launch starts a pad that has no samples, so the timing is real and
+the sound is silent until clip import publishes the pads (`stats.notes_no_pad` counts them).
 
 **What the grid draws** is the launcher's published state, at most one block old: a pad reads queued from the press
 queue (on the pressing thread, the same thread that draws) and playing from the atomics `advance()` publishes. The

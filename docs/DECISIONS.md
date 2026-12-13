@@ -343,6 +343,13 @@ show, and phase 1's gate is met with exact-length loops — the test clips are w
 phase 2's stretch, and when it arrives this decision does not change: the loop still restarts at its own end, the end
 just lands where the warp markers say.
 
+**Built** (pads, 13 Dec): `EnginePads` in `app/perform/live_pads.cpp` is the performance's default pad output, one line
+in `app/perform/perform.cpp`; `tests/test_engine_pads` drives it frame by frame and through the null device. The engine's
+command ring has one producer, and it is the audio thread: `allPadsStopped` is a flag the audio thread empties, and a
+pad's audio is published with the audio stopped (as a set swap already requires). The engine PR is still a local branch
+of the submodule (`docs/PR-ENGINE-PAD-START.md`), so the app builds against a pinned engine that does not have
+`thunder_live_pad_start` until it lands: this branch of the app is not mergeable before that one.
+
 **Built** in `03f8b00` on `phase1/session-core`: `Clip::loop` (default true) and `.tpset` `"loop"`, written and read
 with that default, so a set saved before the field existed loads as a loop and version 1 needs no migration. The
 launcher schedules the restart as a `Retrigger` at a frame fixed to the clip's length — a tempo change does not retime
@@ -355,13 +362,15 @@ both ways and its default for a set that has none.
 ## 24. The performance owns the clock, and the pads are a seam until the engine has a scheduled start
 
 **Decision.** A new layer, `app/perform` (`tp_perform`), owns the set, the transport and the launcher, and it is the
-only thing the window presses. The host gains a `BlockSink`: one call per device callback, after the engine has
-rendered, with the block's first frame on the host's timeline. The performance is that sink — it takes
-`transport.now()` before advancing, advances the transport, advances the launcher, and hands every event to a
-`PadOutput` as a `PadEvent` (kind, track, clip, frame, offset). `PadOutput` is where the engine's scheduled pad start
-goes (item 19): the app runs `NullPads`, which counts them, and a test runs a recorder that asserts the exact frames.
-The audio thread never touches the engine, a lock or the allocator. The events also go into a fixed 512-event ring the
-UI drains for the log, so a launch that is counted is also visible.
+only thing the window presses. The host gains a `BlockSink`: one call per device callback, before the engine renders,
+with the block's first frame on the host's timeline. The performance is that sink — it takes `transport.now()` before
+advancing, advances the transport, advances the launcher, and hands every event to a `PadOutput` as a `PadEvent`
+(kind, track, clip, frame, offset). `PadOutput` is where the engine's scheduled pad start goes (item 19): the app's own
+is `EnginePads` (`app/perform/live_pads.cpp`), which turns a launch into `thunder_live_pad_start` and a stop into
+`thunder_live_stop_track`, and the host renders that engine in the same callback (`PadRender`); a test runs a recorder
+that asserts the exact frames. Nothing on this path allocates or locks: a pad event is one command into the engine's
+ring. The events also go into a fixed 512-event ring the UI drains for the log, so a launch that is counted is also
+visible.
 
 Two smaller calls live in the same place:
 

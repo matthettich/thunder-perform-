@@ -147,12 +147,24 @@ On this machine TSan also needs `setarch $(uname -m) -R`: without it the runtime
 ## How a clip launcher plugs in
 
 Thunder Perform already carries the frame and the legato offset for every launch (`perform::PadEvent`), and it has one
-seam for the engine: `PadOutput::padEvent`. This PR is what that seam was waiting for. Its implementation is one class
-over the engine and one line in `app/perform/perform.cpp`:
+seam for the engine: `PadOutput::padEvent`. This PR is what that seam was waiting for. **Its app side is written and
+tested on top of this branch** (`app/perform/live_pads.cpp`, class `EnginePads`, one line in
+`app/perform/perform.cpp`):
 
 ```
-Launch   at (frame, offset)  ->  thunder_live_pad_start(L, track, pad, frame, offset)
-Stop     at frame            ->  thunder_live_stop_track(L, track, frame)
+Launch, Retrigger  at (frame, offset)  ->  thunder_live_pad_start(L, track, pad, frame, offset)
+Stop               at frame            ->  thunder_live_stop_track(L, track, frame)
+allPadsStopped()                       ->  thunder_live_stop(L, THUNDER_LIVE_NOW)
 ```
 
-Nothing in the launcher's model, the grid or the tests' timing changes.
+Nothing in the launcher's model, the grid or the tests' timing changes. `tests/test_engine_pads` (41 checks, PASS) drives
+it frame by frame and through the app's null device: silent up to the named frame and sound on it, the legato offset
+starting inside the pad, `stop_track` silent 48 ms later, `allPadsStopped` silent 50 ms later, a clip with no pad audio
+accepted and silent (`notes_no_pad`), a clip above 255 refused and counted, and a press on the grid measured as a peak
+at the host's output with STOP as silence.
+
+Two things this side taught us, for the app rather than for this PR: the engine's command ring has one producer, so the
+app keeps the audio thread as its only engine caller (a stop from the UI is a flag the audio thread empties; a pad's
+audio is published with the audio stopped), and the host calls its block sink **before** it renders, so a start names a
+frame of the block the engine is about to render. Measured on this branch: `stop_track`'s kill ends 48 ms after its
+frame, the stop command's release ends 50 ms after it — both are silence.

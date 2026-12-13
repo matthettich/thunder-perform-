@@ -13,9 +13,11 @@ static_assert((Perform::kPadRing & kRingMask) == 0, "the pad ring must be a powe
 }  // namespace
 
 Perform::Perform(HostCore& host, session::Set set, PadOutput* pads)
-    : host_(host), transport_(), launcher_(set), wantedBpm_(set.bpm) {
+    : host_(host), transport_(), launcher_(set), enginePads_(host), wantedBpm_(set.bpm) {
+  // The app's pad output is the engine (decision 19): a launch starts a pad on its frame. A shell or a test may hand
+  // over another one instead (the tests' recorder), and the engine is then never made.
   if (pads) pads_ = pads;
-  else pads_ = &nullPads_;
+  else pads_ = &enginePads_;
   // A rate and a tempo to be usable before the first block; play() anchors the clock to the device's real rate.
   transport_.init(48000, set.bpm);
   host_.setBlockSink(this);
@@ -63,7 +65,11 @@ bool Perform::saveSet(const std::string& path, std::string* error) const {
 // ---- transport -----------------------------------------------------------------------------------------------------
 
 void Perform::syncClock(double bpm) {
-  transport_.init(host_.sampleRate() > 0 ? host_.sampleRate() : 48000, bpm);
+  const int rate = host_.sampleRate() > 0 ? host_.sampleRate() : 48000;
+  transport_.init(rate, bpm);
+  // The engine the pads start on, at the device's rate. A refusal is counted by the pad output itself, never fatal:
+  // the grid keeps its clock and the launches stay silent.
+  if (pads_ == &enginePads_) enginePads_.open(rate);
   clockReady_.store(true, std::memory_order_release);
 }
 
@@ -85,7 +91,9 @@ void Perform::stop() {
 }
 
 void Perform::anchorClock(int sampleRate, double bpm) {
-  transport_.init(sampleRate > 0 ? sampleRate : 48000, bpm);
+  const int rate = sampleRate > 0 ? sampleRate : 48000;
+  transport_.init(rate, bpm);
+  if (pads_ == &enginePads_) enginePads_.open(rate);
   wantedBpm_ = transport_.bpm();
   clockReady_.store(true, std::memory_order_release);
   transport_.start();

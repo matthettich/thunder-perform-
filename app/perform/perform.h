@@ -12,11 +12,11 @@
 //   * a set is swapped on the control thread with the audio stopped (setSet/loadSet stop the device first), because
 //     Launcher::setSet copies the set and clears the queue.
 //
-// The pad events are the one place the engine is told what to play. Today they go to a `PadOutput`, which is the
-// scheduled pad start of docs/DECISIONS.md item 19: the engine's PR that has not landed yet, so the app runs
-// `NullPads` and the grid's launches are exact but silent. A test installs a recorder instead, which is what proves
-// the timing end to end. A `Retrigger` restarts the pad the track already has; it is never a second `Launch`
-// (decision 20).
+// The pad events are the one place the engine is told what to play. They go to a `PadOutput`, and the app's own is
+// `EnginePads`: the scheduled pad start of docs/DECISIONS.md item 19 — a launch or a retrigger as
+// thunder_live_pad_start on its frame, a stop as thunder_live_stop_track — with the engine rendered in the host's own
+// callback on the same frames. A test installs a recorder instead, which is what proves the timing end to end. A
+// `Retrigger` restarts the pad the track already has; it is never a second `Launch` (decision 20).
 //
 // The audio host is the app's own (app/host): no engine call happens here. `engineFrame` and the session's frame are
 // the same number — the count of frames the output has rendered since start() — which is the timeline the engine's
@@ -27,11 +27,14 @@
 #include <atomic>
 #include <cstdint>
 #include <string>
+#include <vector>
 
 #include "host.h"
 #include "launcher.h"
 #include "session.h"
 #include "transport.h"
+
+struct thunder_live;   // the engine's live host (thunder-plus/native/core/include/thunder/live.h)
 
 namespace tp {
 namespace perform {
@@ -56,16 +59,82 @@ class PadOutput {
   virtual void allPadsStopped() {}
 };
 
-// Counts and records nothing: what the app runs until the engine's pad start lands.
+// Counts and records nothing: the seam with no engine, for a test or a shell that wants the grid silent.
 class NullPads final : public PadOutput {
  public:
   void padEvent(const PadEvent&) override {}
 };
 
+// The app's pad output: the engine's live host (thunder_live) at the device's rate, started by the launcher's events and
+// rendered in the host's callback on the same frames.
+//
+//   Launch, Retrigger  ->  thunder_live_pad_start(L, track, clip, frame, offset)   (the clip's index is the engine's pad)
+//   Stop               ->  thunder_live_stop_track(L, track, frame)
+//   allPadsStopped()   ->  thunder_live_stop(L, THUNDER_LIVE_NOW)                    (control thread)
+//
+// open() is the only call that allocates (the engine's voices and mixer): it is a control-thread call, made when the
+// clock is anchored to the device's rate. Every event after it is one command into the engine's ring — no allocation,
+// no lock, no wait — and renderPads() is the engine's audio, mixed into the host's block.
+//
+// The engine's command ring has ONE producer, and here it is the audio thread: the pad events, and the stop that the UI
+// asks for (allPadsStopped is a flag the audio thread empties at its next block, or a direct call when the audio is not
+// running). So the pads' audio and a song may be published into the engine from the UI thread only while the audio is
+// stopped — which is how this app already swaps a set (Perform::setSet).
+//
+// The clip's audio is not in the engine yet: a clip has no pad until the import path publishes its samples
+// (thunder_live_pad_set + thunder_live_pads_publish). A launch therefore starts a pad with no audio, which the engine
+// takes as a silent note and counts (stats.notes_no_pad). The timing is real now; the sound arrives with the pad audio.
+class EnginePads final : public PadOutput, public PadRender {
+ public:
+  explicit EnginePads(HostCore& host);
+  ~EnginePads() override;
+  EnginePads(const EnginePads&) = delete;
+  EnginePads& operator=(const EnginePads&) = delete;
+
+  // Control thread, with the audio stopped or before it starts: makes the engine at `sampleRate` (0: 48000) and
+  // registers this as the host's pad renderer. True for the rate it already runs at. False (with `error`) when it
+  // cannot be made, or when it runs at another rate (the audio has to stop first). A refused open is not fatal: every
+  // pad event is then counted as refused and the grid stays silent.
+  bool open(int sampleRate, std::string* error = nullptr);
+  // Control thread, audio stopped: unregisters and frees the engine (the destructor does it too).
+  void close();
+  bool ready() const { return live_ != nullptr; }
+  int sampleRate() const { return rate_; }
+  // The engine handle, for what the app loads into it (the pads of a clip, its kit). Control thread; null until open().
+  thunder_live* engine() const { return live_; }
+
+  // ---- PadOutput (the AUDIO thread) ------------------------------------------------------------------------------
+  void padEvent(const PadEvent& event) override;
+  void allPadsStopped() override;
+
+  // ---- PadRender (the AUDIO thread) ------------------------------------------------------------------------------
+  void renderPads(int64_t blockStart, int frames, float* left, float* right) override;
+
+  // What the engine answered since open(): the starts and stops it took, and the events it refused (E_ARG: a clip that
+  // is not a pad, a bad frame; E_BUSY: its command ring was full; or no engine at all).
+  uint64_t starts() const { return starts_.load(std::memory_order_relaxed); }
+  uint64_t stops() const { return stops_.load(std::memory_order_relaxed); }
+  uint64_t refused() const { return refused_.load(std::memory_order_relaxed); }
+
+ private:
+  // Frames one thunder_live_process call takes: a longer block is cut into these, with its own frames.
+  static constexpr int kMaxBlock = 1024;
+
+  HostCore& host_;
+  thunder_live* live_ = nullptr;
+  int rate_ = 0;
+  std::vector<float> left_, right_;   // the engine's own buffers, sized in open(): nothing is allocated after it
+  std::atomic<bool> stopAll_{false};  // the UI asked for it: the audio thread's next block stops the engine's voices
+  std::atomic<uint64_t> starts_{0};
+  std::atomic<uint64_t> stops_{0};
+  std::atomic<uint64_t> refused_{0};
+};
+
 class Perform final : private BlockSink {
  public:
-  // `pads` may be null (NullPads). The host is not started here: call play(), or let the first press start it. The
-  // sink is installed now and removed in the destructor, which stops the audio first.
+  // `pads` may be null: the performance then runs the engine's own pads (EnginePads), which is what the app does. The
+  // host is not started here: call play(), or let the first press start it. The sink is installed now and removed in the
+  // destructor, which stops the audio first.
   Perform(HostCore& host, session::Set set, PadOutput* pads = nullptr);
   ~Perform() override;
   Perform(const Perform&) = delete;
@@ -119,6 +188,10 @@ class Perform final : private BlockSink {
   bool trackQueued(int track) const { return launcher_.queued(track); }
   int queuedClip(int track) const { return launcher_.queuedClip(track); }
 
+  // The engine the grid's pads start, or null when a shell or a test passed another PadOutput. Control thread: its
+  // engine handle is where a clip's audio goes.
+  EnginePads* enginePads() { return pads_ == &enginePads_ ? &enginePads_ : nullptr; }
+
   // ---- what the audio thread decided, drained by the UI ---------------------------------------------------------
   // Copies up to `capacity` events into `out` in frame order, oldest first; the rest wait for the next call. The UI
   // logs them today; the engine's pad start will be fed by the same events.
@@ -145,7 +218,7 @@ class Perform final : private BlockSink {
   session::Transport transport_;
   session::Launcher launcher_;
   PadOutput* pads_ = nullptr;
-  NullPads nullPads_;
+  EnginePads enginePads_;
 
   // The clock is only meaningful while the transport has been anchored to the device's rate: hostStopped() clears
   // it, and nothing advances until the next play() re-anchors it.

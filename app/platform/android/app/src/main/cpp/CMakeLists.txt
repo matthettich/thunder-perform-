@@ -25,6 +25,7 @@ add_library(thunderperform SHARED
   main_android.cpp
   "${REPO}/app/ui/ui.cpp"
   "${REPO}/app/perform/perform.cpp"
+  "${REPO}/app/perform/live_pads.cpp"
   "${REPO}/app/session/json.cpp"
   "${REPO}/app/session/session.cpp"
   "${REPO}/app/session/launcher.cpp"

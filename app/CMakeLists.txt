@@ -73,9 +73,9 @@ tp_warnings(tp_session)
 # ---- The performance: the session on the host's clock ------------------------------------------------------------
 # The layer the grid presses. It owns the transport and the launcher, is the host's BlockSink (one session block per
 # audio callback) and hands each event to a PadOutput, which is the engine's scheduled pad start (docs/DECISIONS.md
-# item 19). It links the host (the device and the block) and the session (the model and the timing); the UI links this
-# and nothing lower.
-add_library(tp_perform STATIC perform/perform.cpp)
+# item 19): perform/live_pads.cpp is that output over the engine's live host, which the same callback renders. It links
+# the host (the device and the block) and the session (the model and the timing); the UI links this and nothing lower.
+add_library(tp_perform STATIC perform/perform.cpp perform/live_pads.cpp)
 target_include_directories(tp_perform PUBLIC perform)
 target_link_libraries(tp_perform PUBLIC tp_host tp_session)
 target_compile_features(tp_perform PUBLIC cxx_std_17)

@@ -28,6 +28,11 @@ target_link_libraries(test_clip_import PRIVATE tp_session)
 tp_test(test_host_session)
 target_link_libraries(test_host_session PRIVATE tp_perform)
 
+# The app's pad output on the engine (decision 19): a launch is a pad start on its frame, a stop is stop_track, and the
+# engine's audio comes back through the host's callback.
+tp_test(test_engine_pads)
+target_link_libraries(test_engine_pads PRIVATE tp_perform)
+
 # The session core's thread contract: the UI thread presses while the audio thread advances. It links the session only
 # (no engine, no device), so the ThreadSanitizer build can run it on its own: -DTP_TSAN=ON, then this target.
 add_executable(test_session_threads test_session_threads.cpp)
