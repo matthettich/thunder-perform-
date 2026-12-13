@@ -12,10 +12,13 @@ columns: volume and pan per track, `M` (mute, the skin's pink kill), `S` (solo, 
 for the mixer), the crossfader side (`-`/`A`/`B`, one cycled button), then the crossfader across the whole band with
 its curve beside it. The values are `session::MixerState`'s, in `app/session/mixer.h` — atomics, so a fader drag never
 stops the device — and the gain rules (mute, solo, the crossfader's law at the set's curve, a track's side) live in
-the same class, where phase 3's engine call will read them (decision 28). `tests/test_ui` drives the band with real
-mouse presses aimed at `Ui::mixBox()`, the same way the grid's section aims at `Ui::cellBox()`: 22 checks, from a
-click on a fader's end to what a save writes. `ctest` 10/10 on Linux, the TSan run and the comma-locale run green;
-the shot tool renders it at 1280x800 and at the Fold's 344-wide cover (`docs/images/ui-mixer.png`).
+the same class, where phase 3's engine call will read them (decision 28). Every fader draws its number beside it — 224, a pan of 128, the crossfader's percent — because a
+slider alone on a strip that narrow says nothing about where it sits. The set's state row carries **SAVE**, which
+writes the open set back to the `.tpset` it came from with the faders in it, and says why when there is no set file to
+write. `tests/test_ui` drives the band and SAVE with real mouse presses aimed at `Ui::mixBox()` and `Ui::saveBox()`,
+the same way the grid's section aims at `Ui::cellBox()`: 32 checks, from a click on a fader's end to the file a SAVE
+leaves on disk. `ctest` 10/10 on Linux, the TSan run and the comma-locale run green; the shot tool renders it at
+1280x800 and at the Fold's 344-wide cover (`docs/images/ui-mixer.png`).
 
 **The skin (this branch, `phase1/idm-pg-skin`).** The whole UI now wears Thunder Plus's IDM Pink & Green skin
 (`data-skin="idmpg"`): paper `#e9e8e3`, panels `#f2f1ec`/`#dddcd5`, ink `#141414`, pink `#ff2d8a` for playing/hot and
@@ -42,7 +45,7 @@ new off `dev`; `phase1/host-session`, `phase1/clip-import`, `phase1/clip-import-
 
 | Commit | Branch | What it settled |
 |---|---|---|
-| the tip | `phase1/mixer-crossfader` | The mixer band (decision 28): `session::MixerState` in `app/session/mixer.h` (per-track volume, pan, mute, solo, crossfader side, plus the crossfader and its curve, all atomics), `Perform::mixer()`, `saveSet` writing the faders, the import carrying them across its swap, `Ui::mixBox()` and the band itself. `tests/test_ui` presses each control with real mouse input and checks the gain rules and the saved file. |
+| the tip | `phase1/mixer-crossfader` | The mixer band (decision 28): `session::MixerState` in `app/session/mixer.h` (per-track volume, pan, mute, solo, crossfader side, plus the crossfader and its curve, all atomics), `Perform::mixer()`, `saveSet` writing the faders, the import carrying them across its swap, `Ui::mixBox()` and the band itself — each fader with its number drawn beside it. Then SAVE on the set's state row (`Ui::saveSet`/`saveOpenSet`, `Ui::saveBox()`): the `.tpset` the set came from is remembered by `loadSet`, and with none the button says so and writes nothing. `tests/test_ui` presses each control with real mouse input, checks the gain rules, moves a fader and presses SAVE, then reads the file back. |
 | `d567ba0` | `phase1/clip-import-app` | The app's side of clip import (decision 26): `--set FILE.tpset` in the dev harness, the shot tool and both desktop shells (`Perform::loadSet`, the folder = the file's parent, `starterSet()` without it), and the grid's footer — a path field that imports a WAV into the pad picked last through `importClipAudio()` and shows why a file is refused. The footer re-checks a stored file once per selection or stored-path change, never per frame and never on the audio path. `tests/test_clip_import` covers `setFolderFor()`/`resolveSetPath()`; `tests/test_ui` writes a real WAV and `.tpset` and drives load → pick → import → refusals. |
 | `57258e7` | `phase1/clip-import` | A clip's length comes from its file (decision 25): `app/session/audiofile.{h,cpp}` reads a WAV's RIFF/WAVE header — frames, rate, channels, bits, float or PCM — with no decode and no samples, and `importClipAudio()` writes those onto a clip and stores its path through `setRelativePath()` (relative to the set's folder inside it, forward slashes, unchanged outside). PCM 8/16/24/32, float 32/64 and `WAVE_FORMAT_EXTENSIBLE`, chunks in any order; a compressed codec, a streamed file with no length, a file cut short, a data chunk that is not whole frames, no channels and a rate outside `kMinRate..kMaxRate` are refused with a reason, and a refused file leaves the clip untouched. `tests/test_clip_import` writes the WAVs itself. |
 | `6f8d19d` | `phase1/host-session` | The pointer test's set holds only the pad it presses: the unused one-shot clip is gone, so the gate clip it aims at is index 0. |
@@ -121,7 +124,7 @@ looks like a bug the first time:
 | Phase | Content | Percent complete | State |
 |---|---|---|---|
 | 0 | Repo reset, submodule, architecture doc, native UI, CI, test tone on 3 platforms | **100%** (review pending) | Reset, submodule, native app (Dear ImGui, no web view), tests and CI are pushed and CI is green on Linux/Windows/macOS; the tone is measured on Linux, the Windows and Mac apps pass their own self-test in CI, the phone needs the Fold |
-| 1 | Grid, scenes, launch quantization, mixer, crossfader, audio clips | **55%** | `phase1/session-core` + `phase1/host-session`: the set model and `.tpset`, the transport, the launch scheduler and the grid, all on the audio clock with exact-frame tests and a pad seam for the engine. `phase1/clip-import`: a clip's length read from a real audio file (decision 25). `phase1/clip-import-app`: the app opens a `.tpset` and imports a WAV into the pad picked last (decision 26). `phase1/mixer-crossfader`: the mixer band and `session::MixerState` — volume, pan, mute, solo, the crossfader side, the crossfader and its curve, with the gain rules in the model (decision 28). A clip is not audible yet (engine PR, decision 19); a native file dialog / Android SAF, a set Save action and the Fold's touch input are next |
+| 1 | Grid, scenes, launch quantization, mixer, crossfader, audio clips | **55%** | `phase1/session-core` + `phase1/host-session`: the set model and `.tpset`, the transport, the launch scheduler and the grid, all on the audio clock with exact-frame tests and a pad seam for the engine. `phase1/clip-import`: a clip's length read from a real audio file (decision 25). `phase1/clip-import-app`: the app opens a `.tpset` and imports a WAV into the pad picked last (decision 26). `phase1/mixer-crossfader`: the mixer band and `session::MixerState` — volume, pan, mute, solo, the crossfader side, the crossfader and its curve, with the gain rules in the model (decision 28) — every fader with its number, and SAVE writing the open set back to its `.tpset`. A clip is not audible yet (engine PR, decision 19); a native file dialog / Android SAF and the Fold's touch input are next |
 | 2 | Stretch, tempo detection, warp markers, clip editor | 0% | — |
 | 3 | DJ EQ/filter, sends/returns, FX, cue output | 0% | — |
 | 4 | MIDI Learn, controller profiles | 0% | — |
@@ -151,7 +154,10 @@ looks like a bug the first time:
   the engine's mixer in phase 3. `audible()`, `gains()` and `trackGain()` are the rules in one place; `Perform` owns
   the state, reloads it on a set swap, writes it in `saveSet` and carries it across an import's swap; `Ui::mixBox()`
   answers where each control was drawn and `tests/test_ui` presses all of them with real mouse input. The band sits
-  under the grid on its columns, so the grid's reserve now pays for it (`docs/images/ui-mixer.png`).
+  under the grid on its columns, so the grid's reserve now pays for it; each fader draws its number beside it, and the
+  set's state row carries SAVE — `loadSet` remembers the `.tpset`, `saveSet` writes it through `Perform::saveSet` (the
+  tempo and the faders included), and with no set file the button refuses with a reason instead of inventing a path
+  (`docs/images/ui-mixer.png`).
 - **`phase0/review-fixes`** (off `phase0/native-ui`). The findings of the phase 0 code review
   (`docs/REVIEW-PHASE-0-CODE.md`, on `kilo/cool-buffer-sjs` at `b8f1e8a`), acted on:
   - **Fixed.** #1 the font atlas is `points x d` device pixels once (it asked for `15 x d x d` on Windows and Android,

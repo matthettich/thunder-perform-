@@ -1,11 +1,12 @@
 // The UI's own test: the native window is built headlessly (ImGui with no renderer backend: the frames are built
 // and thrown away) and driven the way a finger would drive it — the audio starts, the tone button toggles the engine's
-// test tone, the tempo moves, the log fills, and two sections press controls with real mouse input: a position, a
+// test tone, the tempo moves, the log fills, and three sections press controls with real mouse input: a position, a
 // button down, a frame, a button up, a frame, aimed at the rectangle the UI says it drew (Ui::cellBox for a pad,
-// Ui::mixBox for a fader or a mixer button). The first of those is the grid's own click handling — the release of a
-// gate clip stopping it — which calling Perform::press cannot prove; the second is the mixer band: volume, pan, mute,
-// solo, the crossfader side and the crossfader itself, and what its gain rules answer (docs/DECISIONS.md item 28). No
-// display, no GPU, no window on a CI runner.
+// Ui::mixBox for a fader or a mixer button, Ui::saveBox for SAVE). The first of those is the grid's own click
+// handling — the release of a gate clip stopping it — which calling Perform::press cannot prove; the second is the
+// mixer band: volume, pan, mute, solo, the crossfader side and the crossfader itself, and what its gain rules answer
+// (docs/DECISIONS.md item 28); the third moves a fader and presses SAVE, then reads the `.tpset` back. No display, no
+// GPU, no window on a CI runner.
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -514,6 +515,80 @@ int main() {
     }
 
     check(!mixUi.mixBox(5, tp::ui::Ui::MixControl::Volume).valid, "a track the set has not got has no box");
+  }
+
+  // ---- SAVE: the faders reach the file the set came from
+  //
+  // The band's values are the mixer's and not the set's (decision 28), so SAVE is the control that puts them on disk.
+  // This drives it with real mouse input — a position, a button down, a frame, a button up, a frame — after moving a
+  // fader the same way, and then reads the `.tpset` back with the session's own loader: what a person would see after
+  // a restart.
+  {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    const fs::path dir = fs::temp_directory_path(ec) / "tp-ui-save-test";
+    fs::remove_all(dir, ec);
+    fs::create_directories(dir, ec);
+
+    tp::session::Set onDisk;
+    onDisk.reset(2, 1);
+    onDisk.name = "save me";
+    onDisk.bpm = 120.0;
+    tp::session::Clip clip;
+    clip.name = "one";
+    clip.frames = 48000;
+    clip.rate = 48000;
+    onDisk.addClip(0, 0, clip);
+    const std::string path = (dir / "show.tpset").string();
+    std::string why;
+    check(tp::session::saveSet(onDisk, path, &why), "the test writes a set for SAVE to write back to" +
+                                                        (why.empty() ? std::string() : ": " + why));
+
+    tp::ui::Ui saver(host);
+    ImGuiIO& in = ImGui::GetIO();
+    auto pressBox = [&](tp::ui::Ui& ui, const tp::ui::Ui::Box& box, float fracX = 0.5f, float fracY = 0.5f) {
+      if (!box.valid) return;
+      in.AddMousePosEvent(box.min.x + (box.max.x - box.min.x) * fracX,
+                          box.min.y + (box.max.y - box.min.y) * fracY);
+      frame(ui);
+      in.AddMouseButtonEvent(0, true);
+      frame(ui);
+      in.AddMouseButtonEvent(0, false);
+      frame(ui);
+    };
+
+    frame(saver);
+    check(saver.saveBox().valid, "the state row says where it drew SAVE");
+    check(saver.setPath().empty(), "a starter set has no file yet");
+    pressBox(saver, saver.saveBox());
+    check(saver.error().find("no set file") != std::string::npos,
+          "SAVE with no set file says why instead of inventing a path (" + saver.error() + ")");
+    check(!fs::exists(dir / "Untitled.tpset", ec), "and it writes nothing");
+
+    check(saver.loadSet(path, &why), "the set loads the way --set loads it" +
+                                         (why.empty() ? std::string() : ": " + why));
+    check(saver.setPath() == path, "and the app remembers the file it came from");
+
+    // The loaded set has two tracks, not four, so the strips moved: the boxes below come from a frame drawn with the
+    // new set, as a person's next look at the window would.
+    frame(saver);
+
+    // The fader moves by a real click, then SAVE is a real click, and the file is the proof.
+    pressBox(saver, saver.mixBox(0, tp::ui::Ui::MixControl::Volume), 0.4f, 0.5f);
+    const int moved = saver.perform().mixer().volume(0);
+    check(moved < tp::session::MixerState::kUnityVolume - 10,
+          "a click on the volume slider moves the track's fader (" + std::to_string(moved) + ")");
+    pressBox(saver, saver.saveBox());
+    check(saver.error().empty(), "SAVE reported no error" + (saver.error().empty() ? std::string() : ": " + saver.error()));
+
+    tp::session::Set after;
+    check(tp::session::loadSet(path, &after, &why), "the saved file reads back" +
+                                                      (why.empty() ? std::string() : ": " + why));
+    check(after.tracks[0].volume == moved,
+          "and holds the fader's value, not the one the set was opened with (" +
+              std::to_string(after.tracks[0].volume) + ")");
+
+    fs::remove_all(dir, ec);
   }
 
   tp::ui::shutdown();

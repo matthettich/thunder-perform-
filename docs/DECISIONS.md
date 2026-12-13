@@ -535,3 +535,16 @@ stale until a save or an import. Anything that reads `perform.set()` for a track
 0 .. 255 scale with 224 at unity; the engine's real curve (and its 0 dB) replaces that mapping in phase 3, and the test
 pins the linear rule so the change is a decision and not a surprise. `trackGain()` multiplies by the crossfader and
 stops there: pan, the master fader, the EQ and the sends are phase 3's, and a track's gain today is not a mix.
+
+**Adding the numbers and SAVE.** Two pieces of the band came after the first cut, and both are small decisions:
+
+- **A fader draws its number.** The strip is one column wide (about twenty points on the Fold's cover), so an ImGui
+  slider with a centred value would put its number under its own grab. The slider takes the strip minus 30 points and
+  the number is drawn beside it in the skin's ink at the small size — 0 .. 255 for volume and pan, a percent for the
+  crossfader. Nothing is read from the slider's text, so the grab can never hide the value.
+- **SAVE writes the set the app opened.** `loadSet` remembers the `.tpset` in `Ui::setPath_`; the state row's SAVE
+  calls `Perform::saveSet` on it, which is the same call that puts the tempo and the faders in the file. With no set
+  file (the starter set) the button is still there, and it writes nothing: `error()` says "no set file to save to:
+  open one with --set". Inventing a path — the working directory, the set's name — is what a person cannot see, and
+  a Save-as needs the native dialog this slice does not have (decision 26's leftover), so the honest answer is a
+  refusal with a reason.

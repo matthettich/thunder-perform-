@@ -8,8 +8,9 @@
 // Phase 1's window is the clip grid: a column per track, a row per scene, a scene launch button on the left, a stop
 // button per track underneath, the transport and the tempo above, and an import footer under the grid that takes a
 // WAV path into the clip on the pad picked last (decision 26: the stored file is re-checked there and nowhere on the
-// audio path). Under the grid is the mixer band (decision 28): volume and pan per track, mute, solo, the crossfader
-// side, then the crossfader and its curve, drawn on the grid's own columns. A press becomes
+// audio path). Under the grid is the mixer band (decision 28): volume and pan per track, each fader with its number,
+// mute, solo, the crossfader side, then the crossfader and its curve, drawn on the grid's own columns. The set's state
+// row carries SAVE, which writes the set the app opened — the faders included — back to its `.tpset`. A press becomes
 // `perform::Perform::press()`, which timestamps a launch at the moment the finger landed; the pads light from the
 // state the audio thread published (docs/ARCHITECTURE.md, "The session in the host").
 // The engine's test tone is still there, behind a small button: it is the one thing that proves the audio path end to
@@ -88,6 +89,13 @@ class Ui {
   // will not load; the set that was open stays open.
   bool loadSet(const std::string& path, std::string* error = nullptr);
   const std::string& setFolder() const { return setFolder_; }
+  // The `.tpset` the open set came from, "" for the starter set: where SAVE writes.
+  const std::string& setPath() const { return setPath_; }
+  // Writes the open set, with the mixer's live faders, to `path` (the file it came from, for the SAVE button). True on
+  // success; on failure error() has the reason and nothing on disk changes. This is Perform::saveSet, which is the only
+  // place the mixer's values are put into the set (decision 28).
+  bool saveSet(const std::string& path, std::string* error = nullptr);
+  bool saveOpenSet(std::string* error = nullptr);   // saveSet(setPath()); with no set file it says why, and writes nothing
   // The footer's IMPORT: `path` into the clip on the pad picked last (a pad press selects it). The import runs on a
   // copy of the set, which the performance then adopts (setSet: the audio stops, the grid restarts) — the launcher
   // reads the set on the audio thread, so the swap is the safe way to change a clip. The reason is in error() on
@@ -116,6 +124,8 @@ class Ui {
   // own; ask for those with any track. Where each was drawn, so a test can press it with real mouse input.
   enum class MixControl { Volume, Pan, Mute, Solo, Assign, Crossfader, Curve };
   Box mixBox(int track, MixControl which) const;
+  // Where the state row's SAVE button was drawn (the file the open set came from, written with the faders).
+  Box saveBox() const { return saveBox_; }
 
   void pump();    // host events, pad events and the meter; frame() calls it first, the tests call it themselves
   void frame();   // one frame of the whole window
@@ -145,6 +155,8 @@ class Ui {
   int selectedTrack_ = -1;      // the pad picked last (a press selects it): the footer imports into its clip
   int selectedScene_ = -1;
   char importPath_[512] = "";   // the footer's path field, kept between frames
+  std::string setPath_;          // the file the open set came from ("" for the starter set): SAVE writes here
+  Box saveBox_;                  // the state row's SAVE button, as of the last frame()
   std::string fileCheckFor_;    // the stored path the footer's file check last ran on ("" = never)
   int fileCheckState_ = 0;      // 0 = not checked, 1 = the file is there, 2 = it is gone
   bool tonePlaying_ = false;

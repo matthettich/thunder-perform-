@@ -269,6 +269,7 @@ bool Ui::loadSet(const std::string& path, std::string* error) {
   }
   // The set's own folder is what its stored audio paths are relative to; only a set that loaded may name it.
   setFolder_ = session::setFolderFor(path);
+  setPath_ = path;   // SAVE writes back here: the file a person opened is the file they save
   fileCheckFor_.clear();   // the footer's file check ran against the old set's folder
   bpm_ = perform_.bpm();   // the tempo control shows the tempo the loaded set opened at
   error_.clear();
@@ -320,6 +321,26 @@ bool Ui::importSelected(const std::string& path, std::string* error) {
   if (error) error->clear();
   return true;
 }
+
+bool Ui::saveSet(const std::string& path, std::string* error) {
+  auto fail = [&](const std::string& why) {
+    error_ = why;
+    note("save: " + why);
+    if (error) *error = why;
+    return false;
+  };
+  if (path.empty()) return fail("no set file to save to: open one with --set (nothing was written)");
+  std::string why;
+  // The performance writes the tempo, the set and the mixer's faders (decision 28); the UI only names the file.
+  if (!perform_.saveSet(path, &why)) return fail(why.empty() ? "the set did not save" : why);
+  setPath_ = path;
+  error_.clear();
+  note("saved " + path);
+  if (error) error->clear();
+  return true;
+}
+
+bool Ui::saveOpenSet(std::string* error) { return saveSet(setPath_, error); }
 
 void Ui::handleLine(const std::string& line) {
   if (line.empty()) return;
@@ -697,6 +718,11 @@ void Ui::frame() {
                   fit("MIX", gFont, smallSize, labelW).c_str());
       dl->AddText(gFont, smallSize, ImVec2(origin.x, xfadeY + (mixRowH - smallSize) * 0.5f), kMuted, "XFADE");
 
+      // Each fader keeps a number beside it: a slider alone on a strip that narrow says nothing about where it sits,
+      // and the skin has no numeric field. The number is drawn, not part of the slider, so the grab can never hide it.
+      const float readoutW = S(30);
+      const float sliderW = std::max(S(40), cellW - readoutW);
+      char number[8];
       const float buttonW = (cellW - 2.0f * gap) / 3.0f;
       for (int t = 0; t < tracks; t++) {
         const float x = left + (float)t * (cellW + gap);
@@ -704,15 +730,19 @@ void Ui::frame() {
 
         int volume = mix.volume(t);
         ImGui::SetCursorScreenPos(ImVec2(x, volY));
-        ImGui::SetNextItemWidth(cellW);
+        ImGui::SetNextItemWidth(sliderW);
         if (ImGui::SliderInt("##volume", &volume, 0, 255, "")) mix.setVolume(t, volume);
         mixBox_[(int)MixControl::Volume][(size_t)t] = rectOf(ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
+        std::snprintf(number, sizeof number, "%d", mix.volume(t));
+        dl->AddText(gFont, smallSize, ImVec2(x + sliderW + S(5), volY + (mixRowH - smallSize) * 0.5f), kInk, number);
 
         int pan = mix.pan(t);
         ImGui::SetCursorScreenPos(ImVec2(x, panY));
-        ImGui::SetNextItemWidth(cellW);
+        ImGui::SetNextItemWidth(sliderW);
         if (ImGui::SliderInt("##pan", &pan, 0, 255, "")) mix.setPan(t, pan);
         mixBox_[(int)MixControl::Pan][(size_t)t] = rectOf(ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
+        std::snprintf(number, sizeof number, "%d", mix.pan(t));
+        dl->AddText(gFont, smallSize, ImVec2(x + sliderW + S(5), panY + (mixRowH - smallSize) * 0.5f), kInk, number);
 
         // Mute is the skin's kill, so it is pink when it is on; solo is the green bus block decision 27 kept for the
         // mixer. Both are latching: a press is the whole gesture, unlike the grid's gate pads.
@@ -755,7 +785,7 @@ void Ui::frame() {
       // The crossfader, the whole band's: A on the left, B on the right, and its curve beside it. A track assigned
       // Off ignores it (MixerState::trackGain says so, in one place the engine can share).
       const float curveW = S(56);
-      const float xfadeW = std::max(S(80), spanW - curveW - gap);
+      const float xfadeW = std::max(S(80), spanW - curveW - gap - readoutW);
       int milli = (int)std::lround(mix.crossfader() * (double)session::MixerState::kFaderSteps);
       ImGui::SetCursorScreenPos(ImVec2(left, xfadeY));
       ImGui::SetNextItemWidth(xfadeW);
@@ -763,8 +793,11 @@ void Ui::frame() {
         mix.setCrossfader((double)milli / (double)session::MixerState::kFaderSteps);
       }
       mixBox_[(int)MixControl::Crossfader][0] = rectOf(ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
+      std::snprintf(number, sizeof number, "%d%%", (int)std::lround(mix.crossfader() * 100.0));
+      dl->AddText(gFont, smallSize, ImVec2(left + xfadeW + S(5), xfadeY + (mixRowH - smallSize) * 0.5f), kInk,
+                  number);
 
-      ImGui::SetCursorScreenPos(ImVec2(left + xfadeW + gap, xfadeY));
+      ImGui::SetCursorScreenPos(ImVec2(left + xfadeW + readoutW + gap, xfadeY));
       if (stateButton(curveShort(mix.crossfaderCurve()), false, kInk, kInk, ImVec2(curveW, mixRowH))) {
         const session::CrossfaderCurve next = mix.crossfaderCurve() == session::CrossfaderCurve::Smooth
                                                 ? session::CrossfaderCurve::ConstantPower
@@ -848,8 +881,21 @@ void Ui::frame() {
       ImGui::TextDisabled("audio %d Hz  ·  block %d  ·  %llu frames", host_.sampleRate(), host_.blockFrames(),
                           (unsigned long long)host_.frames());
     }
-    ImGui::TextDisabled("set %s  ·  %d tracks x %d scenes  ·  %d launches", set.name.c_str(), set.trackCount(),
-                        set.sceneCount(), (int)perform_.padEventsApplied());
+    // The set's own row: what is open, and SAVE — the one control that puts the faders into the file (decision 28). It
+    // writes the `.tpset` the set came from; a starter set has none, and the button says so instead of picking a path.
+    const float saveW = S(84);
+    char setLine[192];
+    std::snprintf(setLine, sizeof setLine, "set %s  ·  %d tracks x %d scenes  ·  %d launches%s", set.name.c_str(),
+                  set.trackCount(), set.sceneCount(), (int)perform_.padEventsApplied(),
+                  setPath_.empty() ? "  ·  no set file" : "");
+    ImGui::TextDisabled("%s", fit(setLine, gFont, bodySize, width - saveW - S(12)).c_str());
+    ImGui::SameLine(width - saveW);
+    // Short padding: the button is as tall as the text line it sits on, so the row costs no height and the label is
+    // not clipped by a frame sized under it.
+    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(S(8), S(2)));
+    if (ImGui::Button("SAVE", ImVec2(saveW, smallSize + S(6)))) saveOpenSet();
+    ImGui::PopStyleVar();
+    saveBox_ = rectOf(ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
     if (!error_.empty()) errorLine(dl, width, error_);
   }
 
