@@ -157,14 +157,20 @@ Stop               at frame            ->  thunder_live_stop_track(L, track, fra
 allPadsStopped()                       ->  thunder_live_stop(L, THUNDER_LIVE_NOW)
 ```
 
-Nothing in the launcher's model, the grid or the tests' timing changes. `tests/test_engine_pads` (41 checks, PASS) drives
+Nothing in the launcher's model, the grid or the tests' timing changes. `tests/test_engine_pads` (56 checks, PASS) drives
 it frame by frame and through the app's null device: silent up to the named frame and sound on it, the legato offset
 starting inside the pad, `stop_track` silent 48 ms later, `allPadsStopped` silent 50 ms later, a clip with no pad audio
 accepted and silent (`notes_no_pad`), a clip above 255 refused and counted, and a press on the grid measured as a peak
-at the host's output with STOP as silence.
+at the host's output with STOP as silence. The clip's audio is a pad too: the test writes real WAVs, the performance
+reads the set's files into `thunder_live_pad_set` (with the clip's index and the file's rate) and publishes the set
+once, and the press that starts the audio is the measured peak (`notes_played 1, notes_no_pad 0`); a clip whose file is
+missing stays silent with the reason in `Perform::padError()`.
 
-Two things this side taught us, for the app rather than for this PR: the engine's command ring has one producer, so the
-app keeps the audio thread as its only engine caller (a stop from the UI is a flag the audio thread empties; a pad's
-audio is published with the audio stopped), and the host calls its block sink **before** it renders, so a start names a
-frame of the block the engine is about to render. Measured on this branch: `stop_track`'s kill ends 48 ms after its
-frame, the stop command's release ends 50 ms after it — both are silence.
+Three things this side taught us, for the app rather than for this PR: the engine's command ring has one producer, so
+the app keeps the audio thread as its only engine caller for commands (a stop from the UI is a flag the audio thread
+empties; the pads' staging and publish are the control side's own path); the host calls its block sink **before** it
+renders, so a start names a frame of the block the engine is about to render; and a quantum applies its commands BEFORE
+it adopts that quantum's pads, so a pads publish and a pad start in the same quantum find the previous snapshot — the
+app waits for the adoption (at most 10 ms) before it starts the grid. If a later engine change can adopt the pads first,
+that wait goes away. Measured on this branch: `stop_track`'s kill ends 48 ms after its frame, the stop command's release
+ends 50 ms after it — both are silence.

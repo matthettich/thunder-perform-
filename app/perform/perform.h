@@ -78,12 +78,13 @@ class NullPads final : public PadOutput {
 //
 // The engine's command ring has ONE producer, and here it is the audio thread: the pad events, and the stop that the UI
 // asks for (allPadsStopped is a flag the audio thread empties at its next block, or a direct call when the audio is not
-// running). So the pads' audio and a song may be published into the engine from the UI thread only while the audio is
-// stopped — which is how this app already swaps a set (Perform::setSet).
+// running). The pads' own staging and publish are a different path — the control side stages, the audio side adopts one
+// snapshot at a quantum's top — so a clip's audio may be loaded while the engine plays, as it is on the first play.
 //
-// The clip's audio is not in the engine yet: a clip has no pad until the import path publishes its samples
-// (thunder_live_pad_set + thunder_live_pads_publish). A launch therefore starts a pad with no audio, which the engine
-// takes as a silent note and counts (stats.notes_no_pad). The timing is real now; the sound arrives with the pad audio.
+// A clip's audio reaches the engine through loadPads(): every clip's file becomes the pad with the clip's index
+// (thunder_live_pad_set with the file's own rate, then one thunder_live_pads_publish). It is a UI-thread call that reads
+// files, made when the engine opens and when a set is adopted. A clip whose file is missing plays nothing (the engine
+// counts it in stats.notes_no_pad); its launch still lands on its frame.
 class EnginePads final : public PadOutput, public PadRender {
  public:
   explicit EnginePads(HostCore& host);
@@ -102,6 +103,21 @@ class EnginePads final : public PadOutput, public PadRender {
   int sampleRate() const { return rate_; }
   // The engine handle, for what the app loads into it (the pads of a clip, its kit). Control thread; null until open().
   thunder_live* engine() const { return live_; }
+
+  // Control thread (a UI thread, never the audio thread: it reads files). Hands the set's clips to the engine's pad
+  // pool: clip <i> becomes pad <i>, with its file's own rate, and one snapshot is published at the end
+  // (thunder_live_pads_publish). A clip with no file — or one this set no longer has — has its pad removed, so a
+  // swapped set never plays the previous clip's audio. False, with the first reason, when a file or the engine refused
+  // a clip; the clips that did load still play.
+  bool loadPads(const session::Set& set, const std::string& setFolder, std::string* error = nullptr);
+  // The pads with audio the last loadPads() left in the engine.
+  int loadedPads() const { return loaded_; }
+  // Control thread, with the audio running: waits (at most `timeoutMs`) until the audio side has adopted the pads a
+  // loadPads() published. The engine applies the quantum's commands BEFORE it adopts that quantum's pads, so a pad
+  // start queued in the same quantum as the publish would play a pad the engine does not have yet. Two quanta are
+  // waited for (one that was already in flight at the publish may not see them). False on a timeout; the engine is
+  // the same either way.
+  bool waitPadsAdopted(int timeoutMs = 50);
 
   // ---- PadOutput (the AUDIO thread) ------------------------------------------------------------------------------
   void padEvent(const PadEvent& event) override;
@@ -124,6 +140,8 @@ class EnginePads final : public PadOutput, public PadRender {
   thunder_live* live_ = nullptr;
   int rate_ = 0;
   std::vector<float> left_, right_;   // the engine's own buffers, sized in open(): nothing is allocated after it
+  bool hasAudio_[256] = {};           // the pads loadPads() gave samples to (a clip that lost its file must lose its pad)
+  int loaded_ = 0;
   std::atomic<bool> stopAll_{false};  // the UI asked for it: the audio thread's next block stops the engine's voices
   std::atomic<uint64_t> starts_{0};
   std::atomic<uint64_t> stops_{0};
@@ -192,6 +210,13 @@ class Perform final : private BlockSink {
   // engine handle is where a clip's audio goes.
   EnginePads* enginePads() { return pads_ == &enginePads_ ? &enginePads_ : nullptr; }
 
+  // The folder the open set's stored audio paths resolve against ("" when it was not loaded from a file). Setting it
+  // makes the set's clips load into the engine again, so a shell that opens a set with a folder sets it before play().
+  void setFolder(std::string folder);
+  const std::string& folder() const { return mediaFolder_; }
+  // Why the last load of the set's clips into the engine failed, "" when all of them loaded. The grid runs either way.
+  const std::string& padError() const { return padError_; }
+
   // ---- what the audio thread decided, drained by the UI ---------------------------------------------------------
   // Copies up to `capacity` events into `out` in frame order, oldest first; the rest wait for the next call. The UI
   // logs them today; the engine's pad start will be fed by the same events.
@@ -211,6 +236,7 @@ class Perform final : private BlockSink {
  private:
   void onBlock(int64_t blockStart, int frames) override { advanceBlock(blockStart, frames); }
   void syncClock(double bpm);
+  void loadEnginePads();                 // control thread: the set's clips into the engine (once the engine is open)
   void pushPad(const PadEvent& event);   // audio thread
   session::TimePoint clockNow() const { return transport_.now(); }
 
@@ -219,6 +245,9 @@ class Perform final : private BlockSink {
   session::Launcher launcher_;
   PadOutput* pads_ = nullptr;
   EnginePads enginePads_;
+  std::string mediaFolder_;   // the set's media folder: a clip's file resolves against it
+  std::string padError_;      // why the last loadEnginePads() failed ("" when it did not)
+  bool padsStale_ = true;     // the set has not been loaded into the engine yet (or the engine was opened since)
 
   // The clock is only meaningful while the transport has been anchored to the device's rate: hostStopped() clears
   // it, and nothing advances until the next play() re-anchors it.

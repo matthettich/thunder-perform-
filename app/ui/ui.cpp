@@ -191,6 +191,7 @@ void shutdown() {
 
 Ui::Ui(HostCore& host, session::Set set, std::string setFolder)
     : host_(host), perform_(host, std::move(set)), setFolder_(std::move(setFolder)) {
+  perform_.setFolder(setFolder_);   // the set's clips resolve their files against it, and load into the engine from it
   lastMeter_ = nowSeconds();
   bpm_ = perform_.bpm();
   note(perform_.playing() ? "grid: running" : "grid: press a pad or PLAY");

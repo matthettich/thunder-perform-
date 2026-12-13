@@ -53,7 +53,7 @@ setarch $(uname -m) -R ./build-tsan/tests/test_session_threads   # setarch: this
 
 The eleven targets are `test_tone`, `test_bridge`, `test_report` (10 checks), `test_ui` (55), `test_session` (74),
 `test_transport` (30), `test_launcher` (63), `test_session_threads` (9), `test_host_session` (37),
-`test_clip_import` (62) and `test_engine_pads` (41). None of them needs a network, a window or a real audio device: the
+`test_clip_import` (62) and `test_engine_pads` (56). None of them needs a network, a window or a real audio device: the
 ones that touch a device use the null one. TSan was re-run at `d567ba0` and is clean (9/9, 0 failures).
 
 **Where a new session should start, in order.**
@@ -70,13 +70,22 @@ ones that touch a device use the null one. TSan was re-run at `d567ba0` and is c
    startup, so the wrapper now stays out of TSan builds (as it already did for ASan). It is a local branch only
    (`feature/live-pad-start` in the submodule, commit `1236865`): the submodule's remote needs a token this workspace
    does not have.
-   **The app's pad output is done too** (13 Dec): `app/perform/live_pads.cpp` (`EnginePads`) is the performance's default
+   **The app's pad output is done too, and a clip is audible** (13 Dec): `app/perform/live_pads.cpp` (`EnginePads`) is the performance's default
    `PadOutput` (one line in `app/perform/perform.cpp`): Launch and Retrigger call `thunder_live_pad_start`, Stop calls
    `thunder_live_stop_track`, `allPadsStopped` calls `thunder_live_stop`, and the host renders that engine in the same
    callback (`HostCore::setPadRender`, and the block sink now runs before the render so a start lands in its own block).
-   `tests/test_engine_pads` (41 checks) drives it frame by frame — silent up to the frame, sound on it, the legato
+   `tests/test_engine_pads` (56 checks) drives it frame by frame — silent up to the frame, sound on it, the legato
    offset inside the pad, stop_track silent 48 ms later, the stop command 50 ms — and on the null device: a press on the
-   grid is a measured peak, and STOP is silence. **The app branch needs the engine branch**: it calls a function that is
+   grid is a measured peak, and STOP is silence.
+   **A clip plays from its file** (13 Dec): `session::readAudioSamples` reads the clip's WAV (PCM 8/16/24/32, float
+   32/64, mono or stereo), and `EnginePads::loadPads` gives each clip's samples to `thunder_live_pad_set` with the
+   clip's index and publishes the set once — when the engine opens and when a set is adopted, so an import is audible as
+   soon as the grid restarts. The test writes real WAVs, presses a pad on that set, and measures the peak (0.354) with
+   `notes_played 1, notes_no_pad 0`; a clip whose file is missing stays silent and says why in `Perform::padError()`.
+   Two things this slice taught: the engine applies a quantum's commands before it adopts that quantum's pads (the
+   performance waits at most 10 ms for the adoption before the grid starts, or the first launch is silent), and the first
+   play anchors the clock after the device started (the transport is caught up to the host's frame once).
+   **The app branch needs the engine branch**: it calls a function that is
    only in the submodule's local `feature/live-pad-start`, so it cannot be merged before the engine PR.
 2. **Clip import's app side — done on `phase1/clip-import-app` (`d567ba0`).** `--set FILE.tpset` loads a set
    (the folder = the file's parent, `starterSet()` without it), the grid's footer imports a WAV into the pad picked
@@ -115,7 +124,7 @@ looks like a bug the first time:
 | Phase | Content | Percent complete | State |
 |---|---|---|---|
 | 0 | Repo reset, submodule, architecture doc, native UI, CI, test tone on 3 platforms | **100%** (review pending) | Reset, submodule, native app (Dear ImGui, no web view), tests and CI are pushed and CI is green on Linux/Windows/macOS; the tone is measured on Linux, the Windows and Mac apps pass their own self-test in CI, the phone needs the Fold |
-| 1 | Grid, scenes, launch quantization, mixer, crossfader, audio clips | **50%** | `phase1/session-core` + `phase1/host-session`: the set model and `.tpset`, the transport, the launch scheduler and the grid, all on the audio clock with exact-frame tests and a pad seam for the engine. `phase1/clip-import`: a clip's length read from a real audio file (decision 25). `phase1/clip-import-app`: the app opens a `.tpset` and imports a WAV into the pad picked last (decision 26). The grid's pads start pads in the engine (13 Dec, `EnginePads`), but a clip is still not audible: its audio is not loaded into the engine's pad pool yet, so a launch is a silent note the engine counts. A native file dialog / Android SAF, a set Save action, the clip audio into the engine's pads, the mixer and the Fold's touch input are next |
+| 1 | Grid, scenes, launch quantization, mixer, crossfader, audio clips | **50%** | `phase1/session-core` + `phase1/host-session`: the set model and `.tpset`, the transport, the launch scheduler and the grid, all on the audio clock with exact-frame tests and a pad seam for the engine. `phase1/clip-import`: a clip's length read from a real audio file (decision 25). `phase1/clip-import-app`: the app opens a `.tpset` and imports a WAV into the pad picked last (decision 26). A clip is audible (13 Dec): the grid's press starts the pad and the clip's file is in the engine's pad pool, unwarped. What is missing around it: the clip's gain and the mixer, a native file dialog / Android SAF, a set Save action, the Fold's touch input and a re-load of the pads when a saved set's files changed |
 | 2 | Stretch, tempo detection, warp markers, clip editor | 0% | — |
 | 3 | DJ EQ/filter, sends/returns, FX, cue output | 0% | — |
 | 4 | MIDI Learn, controller profiles | 0% | — |
@@ -190,7 +199,7 @@ looks like a bug the first time:
   transport and the launcher and is the host's `BlockSink`: one session block per device callback, the clock taken
   before the transport advances, the launcher drained and advanced, and every event handed to a `PadOutput` as a
   `PadEvent` with the frame it lands on. `PadOutput` is where the engine's scheduled pad start goes (decision 19); the
-  app runs `NullPads` and a test runs a recorder. The window is the clip grid — a scene button per row, a pad per
+  app runs `EnginePads` (the engine, with each clip's file in its pad pool) and a test runs a recorder. The window is the clip grid — a scene button per row, a pad per
   track, a stop row, PLAY/STOP, the tempo and a launch log — drawn from the launcher's published state, with a press
   starting the transport and `session::starterSet()` as the set a session opens with. `tests/test_host_session` proves
   the wires: a mid-bar press on a bar line at frame 96000, a 96000-frame loop restarting at 192000 as a `Retrigger`, a

@@ -345,10 +345,17 @@ just lands where the warp markers say.
 
 **Built** (pads, 13 Dec): `EnginePads` in `app/perform/live_pads.cpp` is the performance's default pad output, one line
 in `app/perform/perform.cpp`; `tests/test_engine_pads` drives it frame by frame and through the null device. The engine's
-command ring has one producer, and it is the audio thread: `allPadsStopped` is a flag the audio thread empties, and a
-pad's audio is published with the audio stopped (as a set swap already requires). The engine PR is still a local branch
-of the submodule (`docs/PR-ENGINE-PAD-START.md`), so the app builds against a pinned engine that does not have
-`thunder_live_pad_start` until it lands: this branch of the app is not mergeable before that one.
+command ring has one producer, and it is the audio thread: `allPadsStopped` is a flag the audio thread empties. A clip's
+audio is a pad: `EnginePads::loadPads` reads the clip's file (`session::readAudioSamples`), hands it to
+`thunder_live_pad_set` with the clip's index and publishes the set once — when the engine opens and when a set is
+adopted. That publish is the control side's own path (the audio side adopts one snapshot at a quantum's top), so it can
+run while the engine plays; the engine applies a quantum's commands before it adopts that quantum's pads, so the
+performance waits (at most 10 ms) for the adoption before the grid starts. Two consequences, both measured: the first
+play anchors the clock after the device started, so the transport is caught up to the host's frame once (the counter
+`frameMismatches()` shows that one, and only that one); and a clip with no file, or one the engine refuses, leaves the
+grid running and silent with the reason in `Perform::padError()`. The engine PR is still a local branch of the submodule
+(`docs/PR-ENGINE-PAD-START.md`), so the app builds against a pinned engine that does not have `thunder_live_pad_start`
+until it lands: this branch of the app is not mergeable before that one.
 
 **Built** in `03f8b00` on `phase1/session-core`: `Clip::loop` (default true) and `.tpset` `"loop"`, written and read
 with that default, so a set saved before the field existed loads as a loop and version 1 needs no migration. The
@@ -366,8 +373,9 @@ only thing the window presses. The host gains a `BlockSink`: one call per device
 with the block's first frame on the host's timeline. The performance is that sink — it takes `transport.now()` before
 advancing, advances the transport, advances the launcher, and hands every event to a `PadOutput` as a `PadEvent`
 (kind, track, clip, frame, offset). `PadOutput` is where the engine's scheduled pad start goes (item 19): the app's own
-is `EnginePads` (`app/perform/live_pads.cpp`), which turns a launch into `thunder_live_pad_start` and a stop into
-`thunder_live_stop_track`, and the host renders that engine in the same callback (`PadRender`); a test runs a recorder
+is `EnginePads` (`app/perform/live_pads.cpp`), which turns a launch into `thunder_live_pad_start`, a stop into
+`thunder_live_stop_track`, loads each clip's file into the engine's pad pool, and lets the host render that engine in the
+same callback (`PadRender`); a test runs a recorder
 that asserts the exact frames. Nothing on this path allocates or locks: a pad event is one command into the engine's
 ring. The events also go into a fixed 512-event ring the UI drains for the log, so a launch that is counted is also
 visible.

@@ -1,9 +1,11 @@
 #include "audiofile.h"
 
+#include <algorithm>
 #include <cctype>
 #include <cstdio>
 #include <cstring>
 #include <fstream>
+#include <new>
 
 namespace tp {
 namespace session {
@@ -112,6 +114,7 @@ bool readAudioFileInfo(const std::string& path, AudioFileInfo* out, std::string*
   unsigned blockAlign = 0;
   unsigned bits = 0;
   uint64_t dataBytes = 0;
+  uint64_t dataAt = 0;
 
   uint64_t offset = 12;
   while (offset + 8 <= size) {
@@ -139,6 +142,7 @@ bool readAudioFileInfo(const std::string& path, AudioFileInfo* out, std::string*
       haveFmt = true;
     } else if (std::memcmp(id, "data", 4) == 0 && !haveData) {
       dataBytes = bytes;
+      dataAt = body;
       haveData = true;
       if (body + bytes > size) {
         return bad("the data chunk is longer than the file (a truncated file, or a stream written without its length)");
@@ -178,6 +182,81 @@ bool readAudioFileInfo(const std::string& path, AudioFileInfo* out, std::string*
   out->channels = (int)channels;
   out->bits = (int)bits;
   out->floatSamples = format == 3;
+  out->dataOffset = (int64_t)dataAt;
+  if (error) error->clear();
+  return true;
+}
+
+bool readAudioSamples(const std::string& path, std::vector<float>* left, std::vector<float>* right, AudioFileInfo* info,
+                      std::string* error) {
+  auto bad = [&](const std::string& why) {
+    if (error) *error = path + ": " + why;
+    return false;
+  };
+  if (!left || !right) return bad("no place to put the samples");
+  AudioFileInfo fi;
+  if (!readAudioFileInfo(path, &fi, error)) return false;
+
+  const int bytes = fi.bits / 8;
+  const int frameBytes = fi.channels * bytes;
+  const int64_t frames = fi.frames;
+  std::vector<float> l, r;
+  try {
+    l.assign((size_t)frames, 0.0f);
+    if (fi.channels > 1) r.assign((size_t)frames, 0.0f);
+  } catch (const std::bad_alloc&) {
+    return bad("out of memory for its samples (" + std::to_string(frames) + " frames)");
+  }
+  // One sample, scaled to -1 .. 1: PCM is divided by its full scale, float is copied (and clamped: the engine's
+  // pads hold audio, not numbers beyond full scale).
+  auto sample = [&](const unsigned char* p) -> float {
+    float v = 0.0f;
+    if (fi.floatSamples) {
+      if (fi.bits == 32) {
+        std::memcpy(&v, p, 4);
+      } else {
+        double d = 0.0;
+        std::memcpy(&d, p, 8);
+        v = (float)d;
+      }
+    } else if (fi.bits == 8) {
+      v = ((int)p[0] - 128) / 128.0f;
+    } else if (fi.bits == 16) {
+      v = (int16_t)(unsigned)(p[0] | ((unsigned)p[1] << 8)) / 32768.0f;
+    } else if (fi.bits == 24) {
+      int32_t s = (int32_t)((uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16));
+      if (s & 0x800000) s -= 0x1000000;
+      v = s / 8388608.0f;
+    } else {
+      int32_t s = 0;
+      std::memcpy(&s, p, 4);
+      v = s / 2147483648.0f;
+    }
+    return v > 1.0f ? 1.0f : (v < -1.0f ? -1.0f : v);
+  };
+
+  std::ifstream f(path, std::ios::binary);
+  if (!f) return bad("cannot read the file");
+  f.clear();
+  f.seekg((std::streamoff)fi.dataOffset, std::ios::beg);
+  if (!f) return bad("cannot read the data chunk");
+  const int chunkFrames = 4096;
+  std::vector<unsigned char> buf((size_t)chunkFrames * (size_t)frameBytes);
+  int64_t done = 0;
+  while (done < frames) {
+    const int want = (int)std::min<int64_t>(chunkFrames, frames - done);
+    f.read((char*)buf.data(), (std::streamsize)want * frameBytes);
+    if ((int)f.gcount() != want * frameBytes) return bad("the data chunk ends before its frames do");
+    const unsigned char* p = buf.data();
+    for (int i = 0; i < want; i++, p += frameBytes) {
+      l[(size_t)(done + i)] = sample(p);
+      if (fi.channels > 1) r[(size_t)(done + i)] = sample(p + bytes);   // more than two channels: the first two
+    }
+    done += want;
+  }
+  *left = std::move(l);
+  *right = std::move(r);
+  if (info) *info = fi;
   if (error) error->clear();
   return true;
 }

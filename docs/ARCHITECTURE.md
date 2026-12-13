@@ -161,8 +161,10 @@ The frames are host frames: the count of samples the output has rendered since `
 engine's `at` takes. `Perform::frameMismatches()` counts a block whose `blockStart` and the transport's frame
 disagreed; the two must be one number, and `tests/test_host_session` asserts it stays 0. A host that reopened its
 device counts from zero again, so a block **behind** the clock re-anchors the transport to the same zero (and catches
-it up to the block's frame) instead of scheduling launches into frames the engine has already passed; a block ahead of
-the clock is only a lagging clock and is left to the next one.
+it up to the block's frame) instead of scheduling launches into frames the engine has already passed. A block **ahead** of
+the clock is a clock that was anchored late — the first play opens the engine after the device started, which takes a
+moment — and the transport is caught up to that block's frame, once: without it every launch after a first play would
+name a frame the engine has passed. The counter shows that one catch-up and must not grow.
 
 **The pads go to the engine.** `PadOutput` is where the engine's scheduled pad start goes (`docs/DECISIONS.md` item
 19), and the app's own is `EnginePads` (`app/perform/live_pads.cpp`): Launch and Retrigger are
@@ -179,10 +181,19 @@ its order does not matter to anything else. `renderPads` is the engine's audio, 
 block's frames, added to the test core's output.
 
 The engine's command ring has one producer, and in this app it is the audio thread: `allPadsStopped` from the UI thread
-is a flag the audio thread empties at its next block (or a direct call when the audio is not running). The pads' audio
-is published into the engine while the audio is stopped, which is how a set is swapped anyway (`Perform::setSet`).
-The clip's audio is not loaded into the engine yet: a launch starts a pad that has no samples, so the timing is real and
-the sound is silent until clip import publishes the pads (`stats.notes_no_pad` counts them).
+is a flag the audio thread empties at its next block (or a direct call when the audio is not running). The pads' own
+staging and publish are the control side's (the audio side adopts one snapshot at a quantum's top), so a clip's audio
+may be published while the engine plays, and that is what the app does.
+
+**A clip's audio is loaded from its file.** `EnginePads::loadPads` reads each clip's samples
+(`session::readAudioSamples`: PCM 8/16/24/32 and float 32/64, mono or stereo), hands them to the engine's pad with the
+clip's index (`thunder_live_pad_set`, the file's own rate) and publishes the whole set once. It runs when the engine
+opens and when a set is adopted, and a clip with no file — or one the set no longer has — has its pad removed, so a
+swapped set never plays the previous clip. The engine applies a quantum's commands BEFORE it adopts that quantum's
+pads, so after a publish with the audio running the performance waits (at most 10 ms) for the adoption before the grid
+starts; otherwise the first launch would find an empty pool. A clip whose file is missing, or that the engine refuses,
+leaves the grid running and is reported by `Perform::padError()`; its launch is a silent note the engine counts
+(`stats.notes_no_pad`).
 
 **What the grid draws** is the launcher's published state, at most one block old: a pad reads queued from the press
 queue (on the pressing thread, the same thread that draws) and playing from the atomics `advance()` publishes. The

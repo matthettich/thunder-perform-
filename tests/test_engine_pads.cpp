@@ -14,12 +14,16 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <string>
 #include <thread>
 #include <vector>
 
+#include "audiofile.h"
 #include "host.h"
 #include "perform.h"
 #include "session.h"
@@ -164,6 +168,137 @@ void offline() {
   check(silent(l, 28000, 30000), "with nothing rendered");
 }
 
+// A WAV the test writes: 16-bit PCM (mono, or stereo with `right`) or 32-bit float, at 48000 Hz. The app's reader is
+// what reads it back, so a file written here is exactly the shape an import produces.
+void put16(std::vector<unsigned char>& v, unsigned x) {
+  v.push_back((unsigned char)(x & 0xff));
+  v.push_back((unsigned char)((x >> 8) & 0xff));
+}
+void put32(std::vector<unsigned char>& v, uint32_t x) {
+  for (int i = 0; i < 4; i++) v.push_back((unsigned char)((x >> (8 * i)) & 0xff));
+}
+void writeWav(const std::string& path, const std::vector<float>& left, const std::vector<float>* right, bool floatSamples) {
+  const int channels = right ? 2 : 1;
+  const int bytes = floatSamples ? 4 : 2;
+  const uint32_t dataBytes = (uint32_t)(left.size() * (size_t)channels * (size_t)bytes);
+  std::vector<unsigned char> v;
+  auto tag = [&v](const char* t) { v.insert(v.end(), t, t + 4); };
+  tag("RIFF");
+  put32(v, 36 + dataBytes);
+  tag("WAVE");
+  tag("fmt ");
+  put32(v, 16);
+  put16(v, floatSamples ? 3 : 1);
+  put16(v, (unsigned)channels);
+  put32(v, 48000);
+  put32(v, 48000u * (uint32_t)channels * (uint32_t)bytes);
+  put16(v, (unsigned)(channels * bytes));
+  put16(v, (unsigned)(bytes * 8));
+  tag("data");
+  put32(v, dataBytes);
+  for (size_t i = 0; i < left.size(); i++) {
+    const float frame[2] = {left[i], right ? (*right)[i] : 0.0f};
+    for (int c = 0; c < channels; c++) {
+      if (floatSamples) {
+        const unsigned char* p = (const unsigned char*)&frame[c];
+        v.insert(v.end(), p, p + 4);
+      } else {
+        const double s = std::max(-1.0, std::min(1.0, (double)frame[c]));
+        put16(v, (unsigned)(int)(s < 0 ? s * 32767.0 - 0.5 : s * 32767.0 + 0.5) & 0xffffu);
+      }
+    }
+  }
+  std::ofstream f(path, std::ios::binary);
+  f.write((const char*)v.data(), (std::streamsize)v.size());
+}
+
+// The clip's file, all the way to the sound: the samples come back from the reader, the performance gives them to the
+// engine when the engine opens, and a press on the grid of that set is a measured peak at the host's output.
+void fromFiles() {
+  const std::vector<float> sig = makeSignal();
+  const std::filesystem::path dir = std::filesystem::path(std::filesystem::temp_directory_path()) / "tp_engine_pads";
+  std::filesystem::create_directories(dir / "media");
+  const std::string mono = (dir / "media" / "tone.wav").string();
+  const std::string stereo = (dir / "media" / "stereo.wav").string();
+  writeWav(mono, sig, nullptr, false);
+  writeWav(stereo, sig, &sig, true);
+
+  // 1. The reader: the file's own frames, rate and samples, scaled the way a WAV is.
+  std::vector<float> l, r;
+  tp::session::AudioFileInfo info;
+  std::string why;
+  check(tp::session::readAudioSamples(mono, &l, &r, &info, &why), "a 16-bit mono WAV reads" + (why.empty() ? std::string() : ": " + why));
+  check(info.frames == (int64_t)sig.size() && info.rate == 48000 && info.channels == 1 && info.bits == 16, "it says its frames, rate and shape");
+  check(r.empty(), "a mono file has no right channel");
+  check(l.size() == sig.size() && std::fabs(l[1000] - sig[1000]) < 1e-4 && std::fabs(l[20000] - sig[20000]) < 1e-4,
+        "and its samples come back in step");
+  l.clear(); r.clear();
+  check(tp::session::readAudioSamples(stereo, &l, &r, &info, &why), "a 32-bit float stereo WAV reads" + (why.empty() ? std::string() : ": " + why));
+  check(info.channels == 2 && info.floatSamples && r.size() == sig.size(), "with both channels");
+  check(std::fabs(l[500] - sig[500]) < 1e-6 && std::fabs(r[500] - sig[500]) < 1e-6, "and float samples exactly");
+  l.clear(); r.clear();
+  check(!tp::session::readAudioSamples((dir / "media" / "nothing.wav").string(), &l, &r, &info, &why) && !why.empty(),
+        "a file that is not there is refused with a reason: " + why);
+
+  // 2. A set whose clip is that file: the performance loads it into the engine, and a press is a sound.
+  tp::HostOptions o = hostOptions();
+  tp::HostCore host(o);
+  tp::session::Set set;
+  set.reset(2, 2);
+  set.name = "from a file";
+  set.bpm = 400.0;
+  set.quantize = tp::session::Quantize::Sixteenth;
+  tp::session::Clip clip;
+  clip.name = "tone";
+  clip.audio = "media/tone.wav";   // relative to the set's folder, as an import stores it
+  clip.frames = (int64_t)sig.size();
+  clip.rate = 48000;
+  set.addClip(0, 0, clip);
+  tp::session::Clip gone = clip;
+  gone.name = "missing";
+  gone.audio = "media/missing.wav";
+  set.addClip(1, 0, gone);
+
+  tp::perform::Perform perform(host, set);
+  perform.setFolder(dir.string());
+  // The app's own path: nothing is playing yet, so the press starts the audio and opens the engine.
+  const int64_t at = perform.press(0, 0);
+  check(at >= 0, "a press on the clip's pad starts the audio and is accepted");
+  tp::perform::EnginePads* pads = perform.enginePads();
+  check(pads != nullptr && pads->loadedPads() == 1, "the clip's file is one pad in the engine (" +
+                                                       std::to_string(pads ? pads->loadedPads() : -1) + ")");
+  check(perform.padError().find("missing.wav") != std::string::npos, "and the clip with no file is said: " + perform.padError());
+  float peak = 0.0f;
+  for (int i = 0; i < 400 && peak == 0.0f; i++) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    const float p = host.takePeak();
+    if (p > peak) peak = p;
+  }
+  check(peak > 0.0f, "and the clip's audio is at the host's output (peak " + std::to_string((double)peak) + ")");
+  const thunder_live_stats st = stats(pads->engine());
+  check(st.notes_played > 0 && st.notes_no_pad == 0, "played as a note on a pad with audio (" + std::to_string(st.notes_played) +
+                                                       " played, " + std::to_string(st.notes_no_pad) + " with no pad)");
+  // The first play opens the engine while the device runs, so the clock is anchored a few blocks after the host's
+  // frame 0: that is caught up once. What must not happen is a second one, or a launch names a frame already passed.
+  const uint64_t mismatches = perform.frameMismatches();
+  std::this_thread::sleep_for(std::chrono::milliseconds(100));
+  check(mismatches <= 1, "the clock is caught up once, not every block (" + std::to_string(mismatches) + ")");
+  check(perform.frameMismatches() == mismatches, "and the host's frames and the transport's stay one timeline");
+
+  perform.stop();
+  std::this_thread::sleep_for(std::chrono::milliseconds(200));
+  host.takePeak();
+  float after = 0.0f;
+  for (int i = 0; i < 50; i++) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    const float p = host.takePeak();
+    if (p > after) after = p;
+  }
+  check(after == 0.0f, "and STOP is silence (" + std::to_string((double)after) + ")");
+  host.stop();
+  perform.hostStopped();
+}
+
 // The performance with the app's own pads, through the host's null device: a press is a sound.
 void onTheHost() {
   const std::vector<float> sig = makeSignal();
@@ -227,6 +362,7 @@ void onTheHost() {
 int main() {
   offline();
   onTheHost();
+  fromFiles();
 
   std::printf("\n%s (%d failures)\n", failures ? "FAILED" : "PASS", failures);
   return failures ? 1 : 0;

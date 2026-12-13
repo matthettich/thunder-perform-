@@ -6,8 +6,11 @@
 // frame, offset)` is exactly the event. Nothing here resamples, re-times or re-orders an event: the launcher already
 // decided the frame, and the engine takes a host frame.
 #include <algorithm>
+#include <chrono>
 #include <cstring>
+#include <thread>
 
+#include "audiofile.h"
 #include "perform.h"
 #include "thunder/live.h"
 
@@ -54,6 +57,81 @@ void EnginePads::close() {
   rate_ = 0;
   left_.clear();
   right_.clear();
+}
+
+bool EnginePads::loadPads(const session::Set& set, const std::string& setFolder, std::string* error) {
+  // A UI thread: this reads each clip's file and hands its samples to the engine. The engine's pads are staged by
+  // control calls and adopted by the audio side as one snapshot, so this may run while a song or a pad plays; nothing
+  // here touches the engine's command ring (the audio thread's one producer of it).
+  if (error) error->clear();
+  thunder_live* L = live_;
+  if (!L) {
+    if (error) *error = "the pad engine is not open";
+    return false;
+  }
+  bool ok = true;
+  auto fail = [&](const std::string& why) {
+    if (ok) {
+      ok = false;
+      if (error) *error = why;
+    }
+  };
+
+  const int clips = (int)set.clips.size();
+  // A pad this set no longer has would keep the previous set's audio: remove it (0 frames is how the engine removes one).
+  for (int i = clips; i < 256; i++) {
+    if (!hasAudio_[i]) continue;
+    thunder_live_pad_set(L, i, nullptr, nullptr, 0, 1.0);
+    hasAudio_[i] = false;
+  }
+  loaded_ = 0;
+  for (int i = 0; i < clips && i < 256; i++) {
+    const session::Clip& clip = set.clips[(size_t)i];
+    if (clip.audio.empty()) {
+      // No file (a clip typed by hand, or an import that never happened): its pad must not keep an older clip's audio.
+      if (hasAudio_[i]) {
+        thunder_live_pad_set(L, i, nullptr, nullptr, 0, 1.0);
+        hasAudio_[i] = false;
+      }
+      continue;
+    }
+    const std::string path = session::resolveSetPath(setFolder, clip.audio);
+    std::vector<float> left, right;
+    session::AudioFileInfo info;
+    std::string why;
+    if (!session::readAudioSamples(path, &left, &right, &info, &why)) {
+      fail(why.empty() ? clip.audio + ": the samples did not load" : why);
+      continue;
+    }
+    const int rc = thunder_live_pad_set(L, i, left.data(), right.empty() ? nullptr : right.data(), (int64_t)left.size(),
+                                        (double)info.rate);
+    if (rc != THUNDER_LIVE_OK) {
+      fail(clip.audio + ": the engine refused the pad (" + std::to_string(rc) + ")");
+      continue;
+    }
+    hasAudio_[i] = true;
+    loaded_++;
+  }
+  // One snapshot for the whole set: the audio side adopts it at the top of a quantum, so nothing half-loaded is heard.
+  const int rc = thunder_live_pads_publish(L);
+  if (rc != THUNDER_LIVE_OK) fail("the engine refused the pads snapshot (" + std::to_string(rc) + ")");
+  return ok;
+}
+
+bool EnginePads::waitPadsAdopted(int timeoutMs) {
+  thunder_live* L = live_;
+  if (!L) return false;
+  thunder_live_stats s;
+  std::memset(&s, 0, sizeof s);
+  s.size = (uint32_t)sizeof s;
+  if (thunder_live_stats_get(L, &s) != THUNDER_LIVE_OK) return false;
+  const uint64_t want = s.quanta + 2;   // one quantum may already have been in flight when the pads were published
+  for (int i = 0; i < timeoutMs; i++) {
+    if (s.quanta >= want) return true;
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    if (thunder_live_stats_get(L, &s) != THUNDER_LIVE_OK) return false;
+  }
+  return s.quanta >= want;
 }
 
 void EnginePads::padEvent(const PadEvent& event) {
