@@ -1,14 +1,22 @@
 # PR for `thunder-plus/native`: the scheduled pad start (decision 19)
 
-The work is on the local branch **`feature/live-pad-start`** in `thunder-plus/` (the submodule), one commit. The patch is
+The work is one commit on **`feature/live-pad-start`** in `thunder-plus/` (the submodule). The patch is
 in [`docs/patches/0001-live-a-scheduled-pad-start.patch`](patches/0001-live-a-scheduled-pad-start.patch): the submodule's
-remote wants a token this workspace does not have, so the branch could not be pushed. Apply it and push:
+remote wants a token this workspace does not have, so the branch could not be pushed.
+
+**The app pins the submodule to `6b9dc96` on `native` and needs this patch to build.** Measured on 13 Dec from a tree
+with no local engine objects (the app's `git archive` plus a shallow fetch of that pin): the pin alone fails with
+`'thunder_live_pad_start' was not declared in this scope` in `app/perform/live_pads.cpp`; with the patch the build is
+clean and `ctest` is 11/11. `cmake/engine.cmake` refuses to configure when the patch is missing and prints the command.
+
+Apply it, then push it as the PR:
 
 ```
-cd thunder-plus
-git am < ../docs/patches/0001-live-a-scheduled-pad-start.patch
-git push -u origin feature/live-pad-start        # then open the PR against `native`
+git -C thunder-plus am ../docs/patches/0001-live-a-scheduled-pad-start.patch
+git -C thunder-plus push -u origin feature/live-pad-start        # then open the PR against `native`
 ```
+
+When it lands, the patch step goes and the app's pin moves to the merge commit.
 
 Everything below the rule is the PR description, ready to paste.
 

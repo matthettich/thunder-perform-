@@ -37,7 +37,8 @@ recipe below is what earlier workspaces used):
 
 ```
 python3 -m venv ~/.venv && ~/.venv/bin/pip install cmake ninja   # or apt-get install cmake ninja-build g++
-git submodule update --init --depth 1        # the engine is pinned; do not move it
+git submodule update --init thunder-plus     # the engine, pinned to 6b9dc96 on native
+git -C thunder-plus am ../docs/patches/0001-live-a-scheduled-pad-start.patch   # the pads: needed until the engine PR lands
 export PATH="$HOME/.venv/bin:$PATH"
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo
 cmake --build build -j 6 && ctest --test-dir build --output-on-failure    # 10/10
@@ -93,8 +94,17 @@ ones that touch a device use the null one. TSan was re-run at `d567ba0` and is c
    when the pads were actually published (it was paid on every play), and a pause frees the engine — the device can come
    back at another rate, so the next play makes the engine again at that rate and loads the clips (measured: the clip is
    heard again after the pause, 0.354).
-   **The app branch needs the engine branch**: it calls a function that is
-   only in the submodule's local `feature/live-pad-start`, so it cannot be merged before the engine PR.
+   **The app branch needs the engine patch**: the pin is `6b9dc96` on `native` plus the one `git am` in the recipe
+   above, so a fresh clone builds, and the branch is not mergeable until the engine PR lands.
+   **Checks on a fresh clone** (13 Dec, a tree with no local engine objects: the app's `git archive HEAD` plus a shallow
+   fetch of `6b9dc96`): without the patch the build stops with `'thunder_live_pad_start' was not declared in this scope`
+   at `app/perform/live_pads.cpp:166`; with the patch the build is clean and `ctest` is 11/11. The pin is a commit the
+   remote has, because a clean clone can only fetch those — the patch commit itself is local, so pinning it would leave a
+   clone unable to check the submodule out at all. `cmake/engine.cmake` now stops a configure when the pad API is
+   missing and prints the `git am` line, and the pin goes back to a plain commit when the engine PR lands. CI applies
+   the same patch after checkout in all five jobs (`git -C thunder-plus apply`, no identity needed). In this workspace
+   the submodule directory holds the patch as a local commit on the pin, so `git status` lists `thunder-plus` as
+   modified (`+` in `git submodule status`): that is the patch, not a stray edit.
 2. **Clip import's app side — done on `phase1/clip-import-app` (`d567ba0`).** `--set FILE.tpset` loads a set
    (the folder = the file's parent, `starterSet()` without it), the grid's footer imports a WAV into the pad picked
    last and shows why a file is refused, and decision 26 answers who re-checks a stored file. What is left of this

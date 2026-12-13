@@ -21,6 +21,17 @@ function(tp_add_engine repo_root binary_dir)
   if(NOT EXISTS "${repo_root}/thunder-plus/native/core/CMakeLists.txt")
     message(FATAL_ERROR "The engine submodule is missing. Run: git submodule update --init --recursive")
   endif()
+  # A clip is played by the engine's scheduled pad start (docs/PR-ENGINE-PAD-START.md), which is a patch on top of the
+  # pin until it lands upstream: a tree that skipped the patch stops here, once, with the command, instead of in
+  # app/perform/live_pads.cpp (docs/PROGRESS.md, "Checks on a fresh clone").
+  file(STRINGS "${repo_root}/thunder-plus/native/core/include/thunder/live.h" tp_pad_start REGEX "thunder_live_pad_start")
+  if(NOT tp_pad_start)
+    message(FATAL_ERROR
+      "The engine has no scheduled pad start (thunder_live_pad_start), so a clip cannot be heard.\n"
+      "Apply the engine patch to the submodule, then configure again:\n"
+      "  git -C thunder-plus am ../docs/patches/0001-live-a-scheduled-pad-start.patch\n"
+      "(docs/PROGRESS.md; the patch is the engine PR's one commit)")
+  endif()
   add_subdirectory("${repo_root}/thunder-plus/native/core" "${binary_dir}")
 endfunction()
 

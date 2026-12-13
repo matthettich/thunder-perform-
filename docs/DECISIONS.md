@@ -359,9 +359,10 @@ grid running and silent with the reason in `Perform::padError()`. A clip at or p
 (`THUNDER_LIVE_PADS`, `perform::kEnginePads`) has no pad at all: `loadPads` reports it, `press` refuses it with the same
 reason (nothing is queued), and the UI writes it in the log once. A pause (`Perform::hostStopped`) frees the engine:
 `thunder_live` is made at one rate and the device can come back at another, so the next play makes it again at the
-device's rate and loads the clips (measured: the clip is heard again after the pause). The engine PR is still a local branch of the submodule
-(`docs/PR-ENGINE-PAD-START.md`), so the app builds against a pinned engine that does not have `thunder_live_pad_start`
-until it lands: this branch of the app is not mergeable before that one.
+device's rate and loads the clips (measured: the clip is heard again after the pause). The engine PR is still a local
+branch of the submodule (`docs/PR-ENGINE-PAD-START.md`): the pin is `6b9dc96` on `native` and the pads are one `git am`
+on top, so a fresh clone builds after that one step, and `cmake/engine.cmake` stops a configure with the command when the
+patch is missing. This branch of the app is not mergeable before that PR.
 
 **Built** in `03f8b00` on `phase1/session-core`: `Clip::loop` (default true) and `.tpset` `"loop"`, written and read
 with that default, so a set saved before the field existed loads as a loop and version 1 needs no migration. The

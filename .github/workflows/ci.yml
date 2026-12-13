@@ -1,6 +1,6 @@
 # Thunder Perform CI: the tests, the Android APK, the Mac app and the Windows exe. Every job builds the shared
-# engine from the thunder-plus submodule unchanged (docs/ARCHITECTURE.md), so a red run here is a real break in one
-# of the three targets, not just the phone's.
+# engine from the thunder-plus submodule plus its pad-start patch (docs/PR-ENGINE-PAD-START.md), so a red run here is a
+# real break in one of the three targets, not just the phone's.
 name: CI
 
 # Documentation cannot break a build, so a push whose only changes are docs or Markdown does not queue the matrix
@@ -39,6 +39,11 @@ jobs:
       - uses: actions/checkout@v4
         with:
           submodules: recursive
+      # The pads: the app starts a clip with the engine's scheduled pad start, which is a patch on the pin until the
+      # engine PR lands (docs/PR-ENGINE-PAD-START.md); cmake/engine.cmake stops the configure without it. `git apply`,
+      # not `git am`: the runner needs no identity and the commit is not what CI builds.
+      - name: The engine's pad-start patch
+        run: git -C thunder-plus apply ../docs/patches/0001-live-a-scheduled-pad-start.patch
       - name: Configure
         run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
       - name: Build
@@ -62,6 +67,11 @@ jobs:
       - uses: actions/checkout@v4
         with:
           submodules: recursive
+      # The pads: the app starts a clip with the engine's scheduled pad start, which is a patch on the pin until the
+      # engine PR lands (docs/PR-ENGINE-PAD-START.md); cmake/engine.cmake stops the configure without it. `git apply`,
+      # not `git am`: the runner needs no identity and the commit is not what CI builds.
+      - name: The engine's pad-start patch
+        run: git -C thunder-plus apply ../docs/patches/0001-live-a-scheduled-pad-start.patch
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -105,6 +115,11 @@ jobs:
       - uses: actions/checkout@v4
         with:
           submodules: recursive
+      # The pads: the app starts a clip with the engine's scheduled pad start, which is a patch on the pin until the
+      # engine PR lands (docs/PR-ENGINE-PAD-START.md); cmake/engine.cmake stops the configure without it. `git apply`,
+      # not `git am`: the runner needs no identity and the commit is not what CI builds.
+      - name: The engine's pad-start patch
+        run: git -C thunder-plus apply ../docs/patches/0001-live-a-scheduled-pad-start.patch
       - name: Configure
         shell: pwsh
         run: |
@@ -158,6 +173,11 @@ jobs:
       - uses: actions/checkout@v4
         with:
           submodules: recursive
+      # The pads: the app starts a clip with the engine's scheduled pad start, which is a patch on the pin until the
+      # engine PR lands (docs/PR-ENGINE-PAD-START.md); cmake/engine.cmake stops the configure without it. `git apply`,
+      # not `git am`: the runner needs no identity and the commit is not what CI builds.
+      - name: The engine's pad-start patch
+        run: git -C thunder-plus apply ../docs/patches/0001-live-a-scheduled-pad-start.patch
       - name: Configure
         run: |
           set -o pipefail
@@ -213,6 +233,11 @@ jobs:
       - uses: actions/checkout@v4
         with:
           submodules: recursive
+      # The pads: the app starts a clip with the engine's scheduled pad start, which is a patch on the pin until the
+      # engine PR lands (docs/PR-ENGINE-PAD-START.md); cmake/engine.cmake stops the configure without it. `git apply`,
+      # not `git am`: the runner needs no identity and the commit is not what CI builds.
+      - name: The engine's pad-start patch
+        run: git -C thunder-plus apply ../docs/patches/0001-live-a-scheduled-pad-start.patch
       - name: Configure
         run: cmake -S . -B build-tsan -DTP_TSAN=ON -DCMAKE_BUILD_TYPE=RelWithDebInfo
       - name: Build the session threads test
