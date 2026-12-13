@@ -9,10 +9,10 @@ with no local engine objects (the app's `git archive` plus a shallow fetch of th
 `'thunder_live_pad_start' was not declared in this scope` in `app/perform/live_pads.cpp`; with the patch the build is
 clean and `ctest` is 11/11. `cmake/engine.cmake` refuses to configure when the patch is missing and prints the command.
 
-Apply it, then push it as the PR:
+Apply it (this is the one command the recipe, `cmake/engine.cmake` and CI all use), then push it as the PR:
 
 ```
-git -C thunder-plus am ../docs/patches/0001-live-a-scheduled-pad-start.patch
+git -C thunder-plus apply ../docs/patches/0001-live-a-scheduled-pad-start.patch
 git -C thunder-plus push -u origin feature/live-pad-start        # then open the PR against `native`
 ```
 

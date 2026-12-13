@@ -29,7 +29,7 @@ function(tp_add_engine repo_root binary_dir)
     message(FATAL_ERROR
       "The engine has no scheduled pad start (thunder_live_pad_start), so a clip cannot be heard.\n"
       "Apply the engine patch to the submodule, then configure again:\n"
-      "  git -C thunder-plus am ../docs/patches/0001-live-a-scheduled-pad-start.patch\n"
+      "  git -C thunder-plus apply ../docs/patches/0001-live-a-scheduled-pad-start.patch\n"
       "(docs/PROGRESS.md; the patch is the engine PR's one commit)")
   endif()
   add_subdirectory("${repo_root}/thunder-plus/native/core" "${binary_dir}")

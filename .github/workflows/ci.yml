@@ -40,8 +40,8 @@ jobs:
         with:
           submodules: recursive
       # The pads: the app starts a clip with the engine's scheduled pad start, which is a patch on the pin until the
-      # engine PR lands (docs/PR-ENGINE-PAD-START.md); cmake/engine.cmake stops the configure without it. `git apply`,
-      # not `git am`: the runner needs no identity and the commit is not what CI builds.
+      # engine PR lands (docs/PR-ENGINE-PAD-START.md); cmake/engine.cmake stops the configure without it. This is the
+      # one command the recipe and the PR doc give too: `git apply` needs no identity and CI does not build a commit.
       - name: The engine's pad-start patch
         run: git -C thunder-plus apply ../docs/patches/0001-live-a-scheduled-pad-start.patch
       - name: Configure
@@ -68,8 +68,8 @@ jobs:
         with:
           submodules: recursive
       # The pads: the app starts a clip with the engine's scheduled pad start, which is a patch on the pin until the
-      # engine PR lands (docs/PR-ENGINE-PAD-START.md); cmake/engine.cmake stops the configure without it. `git apply`,
-      # not `git am`: the runner needs no identity and the commit is not what CI builds.
+      # engine PR lands (docs/PR-ENGINE-PAD-START.md); cmake/engine.cmake stops the configure without it. This is the
+      # one command the recipe and the PR doc give too: `git apply` needs no identity and CI does not build a commit.
       - name: The engine's pad-start patch
         run: git -C thunder-plus apply ../docs/patches/0001-live-a-scheduled-pad-start.patch
       - uses: actions/setup-java@v4
@@ -116,8 +116,8 @@ jobs:
         with:
           submodules: recursive
       # The pads: the app starts a clip with the engine's scheduled pad start, which is a patch on the pin until the
-      # engine PR lands (docs/PR-ENGINE-PAD-START.md); cmake/engine.cmake stops the configure without it. `git apply`,
-      # not `git am`: the runner needs no identity and the commit is not what CI builds.
+      # engine PR lands (docs/PR-ENGINE-PAD-START.md); cmake/engine.cmake stops the configure without it. This is the
+      # one command the recipe and the PR doc give too: `git apply` needs no identity and CI does not build a commit.
       - name: The engine's pad-start patch
         run: git -C thunder-plus apply ../docs/patches/0001-live-a-scheduled-pad-start.patch
       - name: Configure
@@ -174,8 +174,8 @@ jobs:
         with:
           submodules: recursive
       # The pads: the app starts a clip with the engine's scheduled pad start, which is a patch on the pin until the
-      # engine PR lands (docs/PR-ENGINE-PAD-START.md); cmake/engine.cmake stops the configure without it. `git apply`,
-      # not `git am`: the runner needs no identity and the commit is not what CI builds.
+      # engine PR lands (docs/PR-ENGINE-PAD-START.md); cmake/engine.cmake stops the configure without it. This is the
+      # one command the recipe and the PR doc give too: `git apply` needs no identity and CI does not build a commit.
       - name: The engine's pad-start patch
         run: git -C thunder-plus apply ../docs/patches/0001-live-a-scheduled-pad-start.patch
       - name: Configure
@@ -234,8 +234,8 @@ jobs:
         with:
           submodules: recursive
       # The pads: the app starts a clip with the engine's scheduled pad start, which is a patch on the pin until the
-      # engine PR lands (docs/PR-ENGINE-PAD-START.md); cmake/engine.cmake stops the configure without it. `git apply`,
-      # not `git am`: the runner needs no identity and the commit is not what CI builds.
+      # engine PR lands (docs/PR-ENGINE-PAD-START.md); cmake/engine.cmake stops the configure without it. This is the
+      # one command the recipe and the PR doc give too: `git apply` needs no identity and CI does not build a commit.
       - name: The engine's pad-start patch
         run: git -C thunder-plus apply ../docs/patches/0001-live-a-scheduled-pad-start.patch
       - name: Configure
