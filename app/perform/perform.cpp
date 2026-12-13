@@ -18,6 +18,7 @@ Perform::Perform(HostCore& host, session::Set set, PadOutput* pads)
   else pads_ = &nullPads_;
   // A rate and a tempo to be usable before the first block; play() anchors the clock to the device's real rate.
   transport_.init(48000, set.bpm);
+  mixer_.load(launcher_.set());   // the launcher holds the copy: the mixer takes the set's own fader positions
   host_.setBlockSink(this);
 }
 
@@ -39,6 +40,7 @@ bool Perform::setSet(const session::Set& set, std::string* error) {
   clockReady_.store(false, std::memory_order_release);
   pads_->allPadsStopped();
   launcher_.setSet(set);
+  mixer_.load(set);   // the new set's fader positions: its file is the truth a swap brings in
   wantedBpm_ = set.bpm;
   transport_.init(rate, set.bpm);   // the grid starts again from zero: a new set is a new performance
   if (!wasRunning) return true;
@@ -54,9 +56,11 @@ bool Perform::loadSet(const std::string& path, std::string* error) {
 }
 
 bool Perform::saveSet(const std::string& path, std::string* error) const {
-  // The tempo the performance is at belongs in the file even if the set was loaded at another one.
+  // The tempo the performance is at belongs in the file even if the set was loaded at another one, and so do the
+  // fader positions: they are moved in Perform::mixer(), not in the launcher's copy of the set (decision 28).
   session::Set copy = launcher_.set();
   copy.bpm = transport_.bpm();
+  mixer_.store(&copy);
   return session::saveSet(copy, path, error);
 }
 

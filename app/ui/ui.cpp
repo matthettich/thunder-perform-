@@ -19,6 +19,7 @@
 #include "host.h"
 #include "imgui.h"
 #include "audiofile.h"   // importClipAudio, resolveSetPath: the footer's one call and its stored-file check
+#include "mixer.h"      // session::MixerState: the band's values, and the rules they answer with
 #include "transport.h"   // tp::session::kMinBpm/kMaxBpm: the whole app's one tempo range
 #include "tp_font_regular.h"   // embedded at build time (see cmake/embed_fonts.cmake)
 #include "tp_font_bold.h"
@@ -120,6 +121,8 @@ const ImU32 kInk = IM_COL32(0x14, 0x14, 0x14, 255);
 const ImU32 kMuted = IM_COL32(0x50, 0x50, 0x50, 255);
 const ImU32 kDim = IM_COL32(0xBD, 0xBC, 0xB6, 255);
 const ImU32 kPink = IM_COL32(0xFF, 0x2D, 0x8A, 255);
+const ImU32 kGreen = IM_COL32(0x1F, 0x9E, 0x5A, 255);   // the skin's second accent: a bus/solo block (decision 27)
+const ImU32 kInverse = IM_COL32(0xFF, 0xFF, 0xFF, 255);   // white type on a filled accent
 const ImVec4 kInkV(0.0784f, 0.0784f, 0.0784f, 1.0f);   // ink as ImVec4, for text pushes
 
 // An error line, the skin's way: a pink block and ink words (pink on paper is the skin's alert fill, but it is not
@@ -152,6 +155,43 @@ ImU32 hexColor(const std::string& text, int alpha) {
     }
   }
   return IM_COL32(r, g, b, alpha);
+}
+
+// The rectangle a widget was just drawn at, as a Box (Ui::Box): the frame's answer to "where is that control", with
+// no arithmetic repeated anywhere.
+Ui::Box rectOf(const ImVec2& min, const ImVec2& max) {
+  Ui::Box box;
+  box.valid = max.x > min.x && max.y > min.y;
+  box.min = min;
+  box.max = max;
+  return box;
+}
+
+// A mixer button that shows an on state: the skin's pink for a kill (mute), its green for a bus (solo), a panel
+// button when off, and ink type on the accent.
+bool stateButton(const char* label, bool on, ImU32 onFill, ImU32 onText, const ImVec2& size) {
+  const ImVec4 onColor = ImGui::ColorConvertU32ToFloat4(onFill);
+  // A strip is one third of a column, which on the Fold's cover is about twenty points: the skin's wide button padding
+  // would leave no room for the letter.
+  ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(S(3), S(6)));
+  ImGui::PushStyleColor(ImGuiCol_Button, on ? onColor : ImVec4(0.9490f, 0.9451f, 0.9255f, 1.0f));
+  ImGui::PushStyleColor(ImGuiCol_ButtonHovered, on ? onColor : ImVec4(0.867f, 0.863f, 0.835f, 1.0f));
+  ImGui::PushStyleColor(ImGuiCol_ButtonActive, on ? onColor : ImVec4(0.820f, 0.815f, 0.788f, 1.0f));
+  ImGui::PushStyleColor(ImGuiCol_Text, on ? ImGui::ColorConvertU32ToFloat4(onText) : kInkV);
+  const bool pressed = ImGui::Button(label, size);
+  ImGui::PopStyleColor(4);
+  ImGui::PopStyleVar();
+  return pressed;
+}
+
+// The crossfader's curve, as the skin's two letters (the skin is mono, so two letters fit a small button).
+const char* curveShort(session::CrossfaderCurve curve) {
+  switch (curve) {
+    case session::CrossfaderCurve::Smooth: return "SM";
+    case session::CrossfaderCurve::ConstantPower: return "CP";
+    case session::CrossfaderCurve::Sharp: return "SH";
+  }
+  return "CP";
 }
 
 // `text` cut to fit `maxWidth` in `font` at `size`, with an ellipsis when it did not fit.
@@ -259,6 +299,9 @@ bool Ui::importSelected(const std::string& path, std::string* error) {
   // the audio stops and starts again around the swap, exactly as loading a set does.
   session::Set copy = cur;
   copy.bpm = perform_.bpm();   // a tempo change since the load belongs to the performance, not to the import
+  // The faders live in Perform::mixer(), not in the launcher's copy of the set (decision 28), so the copy carries them
+  // across the swap: an import must not put a fader back where it was when the set was opened.
+  perform_.mixer().store(&copy);
   session::Clip* targetClip = copy.clip(cell.clip);
   if (!targetClip) return fail("that clip is missing from the set");
   std::string why;
@@ -483,8 +526,13 @@ void Ui::frame() {
     const float gap = S(4);
     const float sceneW = std::min(S(112), std::max(S(38), width * 0.14f));
     const float cellW = std::max(S(44), (width - sceneW - gap * (float)(tracks - 1)) / (float)tracks);
-    // The grid takes what is left after the meter, the state line and the log.
-    const float reserve = S(238);   // the meter, the state lines, the import footer and the log
+    // The mixer band's rows are fixed heights, and the grid is sized before the band is drawn: measure the band here,
+    // take it out of the grid's room, and the two cannot disagree about what fits.
+    const float mixRowH = ImGui::GetFrameHeight();   // one slider
+    const float mixBtnH = S(28);
+    const float mixBandH = S(12) + 2.0f * (mixRowH + S(4)) + mixBtnH + S(10) + mixRowH;
+    // The grid takes what is left after the mixer band, the meter, the state line and the log.
+    const float reserve = S(226) + mixBandH + S(16);
     const float room = std::max(S(120), ImGui::GetContentRegionAvail().y - reserve);
     const float cellH = std::min(S(78), std::max(S(38), room / (float)(scenes + 2) - gap));
     const float headerH = std::min(S(18), cellH * 0.42f);
@@ -625,7 +673,111 @@ void Ui::frame() {
       }
     }
 
-    ImGui::SetCursorScreenPos(ImVec2(origin.x, gridBottom + S(10)));
+    // ---- the mixer band: a strip per track on the grid's columns, then the crossfader ---------------------------
+    //
+    // The values are Perform::mixer()'s (decision 28), not the set's: a fader is moved while the audio runs, and the
+    // launcher reads the set on the audio thread. The set is written back on a save and on an import's swap.
+    {
+      for (auto& row : mixBox_) {
+        for (Ui::Box& box : row) box = Ui::Box();
+      }
+
+      session::MixerState& mix = perform_.mixer();
+      const float labelW = sceneW;
+      const float volY = gridBottom + S(12);   // the labels sit beside their controls, so no row is spent on them
+      const float panY = volY + mixRowH + S(4);
+      const float btnY = panY + mixRowH + S(4);
+      const float xfadeY = btnY + mixBtnH + S(10);
+      const float spanW = (float)tracks * cellW + (float)(tracks - 1) * gap;
+      const float left = origin.x + labelW + gap;
+
+      dl->AddText(gFont, smallSize, ImVec2(origin.x, volY + (mixRowH - smallSize) * 0.5f), kMuted, "VOL");
+      dl->AddText(gFont, smallSize, ImVec2(origin.x, panY + (mixRowH - smallSize) * 0.5f), kMuted, "PAN");
+      dl->AddText(gFont, smallSize, ImVec2(origin.x, btnY + (mixBtnH - smallSize) * 0.5f), kMuted,
+                  fit("MIX", gFont, smallSize, labelW).c_str());
+      dl->AddText(gFont, smallSize, ImVec2(origin.x, xfadeY + (mixRowH - smallSize) * 0.5f), kMuted, "XFADE");
+
+      const float buttonW = (cellW - 2.0f * gap) / 3.0f;
+      for (int t = 0; t < tracks; t++) {
+        const float x = left + (float)t * (cellW + gap);
+        ImGui::PushID(20000 + t);
+
+        int volume = mix.volume(t);
+        ImGui::SetCursorScreenPos(ImVec2(x, volY));
+        ImGui::SetNextItemWidth(cellW);
+        if (ImGui::SliderInt("##volume", &volume, 0, 255, "")) mix.setVolume(t, volume);
+        mixBox_[(int)MixControl::Volume][(size_t)t] = rectOf(ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
+
+        int pan = mix.pan(t);
+        ImGui::SetCursorScreenPos(ImVec2(x, panY));
+        ImGui::SetNextItemWidth(cellW);
+        if (ImGui::SliderInt("##pan", &pan, 0, 255, "")) mix.setPan(t, pan);
+        mixBox_[(int)MixControl::Pan][(size_t)t] = rectOf(ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
+
+        // Mute is the skin's kill, so it is pink when it is on; solo is the green bus block decision 27 kept for the
+        // mixer. Both are latching: a press is the whole gesture, unlike the grid's gate pads.
+        ImGui::SetCursorScreenPos(ImVec2(x, btnY));
+        if (stateButton("M", mix.mute(t), kPink, kInk, ImVec2(buttonW, mixBtnH))) {
+          mix.setMute(t, !mix.mute(t));
+          note(std::string("mix: ") + set.tracks[(size_t)t].name + (mix.mute(t) ? " muted" : " unmuted"));
+        }
+        mixBox_[(int)MixControl::Mute][(size_t)t] = rectOf(ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
+
+        ImGui::SetCursorScreenPos(ImVec2(x + buttonW + gap, btnY));
+        if (stateButton("S", mix.solo(t), kGreen, kInverse, ImVec2(buttonW, mixBtnH))) {
+          mix.setSolo(t, !mix.solo(t));
+          note(std::string("mix: ") + set.tracks[(size_t)t].name + (mix.solo(t) ? " solo" : " solo off"));
+        }
+        mixBox_[(int)MixControl::Solo][(size_t)t] = rectOf(ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
+
+        // The crossfader side: off, A, B, and round again. One button, because three states is one press each way.
+        const session::CrossfaderAssign side = mix.crossfaderAssign(t);
+        const char* sideLabel = side == session::CrossfaderAssign::A ? "A"
+                             : side == session::CrossfaderAssign::B ? "B"
+                                                                   : "-";
+        ImGui::SetCursorScreenPos(ImVec2(x + 2.0f * (buttonW + gap), btnY));
+        if (stateButton(sideLabel, side != session::CrossfaderAssign::Off, kPanel2, kInk,
+                        ImVec2(buttonW, mixBtnH))) {
+          const session::CrossfaderAssign next = side == session::CrossfaderAssign::Off
+                                                   ? session::CrossfaderAssign::A
+                                               : side == session::CrossfaderAssign::A
+                                                   ? session::CrossfaderAssign::B
+                                                   : session::CrossfaderAssign::Off;
+          mix.setCrossfaderAssign(t, next);
+          note(std::string("mix: ") + set.tracks[(size_t)t].name + " crossfader " +
+               session::crossfaderAssignName(next));
+        }
+        mixBox_[(int)MixControl::Assign][(size_t)t] = rectOf(ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
+
+        ImGui::PopID();
+      }
+
+      // The crossfader, the whole band's: A on the left, B on the right, and its curve beside it. A track assigned
+      // Off ignores it (MixerState::trackGain says so, in one place the engine can share).
+      const float curveW = S(56);
+      const float xfadeW = std::max(S(80), spanW - curveW - gap);
+      int milli = (int)std::lround(mix.crossfader() * (double)session::MixerState::kFaderSteps);
+      ImGui::SetCursorScreenPos(ImVec2(left, xfadeY));
+      ImGui::SetNextItemWidth(xfadeW);
+      if (ImGui::SliderInt("##xfade", &milli, 0, session::MixerState::kFaderSteps, "")) {
+        mix.setCrossfader((double)milli / (double)session::MixerState::kFaderSteps);
+      }
+      mixBox_[(int)MixControl::Crossfader][0] = rectOf(ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
+
+      ImGui::SetCursorScreenPos(ImVec2(left + xfadeW + gap, xfadeY));
+      if (stateButton(curveShort(mix.crossfaderCurve()), false, kInk, kInk, ImVec2(curveW, mixRowH))) {
+        const session::CrossfaderCurve next = mix.crossfaderCurve() == session::CrossfaderCurve::Smooth
+                                                ? session::CrossfaderCurve::ConstantPower
+                                            : mix.crossfaderCurve() == session::CrossfaderCurve::ConstantPower
+                                                ? session::CrossfaderCurve::Sharp
+                                                : session::CrossfaderCurve::Smooth;
+        mix.setCrossfaderCurve(next);
+        note(std::string("mix: crossfader curve ") + session::crossfaderCurveName(next));
+      }
+      mixBox_[(int)MixControl::Curve][0] = rectOf(ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
+
+      ImGui::SetCursorScreenPos(ImVec2(origin.x, xfadeY + mixRowH + S(10)));
+    }
   }
 
   // ---- the import footer: a path in, onto the pad picked last (decision 26: the stored file is re-checked here,
@@ -735,6 +887,13 @@ Ui::CellBox Ui::cellBox(int track, int scene) const {
   box.min = p;
   box.max = ImVec2(p.x + padW_, p.y + padH_);
   return box;
+}
+
+Ui::Box Ui::mixBox(int track, MixControl which) const {
+  // The crossfader and its curve are the band's own: one box each, kept in the first column.
+  const int column = which == MixControl::Crossfader || which == MixControl::Curve ? 0 : track;
+  if (column < 0 || column >= gridTracks_ || column >= session::kMaxTracks) return Box();
+  return mixBox_[(int)which][(size_t)column];
 }
 
 }  // namespace ui

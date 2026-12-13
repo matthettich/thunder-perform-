@@ -30,6 +30,7 @@
 
 #include "host.h"
 #include "launcher.h"
+#include "mixer.h"
 #include "session.h"
 #include "transport.h"
 
@@ -75,12 +76,21 @@ class Perform final : private BlockSink {
   // The launcher's copy: the set the grid draws and the scheduler reads. One source of truth, and it is not written
   // while the audio thread runs.
   const session::Set& set() const { return launcher_.set(); }
-  // Swaps the set: the audio stops, the launcher takes the copy, the transport is re-anchored at the set's tempo, and
-  // the audio starts again if it was running. False (with a reason) when it could not be started again.
+  // Swaps the set: the audio stops, the launcher takes the copy, the transport is re-anchored at the set's tempo, the
+  // mixer takes the new set's values (the set is the file, so a swap is where its mixer values win), and the audio
+  // starts again if it was running. False (with a reason) when it could not be started again.
   bool setSet(const session::Set& set, std::string* error = nullptr);
   bool loadSet(const std::string& path, std::string* error = nullptr);
-  // The set as a file, with the tempo the transport is at (a tempo change since the load belongs to the performance).
+  // The set as a file, with the tempo the transport is at (a tempo change since the load belongs to the performance)
+  // and the mixer's live values (decision 28: a fader is not an edit of the set, so saving is where it is written).
   bool saveSet(const std::string& path, std::string* error = nullptr) const;
+
+  // ---- the mixer ------------------------------------------------------------------------------------------------
+  // The live mixer: volume, pan, mute, solo and crossfader side per track, plus the crossfader and its curve. The UI
+  // writes it while the audio runs (a fader drag may not stop the device), and the gain rules live in it, so the UI
+  // and a later engine read one answer (docs/DECISIONS.md item 28).
+  session::MixerState& mixer() { return mixer_; }
+  const session::MixerState& mixer() const { return mixer_; }
 
   // ---- transport -----------------------------------------------------------------------------------------------
   // Opens the audio (if it is not running) and starts the musical grid at zero.
@@ -144,6 +154,7 @@ class Perform final : private BlockSink {
   HostCore& host_;
   session::Transport transport_;
   session::Launcher launcher_;
+  session::MixerState mixer_;
   PadOutput* pads_ = nullptr;
   NullPads nullPads_;
 

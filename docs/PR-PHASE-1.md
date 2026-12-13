@@ -16,6 +16,7 @@ reviewed and merged without anyone reconstructing it from the log.
 | 5 | `phase1/host-session` | `phase1/session-core` | The grid on the audio clock: `app/perform` (`tp_perform`), the host's `BlockSink`, the `PadOutput` seam for the engine's scheduled pad start, the clip-grid window and `session::starterSet()`. Decision 24. |
 | 6 | `phase1/clip-import` | `phase1/host-session` | A clip's length from a real audio file: `app/session/audiofile.{h,cpp}` reads a WAV's RIFF/WAVE header and `importClipAudio()` fills the clip's `audio`, `frames` and `rate`, with `tests/test_clip_import`. Decision 25. |
 | 7 | `phase1/clip-import-app` | `phase1/clip-import` | The app's side of clip import: `--set FILE.tpset` in the dev harness, the shot tool and both desktop shells (`Perform::loadSet`, the folder = the file's parent, `starterSet()` without it), the `setFolderFor()`/`resolveSetPath()` helpers, and the grid's import footer — a path field that imports a WAV into the pad picked last and says why a file is refused. Decision 26. |
+| 8 | `phase1/mixer-crossfader` | `dev` (`5015ea5`) | The mixer band: `session::MixerState` (per-track volume, pan, mute, solo, crossfader side, plus the crossfader and its curve, all atomics), `Perform::mixer()`, `saveSet` writing the faders and the import carrying them across its swap, `Ui::mixBox()` and the band under the grid. Decision 28. 8 is independent of 2–7: it starts from `dev`, which already holds 1, 5, 6 and 7. |
 
 2, 3 and 4 are independent of each other and of 5, and merge in any order after 1. 6 adds `session/audiofile.cpp` to
 `tp_session` (and to the Android CMake root), one test target, and docs; it does not touch a file 1–5 changes except
@@ -40,6 +41,11 @@ Where they do overlap, both sides are wanted — nothing is superseded.
   `transport.advance()`, then `launcher.advance()`) and the fact that the block's frame is the transport's;
   `PadOutput` being the only place an event becomes an engine call; the UI drawing the launcher's published state and
   never its own click; `session::starterSet()` having no audio in it, which is honest and temporary.
+- **8, the mixer band.** `MixerState`'s atomics and the two ways the set and the mixer meet (`Perform::saveSet`
+  writing them, `Ui::importSelected` carrying them across a swap); `audible()`/`soloed()`/`trackGain()` as the single
+  place the rules live, and the linear volume fader with unity at the engine's 224 (decision 28's "what it costs");
+  the band's layout arithmetic — it shares the grid's columns, so the grid's `reserve` now pays for it — and
+  `Ui::mixBox()` returning the rect each control was actually drawn at, which is what the test presses.
 - **7, the app's import.** `Ui::importSelected()` importing into a *copy* of the set and `Perform::setSet` adopting
   it (the launcher reads the set on the audio thread, so an in-place edit would race); `loadSet()` keeping the set's
   folder only when the load succeeded; the footer's stored-file check running once per selection, not per frame
@@ -47,7 +53,8 @@ Where they do overlap, both sides are wanted — nothing is superseded.
   refusal path with a WAV it writes itself.
 
 **Checks.** Every branch is green on its own base, on Linux with the null output: `ctest` 8/8 for 1–4, 9/9 for 5 (which adds `tests/test_host_session`), 10/10 for 6
-(which adds `tests/test_clip_import`) and 10/10 for 7 (which extends both `test_ui` and `test_clip_import`). The
+(which adds `tests/test_clip_import`), 10/10 for 7 (which extends both `test_ui` and `test_clip_import`) and 10/10 for
+8 (which adds 22 checks to `test_ui`'s mixer section). The
 commands are in the pick-up note at the top of
 [PROGRESS.md](PROGRESS.md). CI's three-platform job arrives with `phase0/ci`, so all of these branches have it; the
 Android job is the first build of 5's Android CMake change (that file is compiled nowhere in the agent's workspace —
@@ -57,3 +64,4 @@ there is no NDK there), and 7's shells are first compiled by CI's Windows and ma
 sound needs the engine's scheduled pad start (decision 19), which is a PR into `thunder-plus/native` that the agent
 cannot open or merge either; clip import's model is 6 and its app side is 7, so a file can be typed into the grid
 today, while a native dialog (or the phone's `SAF` picker) and a Save action for the imported set are the next polish.
+8 has the band and its rules, but no per-track audio: the engine's mixer is phase 3, and the band's values wait for it.

@@ -1,10 +1,13 @@
 // The UI's own test: the native window is built headlessly (ImGui with no renderer backend: the frames are built
 // and thrown away) and driven the way a finger would drive it — the audio starts, the tone button toggles the engine's
-// test tone, the tempo moves, the log fills, and the last section presses a pad with real mouse input: a position, a
-// button down, a frame, a button up, a frame, aimed at the rectangle the UI says it drew (Ui::cellBox). That last one
-// is the grid's own click handling — the release of a gate clip stopping it — which calling Perform::press cannot
-// prove. No display, no GPU, no window on a CI runner.
+// test tone, the tempo moves, the log fills, and two sections press controls with real mouse input: a position, a
+// button down, a frame, a button up, a frame, aimed at the rectangle the UI says it drew (Ui::cellBox for a pad,
+// Ui::mixBox for a fader or a mixer button). The first of those is the grid's own click handling — the release of a
+// gate clip stopping it — which calling Perform::press cannot prove; the second is the mixer band: volume, pan, mute,
+// solo, the crossfader side and the crossfader itself, and what its gain rules answer (docs/DECISIONS.md item 28). No
+// display, no GPU, no window on a CI runner.
 #include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -379,6 +382,138 @@ int main() {
           "a picked pad with no clip holds no import either");
 
     fs::remove_all(dir, ec);
+  }
+
+  // ---- the mixer band: real mouse presses on the strip the window drew (decision 28)
+  //
+  // Like the grid's section above, this aims at boxes the UI answers for (Ui::mixBox) instead of repeating layout
+  // arithmetic: a click at a fraction of a control's box is a position, a button down, a frame, a button up, a frame.
+  // The values are the mixer's, and the rules checked here — mute, solo, a track's side of the crossfader — are the
+  // ones the engine reads in phase 3, so they are checked once, in the model, not re-derived by each caller.
+  {
+    tp::session::Set set;
+    set.reset(2, 2);
+    set.name = "mixer";
+    set.bpm = 120.0;
+    set.tracks[0].name = "A";
+    set.tracks[1].name = "B";
+
+    tp::ui::Ui mixUi(host, set);
+    mixUi.perform().anchorClock(48000, 120.0);
+    frame(mixUi);
+
+    tp::session::MixerState& mix = mixUi.perform().mixer();
+    check(mix.trackCount() == 2, "the mixer takes the set's track count");
+    check(mix.volume(0) == tp::session::MixerState::kUnityVolume &&
+              mix.pan(0) == tp::session::MixerState::kCentrePan,
+          "a fresh mixer opens at the set's own positions (224, centre)");
+    check(mix.audible(0) && mix.audible(1), "and every track is heard");
+
+    ImGuiIO& in = ImGui::GetIO();
+    auto pressAt = [&](const tp::ui::Ui::Box& box, float fracX, float fracY) {
+      if (!box.valid) return;
+      in.AddMousePosEvent(box.min.x + (box.max.x - box.min.x) * fracX,
+                          box.min.y + (box.max.y - box.min.y) * fracY);
+      frame(mixUi);
+      in.AddMouseButtonEvent(0, true);
+      frame(mixUi);
+      in.AddMouseButtonEvent(0, false);
+      frame(mixUi);
+    };
+
+    const tp::ui::Ui::Box volume = mixUi.mixBox(0, tp::ui::Ui::MixControl::Volume);
+    check(volume.valid, "the UI says where it drew a volume slider");
+    pressAt(volume, 0.97f, 0.5f);
+    check(mix.volume(0) >= 245, "a click at the fader's right end opens the track up (" + std::to_string(mix.volume(0)) + ")");
+    pressAt(volume, 0.03f, 0.5f);
+    check(mix.volume(0) <= 10, "and one at its left end closes it (" + std::to_string(mix.volume(0)) + ")");
+    mix.setVolume(0, tp::session::MixerState::kUnityVolume);
+
+    const tp::ui::Ui::Box pan = mixUi.mixBox(0, tp::ui::Ui::MixControl::Pan);
+    pressAt(pan, 0.02f, 0.5f);
+    check(mix.pan(0) <= 10, "a click at the pan rail's left end pans hard left (" + std::to_string(mix.pan(0)) + ")");
+    mix.setPan(0, tp::session::MixerState::kCentrePan);
+
+    const tp::ui::Ui::Box mute = mixUi.mixBox(0, tp::ui::Ui::MixControl::Mute);
+    pressAt(mute, 0.5f, 0.5f);
+    check(mix.mute(0), "the M button mutes the track");
+    check(!mix.audible(0) && mix.trackGain(0) == 0.0, "a muted track has no gain");
+    pressAt(mute, 0.5f, 0.5f);
+    check(!mix.mute(0) && mix.audible(0), "and a second press unmutes it");
+
+    const tp::ui::Ui::Box solo = mixUi.mixBox(1, tp::ui::Ui::MixControl::Solo);
+    pressAt(solo, 0.5f, 0.5f);
+    check(mix.solo(1), "the S button solos track 1");
+    check(!mix.audible(0) && mix.audible(1), "solo silences every track that is not soloed");
+    check(mix.trackGain(0) == 0.0, "with no gain on the one it silences");
+    pressAt(solo, 0.5f, 0.5f);
+    check(!mix.solo(1) && mix.audible(0) && mix.audible(1), "and solo off brings them back");
+
+    const tp::ui::Ui::Box assign = mixUi.mixBox(0, tp::ui::Ui::MixControl::Assign);
+    pressAt(assign, 0.5f, 0.5f);
+    check(mix.crossfaderAssign(0) == tp::session::CrossfaderAssign::A, "the XF button puts the track on side A");
+    pressAt(assign, 0.5f, 0.5f);
+    check(mix.crossfaderAssign(0) == tp::session::CrossfaderAssign::B, "one press later it is on side B");
+    pressAt(assign, 0.5f, 0.5f);
+    check(mix.crossfaderAssign(0) == tp::session::CrossfaderAssign::Off, "and one more takes it off the crossfader");
+    mix.setCrossfaderAssign(0, tp::session::CrossfaderAssign::A);
+
+    double ga = 1.0, gb = 1.0;
+    const tp::ui::Ui::Box xfade = mixUi.mixBox(0, tp::ui::Ui::MixControl::Crossfader);
+    check(xfade.valid, "the UI says where it drew the crossfader");
+    pressAt(xfade, 0.995f, 0.5f);
+    check(mix.crossfader() >= 0.97, "a click at the crossfader's B end moves it there (" +
+                                       std::to_string(mix.crossfader()) + ")");
+    mix.gains(&ga, &gb);
+    check(gb > 0.99 && ga < 0.06, "where side B is at unity and side A is shut");
+    check(mix.trackGain(0) < 0.06, "so a track assigned to A is silent while the crossfader is on B");
+    check(mix.trackGain(1) > 0.99, "and a track assigned to neither side is untouched");
+
+    pressAt(xfade, 0.5f, 0.5f);
+    mix.gains(&ga, &gb);
+    check(mix.crossfader() > 0.48 && mix.crossfader() < 0.52, "a click in the middle puts it halfway");
+    check(std::abs(ga - gb) < 0.01 && ga > 0.69 && ga < 0.73,
+          "and the constant-power law gives each side 0.707 there");
+
+    const tp::ui::Ui::Box curve = mixUi.mixBox(0, tp::ui::Ui::MixControl::Curve);
+    check(curve.valid, "the curve button is a control too");
+    pressAt(curve, 0.5f, 0.5f);
+    check(mix.crossfaderCurve() == tp::session::CrossfaderCurve::Sharp, "and it cycles to the sharp cut");
+
+    check(mixUi.error().empty(), "the mixer band reported no error");
+
+    // ---- what a save carries: the faders are not in the launcher's set until they are written (decision 28)
+    {
+      namespace fs = std::filesystem;
+      std::error_code ec;
+      const fs::path dir = fs::temp_directory_path(ec) / "tp-ui-mixer-test";
+      fs::remove_all(dir, ec);
+      fs::create_directories(dir, ec);
+      const std::string path = (dir / "mix.tpset").string();
+
+      mix.setVolume(0, 200);
+      mix.setPan(0, 40);
+      mix.setMute(0, true);
+      mix.setSolo(1, true);
+      mix.setCrossfaderAssign(1, tp::session::CrossfaderAssign::B);
+      mix.setCrossfader(0.75);
+      mix.setCrossfaderCurve(tp::session::CrossfaderCurve::Smooth);
+
+      std::string why;
+      check(mixUi.perform().saveSet(path, &why), "the performance saves the set with the mixer's values" +
+                                                     (why.empty() ? std::string() : ": " + why));
+      tp::session::Set loaded;
+      check(tp::session::loadSet(path, &loaded, &why), "and the file reads back");
+      check(loaded.tracks[0].volume == 200 && loaded.tracks[0].pan == 40 && loaded.tracks[0].mute,
+          "with track 0's volume, pan and mute as the band had them");
+      check(loaded.tracks[1].solo && loaded.tracks[1].crossfader == tp::session::CrossfaderAssign::B,
+          "and track 1's solo and crossfader side");
+      check(std::abs(loaded.crossfader - 0.75) < 0.001 && loaded.crossfaderCurve == tp::session::CrossfaderCurve::Smooth,
+          "and the crossfader with its curve");
+      fs::remove_all(dir, ec);
+    }
+
+    check(!mixUi.mixBox(5, tp::ui::Ui::MixControl::Volume).valid, "a track the set has not got has no box");
   }
 
   tp::ui::shutdown();

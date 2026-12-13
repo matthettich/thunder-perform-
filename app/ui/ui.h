@@ -8,8 +8,10 @@
 // Phase 1's window is the clip grid: a column per track, a row per scene, a scene launch button on the left, a stop
 // button per track underneath, the transport and the tempo above, and an import footer under the grid that takes a
 // WAV path into the clip on the pad picked last (decision 26: the stored file is re-checked there and nowhere on the
-// audio path). A press becomes `perform::Perform::press()`, which timestamps a launch at the moment the finger
-// landed; the pads light from the state the audio thread published (docs/ARCHITECTURE.md, "The session in the host").
+// audio path). Under the grid is the mixer band (decision 28): volume and pan per track, mute, solo, the crossfader
+// side, then the crossfader and its curve, drawn on the grid's own columns. A press becomes
+// `perform::Perform::press()`, which timestamps a launch at the moment the finger landed; the pads light from the
+// state the audio thread published (docs/ARCHITECTURE.md, "The session in the host").
 // The engine's test tone is still there, behind a small button: it is the one thing that proves the audio path end to
 // end until the engine's pad start makes a clip audible.
 #ifndef TP_UI_H
@@ -96,17 +98,24 @@ class Ui {
   perform::Perform& perform() { return perform_; }
   const perform::Perform& perform() const { return perform_; }
 
-  // Where one pad was drawn, in window coordinates, as of the last frame(). The grid's layout is the UI's business —
-  // a test that wants to press a pad with real mouse input, and a future controller's pointer, ask the thing that drew
-  // it rather than repeating its arithmetic. `valid` is false before the first frame and for a cell the set has not
-  // got.
-  struct CellBox {
+  // A rectangle the window drew, in window coordinates, as of the last frame(). Two controls answer with one: a pad
+  // (`cellBox`) and a mixer control (`mixBox`). A test with real mouse input, and a future controller's pointer, ask
+  // the thing that drew it rather than repeating its arithmetic. `valid` is false before the first frame and for a
+  // cell or a track the set has not got.
+  struct Box {
     bool valid = false;
     ImVec2 min{0.0f, 0.0f};
     ImVec2 max{0.0f, 0.0f};
     bool contains(const ImVec2& p) const { return valid && p.x >= min.x && p.x < max.x && p.y >= min.y && p.y < max.y; }
   };
+  using CellBox = Box;   // the grid's name for it
+
   CellBox cellBox(int track, int scene) const;
+
+  // The mixer band's controls (decision 28). One per track, except the crossfader and its curve, which are the band's
+  // own; ask for those with any track. Where each was drawn, so a test can press it with real mouse input.
+  enum class MixControl { Volume, Pan, Mute, Solo, Assign, Crossfader, Curve };
+  Box mixBox(int track, MixControl which) const;
 
   void pump();    // host events, pad events and the meter; frame() calls it first, the tests call it themselves
   void frame();   // one frame of the whole window
@@ -124,6 +133,10 @@ class Ui {
   float padStepX_ = 0.0f, padStepY_ = 0.0f;
   float padW_ = 0.0f, padH_ = 0.0f;
   int gridTracks_ = 0, gridScenes_ = 0;
+
+  // Where the mixer band drew each of its controls, by control and track (MixControl has the column, the track the
+  // row). Cleared at the top of every band, so a track the set has not got answers with no box.
+  Box mixBox_[(int)MixControl::Curve + 1][session::kMaxTracks];
 
   HostCore& host_;
   perform::Perform perform_;
