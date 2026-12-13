@@ -350,12 +350,16 @@ audio is a pad: `EnginePads::loadPads` reads the clip's file (`session::readAudi
 `thunder_live_pad_set` with the clip's index and publishes the set once — when the engine opens and when a set is
 adopted. That publish is the control side's own path (the audio side adopts one snapshot at a quantum's top), so it can
 run while the engine plays; the engine applies a quantum's commands before it adopts that quantum's pads, so the
-performance waits (at most 10 ms) for the adoption before the grid starts. Two consequences, both measured: the first
+performance waits (at most 10 ms, and only when it published) for the adoption before the grid starts. A review of the
+three pad commits measured both of the awkward parts by taking them out: without the wait the first launch is silent in
+6 runs of 6, and without the catch-up the counter grows by one per block — both stay. Two consequences, both measured: the first
 play anchors the clock after the device started, so the transport is caught up to the host's frame once (the counter
 `frameMismatches()` shows that one, and only that one); and a clip with no file, or one the engine refuses, leaves the
 grid running and silent with the reason in `Perform::padError()`. A clip at or past the engine's 256 pads
 (`THUNDER_LIVE_PADS`, `perform::kEnginePads`) has no pad at all: `loadPads` reports it, `press` refuses it with the same
-reason (nothing is queued), and the UI writes it in the log once. The engine PR is still a local branch of the submodule
+reason (nothing is queued), and the UI writes it in the log once. A pause (`Perform::hostStopped`) frees the engine:
+`thunder_live` is made at one rate and the device can come back at another, so the next play makes it again at the
+device's rate and loads the clips (measured: the clip is heard again after the pause). The engine PR is still a local branch of the submodule
 (`docs/PR-ENGINE-PAD-START.md`), so the app builds against a pinned engine that does not have `thunder_live_pad_start`
 until it lands: this branch of the app is not mergeable before that one.
 

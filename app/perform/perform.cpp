@@ -66,7 +66,8 @@ bool Perform::loadSet(const std::string& path, std::string* error) {
 void Perform::setFolder(std::string folder) {
   mediaFolder_ = std::move(folder);
   padsStale_ = true;   // the clips may resolve to different files now
-  loadEnginePads();
+  // The set's clips are read against the new folder: with the audio playing they must be adopted before a launch.
+  if (loadEnginePads() && host_.running()) enginePads_.waitPadsAdopted();
 }
 
 bool Perform::saveSet(const std::string& path, std::string* error) const {
@@ -83,22 +84,32 @@ void Perform::syncClock(double bpm) {
   transport_.init(rate, bpm);
   // The engine the pads start on, at the device's rate. A refusal is counted by the pad output itself, never fatal:
   // the grid keeps its clock and the launches stay silent.
-  if (pads_ == &enginePads_) enginePads_.open(rate);
-  loadEnginePads();   // the first play opens the engine: the set's clips go in with it
+  if (pads_ == &enginePads_) {
+    std::string why;
+    if (!enginePads_.open(rate, &why)) {
+      // The engine is made at one rate, and a resume that skipped hostStopped() is how it can differ: say why the pads
+      // cannot reach this rate, and load the clips as soon as it does.
+      padsStale_ = true;
+      padError_ = why.empty() ? "the pad engine did not open" : why;
+    }
+  }
+  const bool published = loadEnginePads();   // the first play opens the engine: the set's clips go in with it
   clockReady_.store(true, std::memory_order_release);
-  // The pads were published while the clock runs: wait for the audio side to adopt them before the grid starts. The
-  // sink advances the transport in step meanwhile, so the two timelines stay one (the pads are silence until a launch).
-  if (pads_ == &enginePads_ && host_.running()) enginePads_.waitPadsAdopted(10);
+  // The pads went in with the clock anchored, so the audio side adopts them while the sink advances the transport: the
+  // grid's first launch is then after the adoption (see waitPadsAdopted) and the two timelines stay one timeline.
+  if (published && host_.running()) enginePads_.waitPadsAdopted();
 }
 
-void Perform::loadEnginePads() {
+bool Perform::loadEnginePads() {
   // Once per set and per engine: the engine's pads are staged on the control side and adopted as one snapshot, so this
-  // can run with the audio playing (the first play opens the engine before it gets here).
-  if (!padsStale_ || pads_ != &enginePads_ || !enginePads_.ready()) return;
+  // can run with the audio playing (the first play opens the engine before it gets here). True when it published them,
+  // which is when the caller must wait for the adoption before a launch can be queued (waitPadsAdopted).
+  if (!padsStale_ || pads_ != &enginePads_ || !enginePads_.ready()) return false;
   padsStale_ = false;
   std::string why;
   if (enginePads_.loadPads(launcher_.set(), mediaFolder_, &why)) padError_.clear();
   else padError_ = why.empty() ? "a clip's audio did not load" : why;
+  return true;
 }
 
 bool Perform::play(std::string* error) {
@@ -131,6 +142,13 @@ void Perform::anchorClock(int sampleRate, double bpm) {
 void Perform::hostStopped() {
   clockReady_.store(false, std::memory_order_release);
   pads_->allPadsStopped();
+  // The device may come back at another rate and the engine cannot change its own (open() refuses): with the audio
+  // stopped here, the engine is freed and the next play makes it again at whatever rate the device has, with the set's
+  // clips loaded. A pause that keeps the engine would play the pads at the old rate.
+  if (pads_ == &enginePads_) {
+    enginePads_.close();
+    padsStale_ = true;
+  }
 }
 
 void Perform::setBpm(double bpm) {

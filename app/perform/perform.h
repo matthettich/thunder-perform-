@@ -20,7 +20,9 @@
 //
 // The audio host is the app's own (app/host): no engine call happens here. `engineFrame` and the session's frame are
 // the same number — the count of frames the output has rendered since start() — which is the timeline the engine's
-// `at` takes, and `frameMismatches()` counts any block where the two disagreed (it must stay 0).
+// `at` takes, and `frameMismatches()` counts any block where the two disagreed. A first play opens the engine after the
+// device started, so the clock is anchored late: advanceBlock catches the transport up to the host's frame once, and
+// `frameMismatches()` shows that one and only that one.
 #ifndef TP_PERFORM_H
 #define TP_PERFORM_H
 
@@ -62,12 +64,6 @@ class PadOutput {
   virtual ~PadOutput() = default;
   virtual void padEvent(const PadEvent& event) = 0;
   virtual void allPadsStopped() {}
-};
-
-// Counts and records nothing: the seam with no engine, for a test or a shell that wants the grid silent.
-class NullPads final : public PadOutput {
- public:
-  void padEvent(const PadEvent&) override {}
 };
 
 // The app's pad output: the engine's live host (thunder_live) at the device's rate, started by the launcher's events and
@@ -118,12 +114,11 @@ class EnginePads final : public PadOutput, public PadRender {
   bool loadPads(const session::Set& set, const std::string& setFolder, std::string* error = nullptr);
   // The pads with audio the last loadPads() left in the engine.
   int loadedPads() const { return loaded_; }
-  // Control thread, with the audio running: waits (at most `timeoutMs`) until the audio side has adopted the pads a
-  // loadPads() published. The engine applies the quantum's commands BEFORE it adopts that quantum's pads, so a pad
-  // start queued in the same quantum as the publish would play a pad the engine does not have yet. Two quanta are
-  // waited for (one that was already in flight at the publish may not see them). False on a timeout; the engine is
-  // the same either way.
-  bool waitPadsAdopted(int timeoutMs = 50);
+  // Control thread, with the audio running: waits (at most kAdoptWaitMs) until the audio side has adopted the pads a
+  // loadPads() published. The engine applies a quantum's commands BEFORE it adopts that quantum's pads, so a pad start
+  // queued in the same quantum as the publish would play a pad the engine does not have yet. Two quanta are waited for:
+  // one that was already in flight at the publish may not see them. Only a publish needs this (Perform calls it then).
+  void waitPadsAdopted();
 
   // ---- PadOutput (the AUDIO thread) ------------------------------------------------------------------------------
   void padEvent(const PadEvent& event) override;
@@ -146,7 +141,7 @@ class EnginePads final : public PadOutput, public PadRender {
   thunder_live* live_ = nullptr;
   int rate_ = 0;
   std::vector<float> left_, right_;   // the engine's own buffers, sized in open(): nothing is allocated after it
-  bool hasAudio_[256] = {};           // the pads loadPads() gave samples to (a clip that lost its file must lose its pad)
+  bool hasAudio_[kEnginePads] = {};   // the pads loadPads() gave samples to (a clip that lost its file must lose its pad)
   int loaded_ = 0;
   std::atomic<bool> stopAll_{false};  // the UI asked for it: the audio thread's next block stops the engine's voices
   std::atomic<uint64_t> starts_{0};
@@ -219,7 +214,6 @@ class Perform final : private BlockSink {
   // The folder the open set's stored audio paths resolve against ("" when it was not loaded from a file). Setting it
   // makes the set's clips load into the engine again, so a shell that opens a set with a folder sets it before play().
   void setFolder(std::string folder);
-  const std::string& folder() const { return mediaFolder_; }
   // Why the last load of the set's clips into the engine failed, "" when all of them loaded. The grid runs either way.
   const std::string& padError() const { return padError_; }
 
@@ -233,7 +227,8 @@ class Perform final : private BlockSink {
   // The AUDIO thread's block (the host's BlockSink calls it). Public so a test can drive the session with no device
   // and no clock of its own. `blockStart` is the callback's first host frame.
   void advanceBlock(int64_t blockStart, int frames);
-  // Blocks whose `blockStart` disagreed with the transport's frame: it must stay 0 (they are one timeline).
+  // Blocks whose `blockStart` disagreed with the transport's frame, which are one timeline: the first play catches a
+  // late-anchored clock up once (see advanceBlock), and nothing else may add to it.
   uint64_t frameMismatches() const { return frameMismatches_.load(std::memory_order_relaxed); }
 
   // The event ring: the audio thread writes, the UI reads. A power of two.
@@ -242,7 +237,7 @@ class Perform final : private BlockSink {
  private:
   void onBlock(int64_t blockStart, int frames) override { advanceBlock(blockStart, frames); }
   void syncClock(double bpm);
-  void loadEnginePads();                 // control thread: the set's clips into the engine (once the engine is open)
+  bool loadEnginePads();                 // control thread: the set's clips into the engine; true when it published them
   void pushPad(const PadEvent& event);   // audio thread
   session::TimePoint clockNow() const { return transport_.now(); }
 

@@ -331,6 +331,25 @@ void fromFiles() {
     if (p > after) after = p;
   }
   check(after == 0.0f, "and STOP is silence (" + std::to_string((double)after) + ")");
+
+  // 3. A pause (the app's own path, app/ui/ui.cpp): the host stops, the engine goes with it (it cannot change rate),
+  // and the next play makes it again at the device's rate with the set's clips in it — so the clip is heard again.
+  host.stop();
+  perform.hostStopped();
+  check(!pads->ready(), "a paused host frees the engine (it is made again at the next play's rate)");
+  check(pads->loadedPads() == 0, "with no pads left in it (" + std::to_string(pads->loadedPads()) + ")");
+  const int64_t again = perform.press(0, 0);
+  check(again >= 0, "a press after the pause starts the audio again");
+  check(pads->ready() && pads->sampleRate() == host.sampleRate(),
+        "and the engine is back at the device's rate (" + std::to_string(pads->sampleRate()) + ")");
+  check(pads->loadedPads() == 1, "with the clip loaded again (" + std::to_string(pads->loadedPads()) + " pad)");
+  float resumed = 0.0f;
+  for (int i = 0; i < 400 && resumed == 0.0f; i++) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    const float p = host.takePeak();
+    if (p > resumed) resumed = p;
+  }
+  check(resumed > 0.0f, "and it is heard again (peak " + std::to_string((double)resumed) + ")");
   host.stop();
   perform.hostStopped();
 }

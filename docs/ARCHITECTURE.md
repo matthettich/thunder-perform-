@@ -172,8 +172,8 @@ name a frame the engine has passed. The counter shows that one catch-up and must
 rendered by the host's callback through `HostCore::setPadRender` on the same frames, mixed with the test core's output.
 It is the performance's default pad output (one line in `app/perform/perform.cpp`), opened at the device's rate when the
 clock is anchored; a shell or a test can pass another one instead, and a test runs a recorder and asserts the frames
-(96000 for a bar line at 120 BPM; 192000 for a 96000-frame loop's restart, reported as a `Retrigger`). `NullPads` is the
-silent one, still there for a caller that wants the grid with no engine.
+(96000 for a bar line at 120 BPM; 192000 for a 96000-frame loop's restart, reported as a `Retrigger`). A `PadOutput`
+that does nothing is a two-line class a caller writes itself; the app has no silent default any more.
 
 **The block sink runs first.** The host calls `BlockSink::onBlock` BEFORE it renders the block, so a launch's pad start
 names a frame of the block the engine is about to render and is applied inside it; the sink reads no engine output, so

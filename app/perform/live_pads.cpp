@@ -16,6 +16,16 @@
 
 namespace tp {
 namespace perform {
+namespace {
+
+// The longest the control thread waits for the audio side to adopt a pads publish (waitPadsAdopted). Two quanta at
+// 48 kHz are 5.3 ms; this leaves room for a device with a large block.
+constexpr int kAdoptWaitMs = 10;
+
+// A clip's pad is the engine's pad: this is the one number, and it is the engine's (live.h, THUNDER_LIVE_PADS).
+static_assert(kEnginePads == THUNDER_LIVE_PADS, "a clip's pad index must be an engine pad");
+
+}  // namespace
 
 EnginePads::EnginePads(HostCore& host) : host_(host) {}
 
@@ -44,6 +54,8 @@ bool EnginePads::open(int sampleRate, std::string* error) {
   // The engine's own buffers: sized here, so renderPads() never allocates (it is the device callback).
   left_.assign((size_t)kMaxBlock, 0.0f);
   right_.assign((size_t)kMaxBlock, 0.0f);
+  std::memset(hasAudio_, 0, sizeof hasAudio_);
+  loaded_ = 0;
   live_ = made;
   rate_ = rate;
   host_.setPadRender(this);   // the callback renders it from its next block on
@@ -57,6 +69,9 @@ void EnginePads::close() {
   rate_ = 0;
   left_.clear();
   right_.clear();
+  // The engine took its pads with it: the next open() has an empty pool, so loadPads() starts from nothing.
+  std::memset(hasAudio_, 0, sizeof hasAudio_);
+  loaded_ = 0;
 }
 
 bool EnginePads::loadPads(const session::Set& set, const std::string& setFolder, std::string* error) {
@@ -124,20 +139,19 @@ bool EnginePads::loadPads(const session::Set& set, const std::string& setFolder,
   return ok;
 }
 
-bool EnginePads::waitPadsAdopted(int timeoutMs) {
+void EnginePads::waitPadsAdopted() {
   thunder_live* L = live_;
-  if (!L) return false;
+  if (!L) return;
   thunder_live_stats s;
   std::memset(&s, 0, sizeof s);
   s.size = (uint32_t)sizeof s;
-  if (thunder_live_stats_get(L, &s) != THUNDER_LIVE_OK) return false;
+  if (thunder_live_stats_get(L, &s) != THUNDER_LIVE_OK) return;
   const uint64_t want = s.quanta + 2;   // one quantum may already have been in flight when the pads were published
-  for (int i = 0; i < timeoutMs; i++) {
-    if (s.quanta >= want) return true;
+  for (int i = 0; i < kAdoptWaitMs; i++) {
+    if (s.quanta >= want) return;
     std::this_thread::sleep_for(std::chrono::milliseconds(1));
-    if (thunder_live_stats_get(L, &s) != THUNDER_LIVE_OK) return false;
+    if (thunder_live_stats_get(L, &s) != THUNDER_LIVE_OK) return;
   }
-  return s.quanta >= want;
 }
 
 void EnginePads::padEvent(const PadEvent& event) {

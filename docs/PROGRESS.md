@@ -53,7 +53,7 @@ setarch $(uname -m) -R ./build-tsan/tests/test_session_threads   # setarch: this
 
 The eleven targets are `test_tone`, `test_bridge`, `test_report` (10 checks), `test_ui` (55), `test_session` (74),
 `test_transport` (30), `test_launcher` (63), `test_session_threads` (9), `test_host_session` (37),
-`test_clip_import` (62) and `test_engine_pads` (72). None of them needs a network, a window or a real audio device: the
+`test_clip_import` (62) and `test_engine_pads` (78). None of them needs a network, a window or a real audio device: the
 ones that touch a device use the null one. TSan was re-run at `d567ba0` and is clean (9/9, 0 failures).
 
 **Where a new session should start, in order.**
@@ -74,7 +74,7 @@ ones that touch a device use the null one. TSan was re-run at `d567ba0` and is c
    `PadOutput` (one line in `app/perform/perform.cpp`): Launch and Retrigger call `thunder_live_pad_start`, Stop calls
    `thunder_live_stop_track`, `allPadsStopped` calls `thunder_live_stop`, and the host renders that engine in the same
    callback (`HostCore::setPadRender`, and the block sink now runs before the render so a start lands in its own block).
-   `tests/test_engine_pads` (72 checks) drives it frame by frame — silent up to the frame, sound on it, the legato
+   `tests/test_engine_pads` (78 checks) drives it frame by frame — silent up to the frame, sound on it, the legato
    offset inside the pad, stop_track silent 48 ms later, the stop command 50 ms — and on the null device: a press on the
    grid is a measured peak, and STOP is silence.
    **A clip plays from its file** (13 Dec): `session::readAudioSamples` reads the clip's WAV (PCM 8/16/24/32, float
@@ -87,6 +87,12 @@ ones that touch a device use the null one. TSan was re-run at `d567ba0` and is c
    Two things this slice taught: the engine applies a quantum's commands before it adopts that quantum's pads (the
    performance waits at most 10 ms for the adoption before the grid starts, or the first launch is silent), and the first
    play anchors the clock after the device started (the transport is caught up to the host's frame once).
+   **Reviewed** (13 Dec, the three pad commits): both of those were measured with the code taken out — without the wait
+   the first launch is silent in 6 runs of 6, and without the catch-up the mismatch counter grows by one per block — so
+   neither goes. What did change: `NullPads` and `Perform::folder()` are gone (nothing used them), the wait runs only
+   when the pads were actually published (it was paid on every play), and a pause frees the engine — the device can come
+   back at another rate, so the next play makes the engine again at that rate and loads the clips (measured: the clip is
+   heard again after the pause, 0.354).
    **The app branch needs the engine branch**: it calls a function that is
    only in the submodule's local `feature/live-pad-start`, so it cannot be merged before the engine PR.
 2. **Clip import's app side — done on `phase1/clip-import-app` (`d567ba0`).** `--set FILE.tpset` loads a set
