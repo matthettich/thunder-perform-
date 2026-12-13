@@ -38,3 +38,8 @@ target_link_libraries(test_engine_pads PRIVATE tp_perform)
 add_executable(test_session_threads test_session_threads.cpp)
 target_link_libraries(test_session_threads PRIVATE tp_session Threads::Threads)
 add_test(NAME test_session_threads COMMAND test_session_threads)
+
+# The engine patch step is one command: CI (five steps), the configure error, the recipe in docs/PROGRESS.md and the PR
+# doc. This is a text check (no build, no compiler): the four files must give the same command, or the check is red.
+add_test(NAME test_patch_command
+         COMMAND ${CMAKE_COMMAND} "-Droot=${PROJECT_SOURCE_DIR}" -P "${CMAKE_CURRENT_SOURCE_DIR}/patch_command.cmake")

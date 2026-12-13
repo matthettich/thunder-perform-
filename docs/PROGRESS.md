@@ -41,9 +41,9 @@ git submodule update --init thunder-plus     # the engine, pinned to 6b9dc96 on 
 git -C thunder-plus apply ../docs/patches/0001-live-a-scheduled-pad-start.patch   # the pads: needed until the engine PR lands
 export PATH="$HOME/.venv/bin:$PATH"
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo
-cmake --build build -j 6 && ctest --test-dir build --output-on-failure    # 10/10
+cmake --build build -j 6 && ctest --test-dir build --output-on-failure    # 12/12
 mkdir -p /tmp/loc && localedef -i de_DE -f UTF-8 /tmp/loc/de_DE.UTF-8
-LOCPATH=/tmp/loc ctest --test-dir build      # 10/10, the comma-locale lines of test_session
+LOCPATH=/tmp/loc ctest --test-dir build      # 12/12, the comma-locale lines of test_session
 # The session's thread contract, under the sanitizer (its own build, session target only):
 cmake -S . -B build-tsan -DTP_TSAN=ON -DCMAKE_BUILD_TYPE=RelWithDebInfo
 cmake --build build-tsan --target test_session_threads -j 6
@@ -52,9 +52,10 @@ setarch $(uname -m) -R ./build-tsan/tests/test_session_threads   # setarch: this
 ./build/app/thunder_perform_shot --out /tmp/ui.ppm --playing --seconds 3 --size 1280 800
 ```
 
-The eleven targets are `test_tone`, `test_bridge`, `test_report` (10 checks), `test_ui` (55), `test_session` (74),
+The twelve targets are `test_tone`, `test_bridge`, `test_report` (10 checks), `test_ui` (55), `test_session` (74),
 `test_transport` (30), `test_launcher` (63), `test_session_threads` (9), `test_host_session` (37),
-`test_clip_import` (62) and `test_engine_pads` (78). None of them needs a network, a window or a real audio device: the
+`test_clip_import` (62), `test_engine_pads` (78) and `test_patch_command` (a text check, no compiler: the engine patch
+command must be the same in CI, `cmake/engine.cmake`, this file's recipe and `docs/PR-ENGINE-PAD-START.md`). None of them needs a network, a window or a real audio device: the
 ones that touch a device use the null one. TSan was re-run at `d567ba0` and is clean (9/9, 0 failures).
 
 **Where a new session should start, in order.**
