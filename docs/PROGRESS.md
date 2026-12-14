@@ -54,7 +54,7 @@ setarch $(uname -m) -R ./build-tsan/tests/test_session_threads   # setarch: this
 
 The twelve targets are `test_tone`, `test_bridge`, `test_report` (10 checks), `test_ui` (55), `test_session` (74),
 `test_transport` (30), `test_launcher` (63), `test_session_threads` (9), `test_host_session` (37),
-`test_clip_import` (62), `test_engine_pads` (78) and `test_patch_command` (a text check, no compiler: the engine patch
+`test_clip_import` (62), `test_engine_pads` (79) and `test_patch_command` (a text check, no compiler: the engine patch
 command must be the same in CI, `cmake/engine.cmake`, this file's recipe and `docs/PR-ENGINE-PAD-START.md`). None of them needs a network, a window or a real audio device: the
 ones that touch a device use the null one. TSan was re-run at `d567ba0` and is clean (9/9, 0 failures).
 
@@ -76,7 +76,7 @@ ones that touch a device use the null one. TSan was re-run at `d567ba0` and is c
    `PadOutput` (one line in `app/perform/perform.cpp`): Launch and Retrigger call `thunder_live_pad_start`, Stop calls
    `thunder_live_stop_track`, `allPadsStopped` calls `thunder_live_stop`, and the host renders that engine in the same
    callback (`HostCore::setPadRender`, and the block sink now runs before the render so a start lands in its own block).
-   `tests/test_engine_pads` (78 checks) drives it frame by frame — silent up to the frame, sound on it, the legato
+   `tests/test_engine_pads` (79 checks) drives it frame by frame — silent up to the frame, sound on it, the legato
    offset inside the pad, stop_track silent 48 ms later, the stop command 50 ms — and on the null device: a press on the
    grid is a measured peak, and STOP is silence.
    **A clip plays from its file** (13 Dec): `session::readAudioSamples` reads the clip's WAV (PCM 8/16/24/32, float

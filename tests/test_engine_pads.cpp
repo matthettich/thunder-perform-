@@ -70,6 +70,26 @@ tp::HostOptions hostOptions() {
   return o;
 }
 
+// How much of the output after a press's frame is measured: a press sounds on the frame it names, so 4800 frames
+// (100 ms at 48 kHz, 19 blocks) is a wide margin that still stops short of a 24000-frame clip's loop restart.
+constexpr int64_t kAudibleAfterPress = 4800;
+
+// The peak at the host's output, measured over frames rather than a wall clock: it reads until the output has rendered
+// `untilFrame` (a host frame), so a machine that keeps the audio thread waiting only makes the test slower, never
+// silent. It reads the peak before it tests the frame because the callback publishes the peak before it counts the
+// frames, so the read that sees the last frame already holds that frame's peak. The 10 s backstop turns a timeline
+// that stopped advancing into a failure instead of a hang.
+float peakByFrame(tp::HostCore& host, int64_t untilFrame) {
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+  float peak = 0.0f;
+  for (;;) {
+    const float p = host.takePeak();
+    if (p > peak) peak = p;
+    if (host.frames() >= untilFrame || std::chrono::steady_clock::now() >= deadline) return peak;
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+  }
+}
+
 // The class on its own, with no device: every frame is the test's.
 void offline() {
   const std::vector<float> sig = makeSignal();
@@ -304,12 +324,8 @@ void fromFiles() {
   check(pads != nullptr && pads->loadedPads() == 1, "the clip's file is one pad in the engine (" +
                                                        std::to_string(pads ? pads->loadedPads() : -1) + ")");
   check(perform.padError().find("missing.wav") != std::string::npos, "and the clip with no file is said: " + perform.padError());
-  float peak = 0.0f;
-  for (int i = 0; i < 400 && peak == 0.0f; i++) {
-    std::this_thread::sleep_for(std::chrono::milliseconds(2));
-    const float p = host.takePeak();
-    if (p > peak) peak = p;
-  }
+  // The frames after the press's frame, not a wall-clock window a busy machine can steal.
+  const float peak = peakByFrame(host, at + kAudibleAfterPress);
   check(peak > 0.0f, "and the clip's audio is at the host's output (peak " + std::to_string((double)peak) + ")");
   const thunder_live_stats st = stats(pads->engine());
   check(st.notes_played > 0 && st.notes_no_pad == 0, "played as a note on a pad with audio (" + std::to_string(st.notes_played) +
@@ -338,17 +354,17 @@ void fromFiles() {
   perform.hostStopped();
   check(!pads->ready(), "a paused host frees the engine (it is made again at the next play's rate)");
   check(pads->loadedPads() == 0, "with no pads left in it (" + std::to_string(pads->loadedPads()) + ")");
+  const uint64_t startsBefore = pads->starts();
   const int64_t again = perform.press(0, 0);
   check(again >= 0, "a press after the pause starts the audio again");
   check(pads->ready() && pads->sampleRate() == host.sampleRate(),
         "and the engine is back at the device's rate (" + std::to_string(pads->sampleRate()) + ")");
   check(pads->loadedPads() == 1, "with the clip loaded again (" + std::to_string(pads->loadedPads()) + " pad)");
-  float resumed = 0.0f;
-  for (int i = 0; i < 400 && resumed == 0.0f; i++) {
-    std::this_thread::sleep_for(std::chrono::milliseconds(2));
-    const float p = host.takePeak();
-    if (p > resumed) resumed = p;
-  }
+  // The same frames as above: the press names the frame, and the clip's 24000-frame loop restart stays outside the
+  // window, so the pad-start count below is exactly one.
+  const float resumed = peakByFrame(host, again + kAudibleAfterPress);
+  check(pads->starts() == startsBefore + 1, "the press after the pause is a pad start the engine took (" +
+                                                std::to_string((long long)(pads->starts() - startsBefore)) + " of them)");
   check(resumed > 0.0f, "and it is heard again (peak " + std::to_string((double)resumed) + ")");
   host.stop();
   perform.hostStopped();
@@ -386,16 +402,17 @@ void onTheHost() {
 
   const int64_t at = perform.press(0, 0);
   check(at >= 0, "a press on the grid is accepted");
-  float peak = 0.0f;
-  for (int i = 0; i < 400 && peak == 0.0f; i++) {
-    std::this_thread::sleep_for(std::chrono::milliseconds(2));
-    const float p = host.takePeak();
-    if (p > peak) peak = p;
-  }
+  // The same rule as above: the measurement follows the output's frames rather than the clock (a loaded machine renders
+  // late, it does not render less).
+  const float peak = peakByFrame(host, at + kAudibleAfterPress);
   check(pads->starts() == 1, "the press reached the engine as one pad start");
   check(pads->refused() == 0, "with nothing refused");
   check(peak > 0.0f, "and the pad is audible at the host's output (peak " + std::to_string((double)peak) + ")");
-  check(perform.frameMismatches() == 0, "the host's frames and the transport's are one timeline");
+  // The first play anchors the clock while the device may already have rendered a block, and advanceBlock catches that
+  // up once (perform.h). Which block that lands on is the device's timing, not the app's, so one is allowed here for
+  // the same reason as in the pause check: a loaded machine only delays the anchor.
+  const uint64_t mismatches = perform.frameMismatches();
+  check(mismatches <= 1, "the clock is caught up once, not every block (" + std::to_string(mismatches) + ")");
   check(perform.trackPlaying(0), "the grid shows the track playing");
 
   perform.stop();

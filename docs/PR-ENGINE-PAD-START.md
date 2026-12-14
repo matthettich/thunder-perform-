@@ -165,7 +165,7 @@ Stop               at frame            ->  thunder_live_stop_track(L, track, fra
 allPadsStopped()                       ->  thunder_live_stop(L, THUNDER_LIVE_NOW)
 ```
 
-Nothing in the launcher's model, the grid or the tests' timing changes. `tests/test_engine_pads` (78 checks, PASS) drives
+Nothing in the launcher's model, the grid or the tests' timing changes. `tests/test_engine_pads` (79 checks, PASS) drives
 it frame by frame and through the app's null device: silent up to the named frame and sound on it, the legato offset
 starting inside the pad, `stop_track` silent 48 ms later, `allPadsStopped` silent 50 ms later, a clip with no pad audio
 accepted and silent (`notes_no_pad`), a clip above 255 refused and counted, and a press on the grid measured as a peak
