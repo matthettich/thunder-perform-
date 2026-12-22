@@ -443,6 +443,43 @@ int main() {
             "and through every edit the audio ran and the first clip played on");
       press(imp.editBox());
       imp.perform().stop();
+
+      // The tempo of an imported loop: 8 beats of clicks at 100 BPM, exactly. It is heard on a thread of its own.
+      {
+        const int beat = 48000 * 60 / 100;
+        std::vector<float> clicks((size_t)(8 * beat), 0.0f);
+        for (int b = 0; b < 8; b++)
+          for (int i = 0; i < 2400; i++)
+            clicks[(size_t)(b * beat + i)] = 0.8f * std::exp(-(float)i / 300.0f) * std::sin((float)i * (b % 4 ? 0.13f : 0.2f));
+        const std::string file = (dir / "media" / "clicks.wav").string();
+        std::vector<unsigned char> w;
+        auto u32 = [&](unsigned v) { for (int i = 0; i < 4; i++) w.push_back((unsigned char)(v >> (8 * i))); };
+        auto u16 = [&](unsigned v) { w.push_back((unsigned char)v); w.push_back((unsigned char)(v >> 8)); };
+        auto tag = [&](const char* t) { w.insert(w.end(), t, t + 4); };
+        tag("RIFF"); u32(36 + (unsigned)clicks.size() * 2); tag("WAVE"); tag("fmt "); u32(16); u16(1); u16(1); u32(48000); u32(96000); u16(2); u16(16);
+        tag("data"); u32((unsigned)clicks.size() * 2);
+        for (float v : clicks) u16((unsigned)(int)std::lround(v * 32767.0f) & 0xffffu);
+        if (FILE* f = std::fopen(file.c_str(), "wb")) { std::fwrite(w.data(), 1, w.size(), f); std::fclose(f); }
+        press(imp.cellBox(1, 1));
+        check(imp.importSelected(file, &why) && imp.detecting(), "an import starts listening for the tempo" + (why.empty() ? std::string() : ": " + why));
+        for (int i = 0; i < 2000 && imp.detecting(); i++) {
+          std::this_thread::sleep_for(std::chrono::milliseconds(5));
+          frame(imp);
+        }
+        const tp::session::Clip* heard = imp.perform().set().clip(imp.perform().set().clipAt(1, 1));
+        check(heard && std::fabs(heard->bpm - 100.0) < 0.05 && heard->sync && heard->beats() == 8.0,
+              "it finds 100 BPM and 8 beats, and the loop follows the set (" + std::to_string(heard ? heard->bpm : 0.0) + ")");
+        press(imp.syncBox());
+        heard = imp.perform().set().clip(imp.perform().set().clipAt(1, 1));
+        check(heard && !heard->sync && heard->bpm > 0.0, "SYNC turns that off and keeps the tempo");
+        press(imp.syncBox());
+        const std::string kept = (dir / "tempo.tpset").string();
+        tp::session::Set back;
+        check(imp.perform().saveSet(kept, &why) && tp::session::loadSet(kept, &back, &why), "the set saves with it");
+        bool stored = false;
+        for (const tp::session::Clip& c : back.clips) stored |= c.name == "clicks" && c.sync && std::fabs(c.bpm - 100.0) < 0.05;
+        check(stored, "and the file keeps the tempo and SYNC");
+      }
     }
 
     // ---- the shell's file dialog and SAVE (decision 28): an import is not lost when the app restarts

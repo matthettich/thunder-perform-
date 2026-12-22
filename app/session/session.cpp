@@ -165,6 +165,13 @@ int64_t Clip::lengthFrames(int deviceRate) const {
   return (int64_t)std::llround(n);
 }
 
+double Clip::beats() const {
+  if (!(bpm > 0.0) || !std::isfinite(bpm) || frames <= 0 || rate <= 0) return 0.0;
+  const double n = (double)frames / (double)rate * bpm / 60.0;
+  const double whole = std::round(n);
+  return whole >= 1.0 && std::fabs(n - whole) <= 0.02 ? whole : n;
+}
+
 void Set::reset(int trackCount, int sceneCount) {
   trackCount = std::min(kMaxTracks, std::max(1, trackCount));
   sceneCount = std::min(kMaxScenes, std::max(1, sceneCount));
@@ -239,6 +246,7 @@ bool Set::valid(std::string* error) const {
     const Clip& c = clips[i];
     if (c.frames < 0) return bad("clip " + std::to_string(i) + ": a negative length");
     if (c.rate < kMinRate || c.rate > kMaxRate) return bad("clip " + std::to_string(i) + ": the rate is out of range");
+    if (!std::isfinite(c.bpm) || c.bpm < 0.0 || c.bpm > 1000.0) return bad("clip " + std::to_string(i) + ": the tempo must be 0 .. 1000");
     if (!std::isfinite(c.gainDb)) return bad("clip " + std::to_string(i) + ": the gain is not finite");
   }
   std::vector<bool> seen(clips.size(), false);
@@ -399,6 +407,8 @@ std::string toJson(const Set& set) {
     o.set("mode", json::Value::of(std::string(launchModeName(c.mode))));
     o.set("legato", json::Value::of(c.legato));
     o.set("loop", json::Value::of(c.loop));
+    o.set("bpm", json::Value::of(c.bpm));
+    o.set("sync", json::Value::of(c.sync));
     clips.array.push_back(std::move(o));
   }
   root.set("clips", std::move(clips));
@@ -527,6 +537,8 @@ bool fromJson(const std::string& text, Set* out, std::string* error) {
       c.legato = flagOr(o.find("legato"), false);
       // Decision 23: a set written before the flag existed loads as a loop, which is what a sample in a cell is.
       c.loop = flagOr(o.find("loop"), true);
+      c.bpm = numOr(o.find("bpm"), 0.0);
+      c.sync = flagOr(o.find("sync"), false);
       set.clips.push_back(std::move(c));
     }
   }

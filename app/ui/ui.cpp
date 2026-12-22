@@ -8,6 +8,8 @@
 // track the scheduler says is running.
 #include "ui.h"
 
+#include "tempo.h"
+
 #include <algorithm>
 #include <cfloat>
 #include <chrono>
@@ -356,6 +358,8 @@ bool Ui::importSelected(const std::string& path, std::string* error) {
     if (cell.kind == session::CellKind::Stop) { *why = "that pad is a stop; clear it first"; return false; }
     session::Clip clip;
     if (cell.kind == session::CellKind::Clip && set->clip(cell.clip)) clip = *set->clip(cell.clip);
+    clip.bpm = 0.0;   // the old file's; the new one is listened to below
+    clip.sync = false;
     const bool fresh = cell.kind != session::CellKind::Clip;
     if (!session::importClipAudio(&clip, setFolder_, path, why)) {
       if (why->empty()) *why = "the file did not import";
@@ -381,11 +385,65 @@ bool Ui::importSelected(const std::string& path, std::string* error) {
   if (!done) return false;
   fileCheckFor_.clear();   // the stored path may have changed; the footer re-checks it
   const session::Clip* now = perform_.set().clip(perform_.set().clipAt(track, scene));
+  detectTempo(perform_.set().clipAt(track, scene), true);
   char b[192];
   std::snprintf(b, sizeof b, "imported '%s' - %lld frames at %d Hz", now ? now->name.c_str() : "?",
                 now ? (long long)now->frames : 0, now ? now->rate : 0);
   note(b);
   return true;
+}
+
+void Ui::detectTempo(int index, bool follow) {
+  const session::Clip* clip = perform_.set().clip(index);
+  if (!clip || clip->audio.empty()) return;
+  Found job;
+  job.clip = index;
+  job.audio = clip->audio;
+  job.follow = follow;
+  const std::string path = session::resolveSetPath(setFolder_, clip->audio);
+  detecting_++;
+  std::thread([job, path, inbox = inbox_]() mutable {
+    std::vector<float> left, right;
+    session::AudioFileInfo info;
+    std::string why;
+    if (session::readAudioSamples(path, &left, &right, &info, &why)) {
+      for (size_t i = 0; i < right.size() && i < left.size(); i++) left[i] = 0.5f * (left[i] + right[i]);
+      const session::TempoAnalysis t = session::analyzeTempo(left.data(), (int64_t)left.size(), info.rate);
+      if (t.confidence > 0.3f) {   // white noise scores about 0.1
+        job.bpm = t.bpm;
+        job.exact = t.exactLoop;
+      }
+    }
+    std::lock_guard<std::mutex> hold(inbox->lock);
+    inbox->found.push_back(job);
+  }).detach();
+}
+
+void Ui::takeTempos() {
+  if (detecting_ == 0) return;
+  std::vector<Found> found;
+  {
+    std::lock_guard<std::mutex> hold(inbox_->lock);
+    found.swap(inbox_->found);
+  }
+  for (const Found& f : found) {
+    detecting_--;
+    const session::Clip* clip = perform_.set().clip(f.clip);
+    if (!clip || clip->audio != f.audio) continue;   // it has another file by now
+    if (f.bpm <= 0.0) {
+      note("tempo: none found in '" + clip->name + "'");
+      continue;
+    }
+    edit([&](session::Set* set, std::string*) {
+      session::Clip* c = set->clip(f.clip);
+      c->bpm = f.bpm;
+      if (f.follow && f.exact) c->sync = true;
+      return true;
+    }, "tempo");
+    char b[160];
+    std::snprintf(b, sizeof b, "tempo: '%s' is %.2f BPM", perform_.set().clip(f.clip)->name.c_str(), f.bpm);
+    note(b);
+  }
 }
 
 bool Ui::clearSelected(std::string* error) {
@@ -616,6 +674,7 @@ void Ui::notePads() {
     const std::string track =
         e.track >= 0 && e.track < set.trackCount() ? set.tracks[(size_t)e.track].name : std::string("track ?");
     char b[192];
+    if (e.kind == session::Launcher::EventKind::Resync) continue;   // the same clip, still playing
     if (e.kind == session::Launcher::EventKind::Stop) {
       std::snprintf(b, sizeof b, "- %s @ %lld", track.c_str(), (long long)e.frame);
     } else {
@@ -649,6 +708,7 @@ void Ui::pump() {
   }
 
   notePads();
+  takeTempos();
 }
 
 void Ui::frame() {
@@ -779,7 +839,7 @@ void Ui::frame() {
     const float mixBtnH = S(28);
     const float mixBandH = S(12) + 2.0f * (mixRowH + S(4)) + mixBtnH + S(10) + mixRowH;
     // The grid takes what is left after the mixer band, the meter, the state lines, the import footer and the log.
-    const float reserve = (width > S(760) ? S(262) : S(286)) + mixBandH + S(16);
+    const float reserve = (width > S(760) ? S(300) : S(gDisplay.touch ? 286 : 325)) + mixBandH + S(16);
     const float room = std::max(S(120), ImGui::GetContentRegionAvail().y - reserve);
     const float cellH = std::min(S(78), std::max(S(38), room / (float)(scenes + 2) - gap));
     const float headerH = std::min(S(18), cellH * 0.42f);
@@ -1078,6 +1138,10 @@ void Ui::frame() {
         char secs[32];
         std::snprintf(secs, sizeof secs, "  ·  %.2f s", (double)target->frames / (double)target->rate);
         title += secs;
+        if (target->bpm > 0.0) {
+          std::snprintf(secs, sizeof secs, target->beats() == std::floor(target->beats()) ? "  ·  %.0f beats" : "  ·  %.2f beats", target->beats());
+          title += secs;
+        }
       }
     }
     if (fileCheckState_ == 2 && target && !target->audio.empty()) errorLine(dl, width, title);
@@ -1134,9 +1198,38 @@ void Ui::frame() {
         clearSelected();
       }
       ImGui::EndDisabled();
+
+      // Its tempo: SYNC, the file's own BPM (drag to correct it), and half or double, which is the usual mistake when a
+      // tempo is worked out by ear or by machine. FIND listens again.
+      const bool known = target && target->bpm > 0.0;
+      ImGui::BeginDisabled(!known);
+      if (stateButton("SYNC", shown.sync, kGreen, kInverse, ImVec2(each, h))) change([](session::Clip* c) { c->sync = !c->sync; });
+      syncBox_ = rectOf(ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
+      ImGui::SameLine();
+      if (!clipBpmHeld_) clipBpm_ = (float)shown.bpm;
+      ImGui::SetNextItemWidth(each);
+      ImGui::DragFloat("##clipbpm", &clipBpm_, 0.05f, 30.0f, 400.0f, known ? "%.2f" : detecting() ? "..." : "BPM ?");
+      clipBpmHeld_ = ImGui::IsItemActive();
+      if (ImGui::IsItemDeactivatedAfterEdit()) {
+        const double bpm = std::min(400.0, std::max(30.0, (double)clipBpm_));
+        change([bpm](session::Clip* c) { c->bpm = bpm; });
+      }
+      const float small = (each - gap) * 0.5f;
+      ImGui::SameLine();
+      if (ImGui::Button("/2", ImVec2(small, h))) change([](session::Clip* c) { c->bpm *= 0.5; });
+      ImGui::SameLine();
+      if (ImGui::Button("x2", ImVec2(small, h))) change([](session::Clip* c) { c->bpm *= 2.0; });
+      ImGui::EndDisabled();
+      ImGui::SameLine();
+      ImGui::BeginDisabled(!target || target->audio.empty() || detecting());
+      if (ImGui::Button(detecting() ? "..." : "FIND", ImVec2(each, h))) detectTempo(sel.clip, false);
+      ImGui::EndDisabled();
       ImGui::PopStyleVar();
     }
     const float button = S(96);
+    // A phone has a picker and no keyboard here: IMPORT goes on the row of OPEN and SAVE, and the path field is left out.
+    const bool pickerOnly = gDisplay.touch && chooser_;
+    if (!pickerOnly) {
     // "..." and not "BROWSE": a shell that has a dialog spends 52 points here, which still leaves the field its 120 at
     // the Fold's 344-wide cover (content width 304: 136 + 52 + 96 + two gaps).
     const float browse = chooser_ ? S(52) : 0.0f;
@@ -1161,6 +1254,7 @@ void Ui::frame() {
       std::string why;
       importSelected(importPath_, &why);   // the reason lands in error_, which the state block shows in red
     }
+    }
 
     // ---- the set's own file: an import changes the open set only, so SAVE is what carries it across a restart, and
     // OPEN takes a .tpset from somewhere else (on the phone the picker copies it into the app's own storage, decision
@@ -1168,6 +1262,15 @@ void Ui::frame() {
     {
       ImGui::Dummy(ImVec2(0, S(2)));
       const float open = S(72);
+      if (pickerOnly) {
+        ImGui::BeginDisabled(!picked || sel.kind == session::CellKind::Stop);
+        if (ImGui::Button("IMPORT", ImVec2(button, 0))) {
+          std::string why;
+          browseImport(&why);
+        }
+        ImGui::EndDisabled();
+        ImGui::SameLine();
+      }
       ImGui::BeginDisabled(!chooser_);
       if (ImGui::Button("OPEN", ImVec2(open, 0))) {
         std::string why;
@@ -1185,7 +1288,7 @@ void Ui::frame() {
       ImGui::EndDisabled();
       ImGui::SameLine();
       const std::string shown = setPath_.empty() ? std::string("set: not saved yet") : "set: " + setPath_;
-      const std::string clipped = fit(shown, gFont, smallSize, width - open - button - gap * 2.0f);
+      const std::string clipped = fit(shown, gFont, smallSize, width - open - button * (pickerOnly ? 2.0f : 1.0f) - gap * 3.0f);
       ImGui::TextDisabled("%s", clipped.c_str());
     }
 

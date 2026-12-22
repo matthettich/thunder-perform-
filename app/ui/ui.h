@@ -21,6 +21,8 @@
 
 #include <cstdint>
 #include <functional>
+#include <memory>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -122,6 +124,10 @@ class Ui {
   // adopts while it plays (Perform::editSet). `what` starts the log line of a refusal.
   bool edit(const std::function<bool(session::Set*, std::string*)>& change, const char* what, std::string* error = nullptr);
   bool clearSelected(std::string* error = nullptr);   // empties the picked pad; a clip that plays there stops
+  // Listens to a clip's file for its tempo, on a thread of its own; a later frame puts the answer on the clip. An import
+  // does this by itself. `follow`: a file that is a whole number of beats long is set to follow the set's tempo.
+  void detectTempo(int clip, bool follow);
+  bool detecting() const { return detecting_ > 0; }
   bool resizeGrid(int tracks, int scenes, std::string* error = nullptr);   // refuses to drop a track or scene with clips
   const std::vector<std::string>& log() const { return log_; }
 
@@ -169,6 +175,7 @@ class Ui {
   // Where the footer's SAVE button was drawn (the file the open set came from, written with the faders).
   Box saveBox() const { return saveBox_; }
   Box editBox() const { return editBox_; }   // the grid's EDIT button
+  Box syncBox() const { return syncBox_; }   // the clip panel's SYNC
   Box loopBox() const { return loopBox_; }   // the clip panel's LOOP
 
   void pump();    // host events, pad events and the meter; frame() calls it first, the tests call it themselves
@@ -202,6 +209,23 @@ class Ui {
   int selectedTrack_ = -1;      // the pad picked last (a press selects it): the footer imports into its clip
   int selectedScene_ = -1;
   char importPath_[512] = "";   // the footer's path field, kept between frames
+  // The answers of detectTempo()'s threads. Shared with them, so a window that closes does not wait for a long file.
+  struct Found {
+    int clip = -1;
+    std::string audio;   // the stored path that was listened to: an answer for a clip that has another file is dropped
+    double bpm = 0.0;
+    bool exact = false, follow = false;
+  };
+  struct Inbox {
+    std::mutex lock;
+    std::vector<Found> found;
+  };
+  std::shared_ptr<Inbox> inbox_ = std::make_shared<Inbox>();
+  int detecting_ = 0;
+  void takeTempos();
+  float clipBpm_ = 0.0f;        // the tempo field while it is dragged
+  bool clipBpmHeld_ = false;
+  Box syncBox_;
   bool editing_ = false;        // EDIT is on: a pad press picks and does not launch
   float gainDb_ = 0.0f;         // the gain slider while it is dragged
   bool gainHeld_ = false;

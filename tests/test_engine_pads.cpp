@@ -175,18 +175,34 @@ void offline() {
   check(silent(l, 24000, 28000), "and it is silent");
   check(after.notes_no_pad > before.notes_no_pad, "the engine counts it as a note on a pad with no audio");
 
+  // 5b. A clip at another speed: at 1.5 times, the frame n of the output is the frame 1.5 n of the clip.
+  e.clip = 0;
+  e.frame = 28160;   // on the engine's own 128-frame step, as the app's blocks always are
+  run(28160);
+  e.rate = 1.5;
+  pads.padEvent(e);
+  run(30208);
+  check(std::fabs((double)l[29160] / (double)sig[1500] - gain) < std::fabs(gain) * 2e-2, "a clip played at 1.5 times its speed is 1500 frames in after 1000 (" + std::to_string((double)l[29160]) + " for " + std::to_string((double)sig[1500] * gain) + ", from " + std::to_string((double)l[28160]) + ")");
+  e.kind = tp::session::Launcher::EventKind::Stop;
+  e.frame = 30208;
+  pads.padEvent(e);
+  run(32640);
+  e.kind = tp::session::Launcher::EventKind::Launch;
+  e.rate = 1.0;
+
   // 6. A clip that is not a pad (above 255): the engine refuses, and the refusal is counted, not lost.
   e.clip = 300;
   pads.padEvent(e);
-  check(pads.refused() == 1 && pads.starts() == 3, "a clip that is not a pad is refused and counted");
+  check(pads.refused() == 1 && pads.starts() == 4, "a clip that is not a pad is refused and counted");
 
   // 7. With the engine closed every event is refused, and nothing crashes.
   pads.close();
   check(!pads.ready(), "close frees the engine");
   pads.padEvent(e);
   check(pads.refused() == 2, "and an event with no engine is refused and counted");
-  run(30000);
-  check(silent(l, 28000, 30000), "with nothing rendered");
+  const int64_t closed = frame;
+  run(32768);
+  check(silent(l, (size_t)closed, 32768), "with nothing rendered");
 }
 
 // A WAV the test writes: `bits` of PCM (8, 16, 24 or 32) or float (32 or 64), mono or stereo with `right`, at

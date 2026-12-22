@@ -228,7 +228,10 @@ void EnginePads::padEvent(const PadEvent& event) {
       x.ofs_sec = (double)event.offset / (double)rate_;
       x.dur_sec = rest;
     }
-    rc = thunder_live_note_on_x(L, event.track, event.clip, kPadRootNote, 1.0, -1, -1, 0, event.frame, &x);
+    // The speed is the note's pitch: 12 semitones up is twice as fast.
+    const double note = event.rate == 1.0 ? kPadRootNote
+                                          : std::min(127.0, std::max(0.0, kPadRootNote + 12.0 * std::log2(event.rate)));
+    rc = thunder_live_note_on_x(L, event.track, event.clip, note, 1.0, -1, -1, 0, event.frame, &x);
   }
   if (rc == THUNDER_LIVE_OK) {
     (stop ? stops_ : starts_).fetch_add(1, std::memory_order_relaxed);

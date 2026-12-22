@@ -737,3 +737,21 @@ Also settled in the scheduler: a legato launch counts from where the clip's firs
 position; a press may be stamped up to a block ahead of the block that takes it (the callback moves the clock before it
 drains) without looking like a restarted transport, which used to clear every queue; STOP clears what was playing, so the
 grid never shows a clip nobody hears.
+
+## 36. A clip follows the set's tempo by speed first; stretching comes later
+
+**Decision.** A clip has its file's own tempo (`Clip::bpm`) and a SYNC flag. A synced clip is as many beats long as its
+file is at that tempo, and the launcher counts those beats: a loop restarts on the beat, not at a number of samples, so it
+stays on the grid for as long as it runs. The engine plays it at `set tempo / clip tempo`, by the note's pitch, so its
+pitch moves with it, like a record.
+
+- **When the tempo moves, a playing clip goes on from the same place at the new speed** (`EventKind::Resync`): the engine
+  has no call that bends a sounding voice, so it is a new voice with the engine's 4 ms crossfade. At most one every 2048
+  frames, so a dragged slider or a held nudge is a few of them, not one per block.
+- **The tempo is found on import**, on a thread of its own. A file that is a whole number of beats long is set to follow
+  at once; any other keeps its own speed until SYNC is pressed, because the answer may be wrong.
+- **Half and double are one button each.** They are the usual mistake (`tempo.h`).
+
+**Why speed before stretch.** It needs nothing new from the engine and makes a set of loops playable today. Stretching
+(pitch kept) needs a sound path the engine's track strips do not have for audio rendered by this app, and that is a
+design of its own.
