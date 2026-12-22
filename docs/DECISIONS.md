@@ -785,3 +785,22 @@ change, no second mixer. This replaces the worry in decision 36 and the plan's i
 - **A loop is stretched as a loop**: its own end leads into its start, and the last 20 ms fade over to what leads in.
 - **Not offered: the engine's own stretch** (`thunder_live_note_on_x`, `NX_ST`). It is granular and sounds like Thunder
   Plus's; it would make a good second character for drums later, and it is already reachable the same way.
+
+## 39. The EQ and the filter are the engine's filter module, six to a track
+
+**Decision.** Every track has the same six effect slots, planned once when the engine opens: two high-passes (LOW), two
+low-passes (HIGH), a notch (MID) and a 24 dB filter for the sweep. All are the engine's own `filter` module, and each
+knob moves its **dry / wet**: at flat they are fully dry and the sound passes untouched, sample for sample.
+
+- **Cut only: flat is the top, the bottom takes the band out** (about 50 dB at 60 Hz and at 9 kHz). The engine's plain EQ
+  effect boosts too but stops at -12 dB, and a kill matters more on stage. There is no boost.
+- **Two gentle filters in a row for LOW and for HIGH, each doing half.** One steep filter part way wet cancels against
+  its own dry sound; these cannot.
+- **The plan is made before the audio thread takes over the engine's command ring** (one producer, decision 33). Knobs go
+  through a ring of their own, from the window's frame (`EnginePads::followEq`), at most 16 a block; what does not fit
+  goes with the next frame.
+- **Cost.** A track that plays pays for its filters; a silent one sleeps after a second. Eight playing tracks: about 30 %
+  of one core here with the engine as pinned, about 6 % with matthettich/thunder-plus#984 (same output, waiting for
+  Matt's OK). Move the pin when that is merged: the phone needs it.
+- **Two slots a track are left** for effects held down with a finger. The engine's delay and reverbs cost far more than a
+  filter even when dry, so they should not sit on every track.

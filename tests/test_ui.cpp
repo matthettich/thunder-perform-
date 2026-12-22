@@ -475,6 +475,26 @@ int main() {
         heard = imp.perform().set().clip(imp.perform().set().clipAt(1, 1));
         check(heard && !heard->sync && heard->bpm > 0.0, "SYNC turns that off and keeps the tempo");
         press(imp.syncBox());
+        // the mixer band's EQ page: LOW pulled to the bottom, and the page put back
+        {
+          using C = tp::ui::Ui::MixControl;
+          press(imp.mixBox(0, C::Page));
+          frame(imp);
+          const tp::ui::Ui::Box lowBand = imp.mixBox(0, C::Low);
+          const float bx = (lowBand.min.x + lowBand.max.x) * 0.5f;
+          in.AddMousePosEvent(bx, lowBand.max.y - 2.0f);
+          frame(imp);
+          in.AddMouseButtonEvent(0, true);
+          frame(imp);
+          in.AddMouseButtonEvent(0, false);
+          frame(imp);
+          check(imp.perform().mixer().eq(0, 0) < 10 && imp.perform().mixer().eq(0, 1) == 255, "LOW on the EQ page is pulled down");
+          tp::session::Set stored = imp.perform().set();
+          imp.perform().mixer().store(&stored);
+          check(stored.tracks[0].eq[0] < 10 && stored.tracks[0].eq[2] == 255, "and the set keeps it");
+          press(imp.mixBox(0, C::Page));
+          check(imp.mixBox(0, C::Volume).max.x > 0.0f, "and the volume page comes back");
+        }
         // EDIT shows the wave; its end is dragged to the middle and lands on a whole beat, then ALL-by-call puts it back
         press(imp.editBox());
         frame(imp);

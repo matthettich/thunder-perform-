@@ -44,6 +44,8 @@ class MixerState {
       mute_[(size_t)t].store(track.mute ? 1 : 0, std::memory_order_relaxed);
       solo_[(size_t)t].store(track.solo ? 1 : 0, std::memory_order_relaxed);
       assign_[(size_t)t].store((int)track.crossfader, std::memory_order_relaxed);
+      for (int b = 0; b < 3; b++) setEq(t, b, track.eq[b]);
+      setFilter(t, track.filter);
     }
     master_.store(clampVolume(set.masterVolume), std::memory_order_relaxed);
     crossfaderMilli_.store(toMilli(set.crossfader), std::memory_order_relaxed);
@@ -62,6 +64,8 @@ class MixerState {
       track.mute = mute(t);
       track.solo = solo(t);
       track.crossfader = crossfaderAssign(t);
+      for (int b = 0; b < 3; b++) track.eq[b] = eq(t, b);
+      track.filter = filter(t);
     }
     set->masterVolume = masterVolume();
     set->crossfader = crossfader();
@@ -79,6 +83,8 @@ class MixerState {
       mute_[(size_t)t].store(track.mute ? 1 : 0, std::memory_order_relaxed);
       solo_[(size_t)t].store(track.solo ? 1 : 0, std::memory_order_relaxed);
       assign_[(size_t)t].store((int)track.crossfader, std::memory_order_relaxed);
+      for (int b = 0; b < 3; b++) setEq(t, b, track.eq[b]);
+      setFilter(t, track.filter);
     }
     trackCount_.store(n, std::memory_order_release);
   }
@@ -93,6 +99,8 @@ class MixerState {
       mute_[(size_t)t].store(0, std::memory_order_relaxed);
       solo_[(size_t)t].store(0, std::memory_order_relaxed);
       assign_[(size_t)t].store((int)CrossfaderAssign::Off, std::memory_order_relaxed);
+      for (auto& band : eq_[(size_t)t]) band.store(255, std::memory_order_relaxed);
+      filter_[(size_t)t].store(0, std::memory_order_relaxed);
     }
     crossfaderMilli_.store(0, std::memory_order_relaxed);
     curve_.store((int)CrossfaderCurve::ConstantPower, std::memory_order_relaxed);
@@ -101,6 +109,14 @@ class MixerState {
   // ---- the control thread's writes: a fader, a button --------------------------------------------
   void setVolume(int track, int volume) {
     if (inRange(track)) volume_[(size_t)track].store(clampVolume(volume), std::memory_order_relaxed);
+  }
+  void setEq(int track, int band, int value) {   // band: 0 low, 1 mid, 2 high
+    if (track >= 0 && track < kMaxTracks && band >= 0 && band < 3)
+      eq_[(size_t)track][(size_t)band].store(clampVolume(value), std::memory_order_relaxed);
+  }
+  void setFilter(int track, int value) {
+    if (track >= 0 && track < kMaxTracks)
+      filter_[(size_t)track].store(value < -1000 ? -1000 : value > 1000 ? 1000 : value, std::memory_order_relaxed);
   }
   void setPan(int track, int pan) {
     if (inRange(track)) pan_[(size_t)track].store(clampVolume(pan), std::memory_order_relaxed);
@@ -128,6 +144,10 @@ class MixerState {
     return inRange(track) ? volume_[(size_t)track].load(std::memory_order_relaxed) : kUnityVolume;
   }
   int masterVolume() const { return master_.load(std::memory_order_relaxed); }
+  int eq(int track, int band) const {
+    return inRange(track) && band >= 0 && band < 3 ? eq_[(size_t)track][(size_t)band].load(std::memory_order_relaxed) : 255;
+  }
+  int filter(int track) const { return inRange(track) ? filter_[(size_t)track].load(std::memory_order_relaxed) : 0; }
   int pan(int track) const {
     return inRange(track) ? pan_[(size_t)track].load(std::memory_order_relaxed) : kCentrePan;
   }
@@ -209,6 +229,8 @@ class MixerState {
   std::atomic<int> trackCount_{0};
   std::array<std::atomic<int>, kMaxTracks> volume_{};
   std::array<std::atomic<int>, kMaxTracks> pan_{};
+  std::array<std::array<std::atomic<int>, 3>, kMaxTracks> eq_{};
+  std::array<std::atomic<int>, kMaxTracks> filter_{};
   std::array<std::atomic<int>, kMaxTracks> mute_{};
   std::array<std::atomic<int>, kMaxTracks> solo_{};
   std::array<std::atomic<int>, kMaxTracks> assign_{};

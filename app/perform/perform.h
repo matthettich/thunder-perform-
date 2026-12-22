@@ -129,6 +129,10 @@ class EnginePads final : public PadOutput, public PadRender {
   bool takeStretched(const std::function<void(int)>& ready);
   // How much longer pad `pad`'s samples are than its clip's part of the file: 1 as recorded.
   double padScale(int pad) const { return padScale_[(size_t)pad].load(std::memory_order_acquire); }
+  // Control thread, once a frame: the EQ and filter knobs, moved a step towards where they are and sent to the engine's
+  // effect slots. (Not the audio thread's job as the faders are: these go through a ring of their own.)
+  void followEq();
+  bool hasEq() const { return hasEq_; }
   void collect();   // control thread, now and then: frees the sample buffers the engine has finished with
   // Control thread, with the audio running: waits (at most kAdoptWaitMs) until the audio side has adopted the pads a
   // loadPads() published. The engine applies a quantum's commands BEFORE it adopts that quantum's pads, so a pad start
@@ -162,6 +166,9 @@ class EnginePads final : public PadOutput, public PadRender {
   struct SentStrip { double volume = -1.0; int pan = -1; int mute = -1; };
   SentStrip sent_[session::kMaxTracks];
   double sentMaster_ = -1.0;
+  bool hasEq_ = false;
+  float eqNow_[session::kMaxTracks][4] = {};   // low, mid, high (gain 0 .. 1) and the filter (-1 .. 1), as last sent
+  bool eqSent_[session::kMaxTracks][4] = {};
   std::atomic<bool> snapMixer_{true};   // the next values are set at once and not faded to (a new engine, a new set)
   std::atomic<int64_t> padFrames_[kEnginePads] = {};   // each pad's length in the device's frames: a legato start's end
   std::vector<float> left_, right_;   // the engine's own buffers, sized in open(): nothing is allocated after it

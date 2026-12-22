@@ -87,6 +87,7 @@ int Perform::freeClip(const session::Set& set) const {
 }
 
 void Perform::collect() {
+  enginePads_.followEq();
   enginePads_.collect();
   const double now = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
   const double tempo = bpm();

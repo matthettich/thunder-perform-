@@ -12,6 +12,7 @@
 // The pad is the test's own: 24000 frames of a sine at 48 kHz whose first sample is not zero, so a start one frame off,
 // or an offset taken at the wrong place, shows in the numbers.
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -41,7 +42,7 @@ void check(bool ok, const std::string& what) {
 
 bool silent(const std::vector<float>& v, size_t from, size_t to) {
   for (size_t i = from; i < to && i < v.size(); i++) {
-    if (v[i] != 0.0f) return false;
+    if (std::fabs(v[i]) > 1e-12f) return false;   // the effect slots add the engine's dither, about 1e-17
   }
   return true;
 }
@@ -363,7 +364,7 @@ void fromFiles() {
     const float p = host.takePeak();
     if (p > after) after = p;
   }
-  check(after == 0.0f, "and STOP is silence (" + std::to_string((double)after) + ")");
+  check(after < 1e-12f, "and STOP is silence (" + std::to_string((double)after) + ")");
 
   // 3. A pause (the app's own path, app/ui/ui.cpp): the host stops, the engine goes with it (it cannot change rate),
   // and the next play makes it again at the device's rate with the set's clips in it — so the clip is heard again.
@@ -441,7 +442,7 @@ void onTheHost() {
     const float p = host.takePeak();
     if (p > after) after = p;
   }
-  check(after == 0.0f, "STOP is silence at the output (" + std::to_string((double)after) + ")");
+  check(after < 1e-12f, "STOP is silence at the output (" + std::to_string((double)after) + ")");
   host.stop();
   perform.hostStopped();
 }
@@ -677,8 +678,79 @@ void stretchIsHeard() {
   check(pads.loadPads(set, dir.string(), &why) && pads.padScale(0) == 1.0, "back to SPEED, it has the file's own samples again");
 }
 
+// The EQ and the filter, heard (decision 39). Three tones, one in each band, measured in the engine's output.
+void eqIsHeard() {
+  const std::filesystem::path dir = std::filesystem::temp_directory_path() / "tp_engine_eq";
+  std::filesystem::create_directories(dir / "media");
+  const double hz[3] = {60.0, 800.0, 9000.0};
+  std::vector<float> sig(192000);
+  for (size_t i = 0; i < sig.size(); i++)
+    for (double f : hz) sig[i] += 0.1f * (float)std::sin(2.0 * 3.14159265358979323846 * f * (double)i / 48000.0);
+  writeWav((dir / "media" / "three.wav").string(), sig, &sig, true, 32);
+  tp::session::Set set;
+  set.reset(1, 1);
+  tp::session::Clip c;
+  c.name = "three";
+  c.audio = "media/three.wav";
+  c.frames = (int64_t)sig.size();
+  set.addClip(0, 0, c);
+  using Mix = tp::session::MixerState;
+  std::vector<float> flat;
+  // the level of each tone in dB with the knobs at `move`
+  auto levels = [&](const std::function<void(Mix&)>& move, std::vector<float>* keep) {
+    tp::HostCore host(hostOptions());
+    Mix mix;
+    mix.load(set);
+    tp::perform::EnginePads pads(host);
+    pads.setMixer(&mix);
+    std::string why;
+    if (!pads.open(48000, &why) || !pads.loadPads(set, dir.string(), &why) || !pads.hasEq()) check(false, "the EQ test's engine opens with its effects " + why);
+    tp::perform::PadEvent e;
+    e.kind = tp::session::Launcher::EventKind::Launch;
+    e.track = 0;
+    e.clip = 0;
+    e.frame = 256;
+    std::vector<float> l(96000, 0.0f), r(96000, 0.0f);
+    for (int64_t f = 0; f < 96000; f += 128) {
+      if (f == 128) pads.padEvent(e);
+      if (f == 9600) move(mix);
+      if (f % 768 == 0) pads.followEq();   // about a frame of the window
+      pads.renderPads(f, 128, l.data() + f, r.data() + f);
+    }
+    if (keep) *keep = l;
+    std::array<double, 3> out{};
+    for (int k = 0; k < 3; k++) {
+      double re = 0.0, im = 0.0;
+      for (int i = 48000; i < 96000; i++) {
+        re += l[(size_t)i] * std::cos(2.0 * 3.14159265358979323846 * hz[k] * i / 48000.0);
+        im += l[(size_t)i] * std::sin(2.0 * 3.14159265358979323846 * hz[k] * i / 48000.0);
+      }
+      out[(size_t)k] = 20.0 * std::log10(std::sqrt(re * re + im * im) / 24000.0 / 0.1 + 1e-9);
+    }
+    return out;
+  };
+  auto say = [](const std::array<double, 3>& v) { return " (" + std::to_string(v[0]) + ", " + std::to_string(v[1]) + ", " + std::to_string(v[2]) + " dB)"; };
+  const auto none = levels([](Mix&) {}, &flat);
+  bool same = true;
+  for (size_t i = 0; i < 90000; i++) same = same && std::fabs(flat[i + 256] - sig[i]) < 1e-4f;
+  check(same, "flat, the EQ passes the clip untouched" + say(none));
+  const auto low = levels([](Mix& m) { m.setEq(0, 0, 0); }, nullptr);
+  check(low[0] < -40.0 && low[1] > -1.0 && low[2] > -0.5, "LOW at the bottom takes the bass out and leaves the rest" + say(low));
+  const auto mid = levels([](Mix& m) { m.setEq(0, 1, 0); }, nullptr);
+  check(mid[1] < -40.0 && mid[0] > -1.0 && mid[2] > -1.0, "MID takes the middle out" + say(mid));
+  const auto high = levels([](Mix& m) { m.setEq(0, 2, 0); }, nullptr);
+  check(high[2] < -40.0 && high[1] > -1.0 && high[0] > -0.5, "HIGH takes the top out" + say(high));
+  const auto half = levels([](Mix& m) { m.setEq(0, 0, 180); }, nullptr);
+  check(std::fabs(half[0] - 20.0 * std::log10(180.0 / 255.0 * 180.0 / 255.0)) < 1.0 && half[1] > -1.0, "part of the way down is part of the cut" + say(half));
+  const auto lp = levels([](Mix& m) { m.setFilter(0, -500); }, nullptr);
+  check(lp[2] < -40.0 && lp[0] > -1.0, "the filter to the left is a low-pass" + say(lp));
+  const auto hp = levels([](Mix& m) { m.setFilter(0, 700); }, nullptr);
+  check(hp[0] < -40.0 && hp[2] > -1.5, "and to the right a high-pass" + say(hp));
+}
+
 int main() {
   offline();
+  eqIsHeard();
   stretchIsHeard();
   mixerIsHeard();
   onTheHost();

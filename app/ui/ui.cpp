@@ -1177,10 +1177,17 @@ void Ui::frame() {
       const float spanW = (float)tracks * cellW + (float)(tracks - 1) * gap;
       const float left = origin.x + labelW + gap;
 
-      dl->AddText(gFont, smallSize, ImVec2(origin.x, volY + (mixRowH - smallSize) * 0.5f), kMuted, "VOL");
-      dl->AddText(gFont, smallSize, ImVec2(origin.x, panY + (mixRowH - smallSize) * 0.5f), kMuted, "PAN");
-      dl->AddText(gFont, smallSize, ImVec2(origin.x, btnY + (mixBtnH - smallSize) * 0.5f), kMuted,
-                  fit("MIX", gFont, smallSize, labelW).c_str());
+      if (!eqPage_) {
+        dl->AddText(gFont, smallSize, ImVec2(origin.x, volY + (mixRowH - smallSize) * 0.5f), kMuted, "VOL");
+        dl->AddText(gFont, smallSize, ImVec2(origin.x, panY + (mixRowH - smallSize) * 0.5f), kMuted, "PAN");
+      } else {
+        dl->AddText(gFont, smallSize, ImVec2(origin.x, volY + (mixRowH - smallSize) * 0.5f), kMuted, "L M H");
+        dl->AddText(gFont, smallSize, ImVec2(origin.x, panY + (mixRowH - smallSize) * 0.5f), kMuted, "FILTER" + (labelW < S(50) ? 6 : 0));
+      }
+      ImGui::SetCursorScreenPos(ImVec2(origin.x, btnY));
+      if (stateButton("EQ", eqPage_, kInk, kInverse, ImVec2(labelW, mixBtnH))) eqPage_ = !eqPage_;
+      if (ImGui::IsItemHovered()) ImGui::SetTooltip(eqPage_ ? "back to volume and pan" : "EQ and filter for each track");
+      mixBox_[(int)MixControl::Page][0] = rectOf(ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
       dl->AddText(gFont, smallSize, ImVec2(origin.x, xfadeY + (mixRowH - smallSize) * 0.5f), kMuted, "XFADE");
 
       // Each fader keeps a number beside it: a slider alone on a strip that narrow says nothing about where it sits,
@@ -1192,6 +1199,31 @@ void Ui::frame() {
       for (int t = 0; t < tracks; t++) {
         const float x = left + (float)t * (cellW + gap);
         ImGui::PushID(20000 + t);
+
+        if (eqPage_) {
+          // Low, mid, high: up is flat, down is gone. A double click puts one back. Then the filter: the middle is off,
+          // left closes a low-pass, right opens a high-pass.
+          const float bandW = (cellW - 2.0f * gap) / 3.0f;
+          for (int b = 0; b < 3; b++) {
+            ImGui::PushID(b);
+            int v = mix.eq(t, b);
+            ImGui::SetCursorScreenPos(ImVec2(x + (float)b * (bandW + gap), volY));
+            if (ImGui::VSliderInt("##eq", ImVec2(bandW, panY + mixRowH - volY), &v, 0, 255, "")) mix.setEq(t, b, v);
+            if (ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(0)) mix.setEq(t, b, 255);
+            mixBox_[(int)MixControl::Low + b][(size_t)t] = rectOf(ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
+            ImGui::PopID();
+          }
+          int f = mix.filter(t);
+          ImGui::SetCursorScreenPos(ImVec2(x, btnY));
+          ImGui::SetNextItemWidth(cellW);
+          ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(S(4), (mixBtnH - ImGui::GetFontSize()) * 0.5f));
+          if (ImGui::SliderInt("##filter", &f, -1000, 1000, "")) mix.setFilter(t, std::abs(f) < 60 ? 0 : f);   // a notch at off
+          if (ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(0)) mix.setFilter(t, 0);
+          ImGui::PopStyleVar();
+          mixBox_[(int)MixControl::Filter][(size_t)t] = rectOf(ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
+          ImGui::PopID();
+          continue;
+        }
 
         int volume = mix.volume(t);
         ImGui::SetCursorScreenPos(ImVec2(x, volY));
