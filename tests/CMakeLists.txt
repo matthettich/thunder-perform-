@@ -27,6 +27,7 @@ tp_session_test(test_session)
 tp_session_test(test_transport)
 tp_session_test(test_launcher)
 tp_session_test(test_clip_import)   # the clip's length read from a real WAV header, written by the test
+tp_session_test(test_tempo)         # tempo, beats and loop length found in material the test synthesizes
 
 # The session on the host's clock: the wires from the device callback to the transport, the launcher and the pads the
 # engine is told about, checked on the exact frames (offline) and through a real null-video device.

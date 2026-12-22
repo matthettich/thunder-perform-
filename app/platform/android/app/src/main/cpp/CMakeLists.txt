@@ -49,6 +49,7 @@ add_library(thunderperform SHARED
   "${REPO}/app/session/launcher.cpp"
   "${REPO}/app/session/transport.cpp"
   "${REPO}/app/session/audiofile.cpp"
+  "${REPO}/app/session/tempo.cpp"
   "${REPO}/app/host/host.cpp"
   "${REPO}/app/host/audio.cpp"
   "${imgui_SOURCE_DIR}/backends/imgui_impl_android.cpp"

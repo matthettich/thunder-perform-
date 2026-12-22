@@ -61,7 +61,8 @@ add_library(tp_session STATIC
   session/session.cpp
   session/transport.cpp
   session/launcher.cpp
-  session/audiofile.cpp)
+  session/audiofile.cpp
+  session/tempo.cpp)
 target_include_directories(tp_session PUBLIC session)
 # The set file's numbers are rounded by the engine submodule's vendored fast_float (MIT/Apache-2.0/BSL-1.0); the same
 # header-only copy thunder-plus's own JSON uses, so the two read a number the same way. SYSTEM: it is not our code.
