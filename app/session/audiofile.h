@@ -18,23 +18,32 @@
 namespace tp {
 namespace session {
 
-// What a WAV file says about itself. `frames` is sample frames at the file's own `rate`, which is what a clip stores:
+// The kinds of file a clip can take, told apart by their first bytes, never by the file's name.
+enum class AudioFormat { Wav, Aiff, Flac, Mp3, Vorbis };
+
+// What an audio file says about itself. `frames` is sample frames at the file's own `rate`, which is what a clip stores:
 // length in the device's frames is Clip::lengthFrames(), a rate conversion, not a tempo change.
 struct AudioFileInfo {
+  AudioFormat format = AudioFormat::Wav;
   int64_t frames = 0;
   int rate = 0;
   int channels = 0;
-  int bits = 0;
+  int bits = 0;              // 0 for MP3 and Vorbis, which have no sample size
   bool floatSamples = false;
-  int64_t dataOffset = 0;   // where the first sample is in the file (the data chunk's body)
+  int64_t dataOffset = 0;   // where the first sample is in the file (WAV and AIFF only)
 
   double seconds() const { return rate > 0 ? (double)frames / (double)rate : 0.0; }
 };
 
-// The header of a WAV file. Understands uncompressed PCM (8, 16, 24, 32 bits) and IEEE float (32, 64 bits), including
+// What the file is and how long it is. Reads WAV, AIFF / AIFC, FLAC, MP3 and Ogg Vorbis. WAV and AIFF are answered
+// from their headers. The compressed formats are decoded through once and their frames counted, so the number is
+// exactly what readAudioSamples returns; MP3 loses the encoder's delay and padding when a LAME tag records them.
+//
+// WAV: understands uncompressed PCM (8, 16, 24, 32 bits) and IEEE float (32, 64 bits), including
 // WAVE_FORMAT_EXTENSIBLE, and skips the chunks it does not need (LIST, fact, a junk chunk). Refuses compressed codecs,
 // a streamed file that never wrote its data size, a file cut short, and a data chunk that is not whole frames — each
-// with a reason, so the UI can say why a file did not import.
+// with a reason, so the UI can say why a file did not import. AIFF: PCM of the same sizes in either byte order
+// ('NONE', 'twos', 'sowt') and float ('fl32', 'fl64'), refused for the same faults.
 bool readAudioFileInfo(const std::string& path, AudioFileInfo* out, std::string* error = nullptr);
 
 // The clip's samples, the way the engine's pad takes them: `left` gets `frames` samples and `right` gets `frames` (it
