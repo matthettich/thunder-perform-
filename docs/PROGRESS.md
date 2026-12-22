@@ -7,6 +7,19 @@ grid on the audio clock, and now a clip's length read from its own file** (`phas
 scheduled pad start is the open PR — and the app now opens a `.tpset` and imports a WAV into a picked pad
 (`phase1/clip-import-app`, decision 26), so a clip's length can come from a file a person chose.
 
+**The mixer band (this branch, `phase1/mixer-crossfader`, off `dev` at `5015ea5`).** Under the grid, on its own
+columns: volume and pan per track, `M` (mute, the skin's pink kill), `S` (solo, the green bus block decision 27 kept
+for the mixer), the crossfader side (`-`/`A`/`B`, one cycled button), then the crossfader across the whole band with
+its curve beside it. The values are `session::MixerState`'s, in `app/session/mixer.h` — atomics, so a fader drag never
+stops the device — and the gain rules (mute, solo, the crossfader's law at the set's curve, a track's side) live in
+the same class, where phase 3's engine call will read them (decision 28). Every fader draws its number beside it — 224, a pan of 128, the crossfader's percent — because a
+slider alone on a strip that narrow says nothing about where it sits. The set's state row carries **SAVE**, which
+writes the open set back to the `.tpset` it came from with the faders in it, and says why when there is no set file to
+write. `tests/test_ui` drives the band and SAVE with real mouse presses aimed at `Ui::mixBox()` and `Ui::saveBox()`,
+the same way the grid's section aims at `Ui::cellBox()`: 32 checks, from a click on a fader's end to the file a SAVE
+leaves on disk. `ctest` 10/10 on Linux, the TSan run and the comma-locale run green; the shot tool renders it at
+1280x800 and at the Fold's 344-wide cover (`docs/images/ui-mixer.png`).
+
 **The skin (this branch, `phase1/idm-pg-skin`).** The whole UI now wears Thunder Plus's IDM Pink & Green skin
 (`data-skin="idmpg"`): paper `#e9e8e3`, panels `#f2f1ec`/`#dddcd5`, ink `#141414`, pink `#ff2d8a` for playing/hot and
 green `#1f9e5a` reserved; square corners, 1px ink lines, no shadows or gradients; JetBrains Mono everywhere, bundled
@@ -134,6 +147,16 @@ picker, SAVE and OPEN; whole sets with their audio need a SAF folder pick, which
   ImGui (MIT, pinned) on Win32/Direct3D 11, Cocoa/Metal and NativeActivity/OpenGL ES 3; Android has no Kotlin, no Java
   and no assets any more. `tests/test_ui` drives the window headlessly, `thunder_perform_shot` renders it to an image
   (`docs/images/ui-phase0-native.png`).
+- **`phase1/mixer-crossfader`** (off `dev` at `5015ea5`). The mixer band (decision 28): `session::MixerState` in
+  `app/session/mixer.h` holds per-track volume, pan, mute, solo and crossfader side, the crossfader's position in
+  thousandths and its curve, every one an atomic — written by the UI while the audio runs, read by the UI now and by
+  the engine's mixer in phase 3. `audible()`, `gains()` and `trackGain()` are the rules in one place; `Perform` owns
+  the state, reloads it on a set swap, writes it in `saveSet` and carries it across an import's swap; `Ui::mixBox()`
+  answers where each control was drawn and `tests/test_ui` presses all of them with real mouse input. The band sits
+  under the grid on its columns, so the grid's reserve now pays for it; each fader draws its number beside it, and the
+  set's state row carries SAVE — `loadSet` remembers the `.tpset`, `saveSet` writes it through `Perform::saveSet` (the
+  tempo and the faders included), and with no set file the button refuses with a reason instead of inventing a path
+  (`docs/images/ui-mixer.png`).
 - **`phase0/review-fixes`** (off `phase0/native-ui`). The findings of the phase 0 code review
   (`docs/REVIEW-PHASE-0-CODE.md`, on `kilo/cool-buffer-sjs` at `b8f1e8a`), acted on:
   - **Fixed.** #1 the font atlas is `points x d` device pixels once (it asked for `15 x d x d` on Windows and Android,

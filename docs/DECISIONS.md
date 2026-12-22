@@ -630,3 +630,51 @@ own storage as the landing place, which needs no permission and no second Java m
 
 **What it costs.** A set arrives without its audio, and the phone keeps one set, so opening another discards the
 current one. Whole sets, media included, need a SAF directory pick (a tree, not a document) and a copy per folder.
+
+## 32. The mixer is a published state, not an edit of the open set
+
+**Decision.** Volume, pan, mute, solo and crossfader side per track, plus the crossfader's position and its curve, are
+moved in `session::MixerState` (`app/session/mixer.h`), which `Perform` owns beside the transport and the launcher:
+
+- **Every value is an atomic**, written by the control thread (the UI's faders and buttons) and read by whoever needs
+  it, so a fader drag never stops the device. Editing the set in place is what decisions 25 and 26 refused for a clip:
+  the launcher reads the set on the audio thread.
+- **The set is the file, and a swap brings its values in.** `load()` fills the mixer from a set (the app's first set,
+  a `.tpset` load, a set swap) and `store()` writes it back into a set copy. `Perform::setSet` therefore reloads the
+  mixer, and `Ui::importSelected` puts the mixer's values into the copy it adopts — an import must not put a fader back
+  where the file had it.
+- **Saving writes them.** `Perform::saveSet` applies the mixer to the copy it saves, which is what makes a fader
+  survive save and load. `masterVolume` is still the set's own: the band has no master fader yet.
+- **The rules live in the mixer, not in the UI.** `audible()` (not muted, and soloed when anything is soloed),
+  `gains()` (the set's curve, through `session::crossfaderGains`) and `trackGain()` (the volume fader at unity on the
+  engine's 224, times the gain of the track's crossfader side, 1 for a track assigned Off) are one answer, so the band
+  and a later engine call cannot disagree.
+- **The band is drawn on the grid's columns**, under the pads: VOL and PAN sliders, `M`, `S` and the crossfader side
+  (`-` → `A` → `B`, one button that cycles), then the crossfader across the whole band and a two-letter curve button.
+  Mute is the skin's pink, `#ff2d8a` (a kill); solo is its green, `#1f9e5a` (the bus language decision 27 kept). The
+  buttons take 3-point padding, because one strip on the Fold's 344-wide cover is about twenty points wide.
+
+**Why.** Phase 1's done-when needs a mixer, and the plan's phase 3 is where the values reach the engine's own mixer.
+A live atomic view is the only shape that serves both: a fader that swapped the set would stop and restart the audio
+on every pixel of a drag, and one that edited the launcher's set would race the audio thread. Keeping the gain rules
+beside the values means today's test and phase 3's engine call read the same function.
+
+**What it costs.** Two copies of the same values while the app runs: the mixer's, and the launcher's set, which stays
+stale until a save or an import. Anything that reads `perform.set()` for a track's volume is wrong — the UI reads
+`perform.mixer()`, and the two meet only in `saveSet` and the import's copy. The volume fader is linear on the engine's
+0 .. 255 scale with 224 at unity; the engine's real curve (and its 0 dB) replaces that mapping in phase 3, and the test
+pins the linear rule so the change is a decision and not a surprise. `trackGain()` multiplies by the crossfader and
+stops there: pan, the master fader, the EQ and the sends are phase 3's, and a track's gain today is not a mix.
+
+**Adding the numbers and SAVE.** Two pieces of the band came after the first cut, and both are small decisions:
+
+- **A fader draws its number.** The strip is one column wide (about twenty points on the Fold's cover), so an ImGui
+  slider with a centred value would put its number under its own grab. The slider takes the strip minus 30 points and
+  the number is drawn beside it in the skin's ink at the small size — 0 .. 255 for volume and pan, a percent for the
+  crossfader. Nothing is read from the slider's text, so the grab can never hide the value.
+- **SAVE writes the set the app opened.** `loadSet` remembers the `.tpset` in `Ui::setPath_`; the state row's SAVE
+  calls `Perform::saveSet` on it, which is the same call that puts the tempo and the faders in the file. With no set
+  file (the starter set) the button is still there, and it writes nothing: `error()` says "no set file to save to:
+  open one with --set". Inventing a path — the working directory, the set's name — is what a person cannot see, and
+  a Save-as needs the native dialog this slice does not have (decision 26's leftover), so the honest answer is a
+  refusal with a reason.

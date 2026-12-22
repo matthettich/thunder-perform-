@@ -20,6 +20,7 @@ reviewed and merged without anyone reconstructing it from the log.
 | 9 | `phase1/android-saf` | `phase1/file-dialog-save` | Android's document picker through the same seam: `ThunderActivity` (the app's one Java class) forwards the activity result to `saf.cpp`, which opens `ACTION_OPEN_DOCUMENT` for audio, copies the document into the set's media folder once the WAV header accepts it, and hands that path to the footer's import. Decision 29. |
 | 10 | `phase1/android-set-file` | `phase1/android-saf` | The phone's set file: SAVE writes `<the app's private storage>/performance.tpset` instead of refusing, and `main_android.cpp` opens that file before the audio starts, so an import survives a restart. Decision 30. |
 | 11 | `phase1/android-set-open` | `phase1/android-set-file` | A set from somewhere else: the footer's OPEN asks the shell for a `.tpset` and loads it as `--set` does; on the phone the picked document is copied into the app's storage and parsed before it replaces the phone's set file. Decision 31. |
+| 8 | `phase1/mixer-crossfader` | `dev` (`5015ea5`) | The mixer band: `session::MixerState` (per-track volume, pan, mute, solo, crossfader side, plus the crossfader and its curve, all atomics), `Perform::mixer()`, `saveSet` writing the faders and the import carrying them across its swap, `Ui::mixBox()` and the band under the grid, each fader with its number. Then SAVE (`Ui::saveSet`/`saveOpenSet`, `Ui::saveBox()`) on the set's state row: it writes the `.tpset` the set came from, faders and tempo included, and refuses with a reason when there is none. Decision 28. 8 is independent of 2–7: it starts from `dev`, which already holds 1, 5, 6 and 7. |
 
 2, 3 and 4 are independent of each other and of 5, and merge in any order after 1. 6 adds `session/audiofile.cpp` to
 `tp_session` (and to the Android CMake root), one test target, and docs; it does not touch a file 1–5 changes except
@@ -44,6 +45,14 @@ Where they do overlap, both sides are wanted — nothing is superseded.
   `transport.advance()`, then `launcher.advance()`) and the fact that the block's frame is the transport's;
   `PadOutput` being the only place an event becomes an engine call; the UI drawing the launcher's published state and
   never its own click; `session::starterSet()` having no audio in it, which is honest and temporary.
+- **8, the mixer band.** `MixerState`'s atomics and the two ways the set and the mixer meet (`Perform::saveSet`
+  writing them, `Ui::importSelected` carrying them across a swap); `audible()`/`soloed()`/`trackGain()` as the single
+  place the rules live, and the linear volume fader with unity at the engine's 224 (decision 28's "what it costs");
+  the band's layout arithmetic — it shares the grid's columns, so the grid's `reserve` now pays for it — and
+  `Ui::mixBox()` returning the rect each control was actually drawn at, which is what the test presses. Then SAVE:
+  `Ui::saveOpenSet` writing through `Perform::saveSet` with `setPath_` set only by `loadSet` (a successful save), the
+  "no set file" refusal that writes nothing, and `Ui::saveBox()`; the test moves a fader with a click, presses SAVE
+  with a click and reads the `.tpset` back — the end-to-end path a restart takes.
 - **7, the app's import.** `Ui::importSelected()` importing into a *copy* of the set and `Perform::setSet` adopting
   it (the launcher reads the set on the audio thread, so an in-place edit would race); `loadSet()` keeping the set's
   folder only when the load succeeded; the footer's stored-file check running once per selection, not per frame
@@ -69,6 +78,8 @@ Where they do overlap, both sides are wanted — nothing is superseded.
 (which adds `tests/test_clip_import`) 10/10 for 7 (which extends both `test_ui` and `test_clip_import`) 10/10 for 8 (which extends `test_ui` with the
 dialog sections) and 10/10 for 9 (whose `test_clip_import` additions cover `uniqueImportPath()`; its Android code is
 compiled with the NDK's clang and its Java class with `android.jar`, in the agent's workspace). The
+(which adds `tests/test_clip_import`), 10/10 for 7 (which extends both `test_ui` and `test_clip_import`) and 10/10 for
+8 (which adds 32 checks to `test_ui`'s mixer and SAVE sections). The
 commands are in the pick-up note at the top of
 [PROGRESS.md](PROGRESS.md). CI's three-platform job arrives with `phase0/ci`, so all of these branches have it; the
 Android job is the first build of 5's Android CMake change (that file is compiled nowhere in the agent's workspace —
@@ -89,3 +100,6 @@ cannot open or merge either; clip import is complete on the desktop — 6 its mo
 dialogs and SAVE — and on the phone through the picker (9), the app's own set file (10) and a set from elsewhere (11).
 The Fold's run of the picker, SAVE and OPEN is Matt's test, and a whole set with its audio needs a SAF folder pick
 (decision 31).
+cannot open or merge either; clip import's model is 6 and its app side is 7, so a file can be typed into the grid
+today, while a native dialog (or the phone's `SAF` picker) and a Save action for the imported set are the next polish.
+8 has the band and its rules, but no per-track audio: the engine's mixer is phase 3, and the band's values wait for it.

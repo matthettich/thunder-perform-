@@ -9,8 +9,9 @@
 // button per track underneath, the transport and the tempo above, and an import footer under the grid that takes a
 // WAV path into the clip on the pad picked last (decision 26: the stored file is re-checked there and nowhere on the
 // audio path). The footer's BROWSE asks the shell for a native file dialog (decision 28: the UI cannot open one
-// itself), its SAVE writes the open set back to its own file so an import survives a restart, and its OPEN opens a
-// `.tpset` that came from somewhere else (decision 31). A press becomes
+// itself), its SAVE writes the open set, faders included, back to its own file, and its OPEN opens a `.tpset` that came
+// from somewhere else (decision 31). Under the grid is the mixer band (decision 32): volume and pan per track, each
+// fader with its number, mute, solo, the crossfader side, then the crossfader and its curve. A press becomes
 // `perform::Perform::press()`, which timestamps a launch at the moment the finger landed; the pads light from the
 // state the audio thread published (docs/ARCHITECTURE.md, "The session in the host").
 // The engine's test tone is still there, behind a small button: it is the one thing that proves the audio path end to
@@ -142,17 +143,26 @@ class Ui {
   perform::Perform& perform() { return perform_; }
   const perform::Perform& perform() const { return perform_; }
 
-  // Where one pad was drawn, in window coordinates, as of the last frame(). The grid's layout is the UI's business —
-  // a test that wants to press a pad with real mouse input, and a future controller's pointer, ask the thing that drew
-  // it rather than repeating its arithmetic. `valid` is false before the first frame and for a cell the set has not
-  // got.
-  struct CellBox {
+  // A rectangle the window drew, in window coordinates, as of the last frame(). Two controls answer with one: a pad
+  // (`cellBox`) and a mixer control (`mixBox`). A test with real mouse input, and a future controller's pointer, ask
+  // the thing that drew it rather than repeating its arithmetic. `valid` is false before the first frame and for a
+  // cell or a track the set has not got.
+  struct Box {
     bool valid = false;
     ImVec2 min{0.0f, 0.0f};
     ImVec2 max{0.0f, 0.0f};
     bool contains(const ImVec2& p) const { return valid && p.x >= min.x && p.x < max.x && p.y >= min.y && p.y < max.y; }
   };
+  using CellBox = Box;   // the grid's name for it
+
   CellBox cellBox(int track, int scene) const;
+
+  // The mixer band's controls (decision 32). One per track, except the crossfader and its curve, which are the band's
+  // own; ask for those with any track. Where each was drawn, so a test can press it with real mouse input.
+  enum class MixControl { Volume, Pan, Mute, Solo, Assign, Crossfader, Curve };
+  Box mixBox(int track, MixControl which) const;
+  // Where the footer's SAVE button was drawn (the file the open set came from, written with the faders).
+  Box saveBox() const { return saveBox_; }
 
   void pump();    // host events, pad events and the meter; frame() calls it first, the tests call it themselves
   void frame();   // one frame of the whole window
@@ -171,6 +181,10 @@ class Ui {
   float padW_ = 0.0f, padH_ = 0.0f;
   int gridTracks_ = 0, gridScenes_ = 0;
 
+  // Where the mixer band drew each of its controls, by control and track (MixControl has the column, the track the
+  // row). Cleared at the top of every band, so a track the set has not got answers with no box.
+  Box mixBox_[(int)MixControl::Curve + 1][session::kMaxTracks];
+
   HostCore& host_;
   perform::Perform perform_;
   double bpm_ = 120.0;          // what the tempo controls show (the transport's request)
@@ -181,6 +195,7 @@ class Ui {
   int selectedTrack_ = -1;      // the pad picked last (a press selects it): the footer imports into its clip
   int selectedScene_ = -1;
   char importPath_[512] = "";   // the footer's path field, kept between frames
+  Box saveBox_;                  // the footer's SAVE button, as of the last frame()
   std::string fileCheckFor_;    // the stored path the footer's file check last ran on ("" = never)
   int fileCheckState_ = 0;      // 0 = not checked, 1 = the file is there, 2 = it is gone
   bool tonePlaying_ = false;
