@@ -1,0 +1,30 @@
+// stb_vorbis for the session library: the engine submodule's own copy of it (the pinned file its build puts in
+// <build>/stb_prepared; public domain or MIT), compiled a second time so that tp_session does not link the engine.
+// Every public function is renamed with a tpv_ prefix, so this copy and the engine's can sit in one program.
+#ifndef TP_SESSION_VORBIS_CONFIG_H
+#define TP_SESSION_VORBIS_CONFIG_H
+#define STB_VORBIS_NO_STDIO
+#define STB_VORBIS_NO_PUSHDATA_API
+#define STB_VORBIS_NO_INTEGER_CONVERSION
+#define stb_vorbis_get_info tpv_stb_vorbis_get_info
+#define stb_vorbis_get_comment tpv_stb_vorbis_get_comment
+#define stb_vorbis_get_error tpv_stb_vorbis_get_error
+#define stb_vorbis_close tpv_stb_vorbis_close
+#define stb_vorbis_get_sample_offset tpv_stb_vorbis_get_sample_offset
+#define stb_vorbis_get_sample_offset64 tpv_stb_vorbis_get_sample_offset64
+#define stb_vorbis_get_playback_sample_offset tpv_stb_vorbis_get_playback_sample_offset
+#define stb_vorbis_get_playback_sample_offset64 tpv_stb_vorbis_get_playback_sample_offset64
+#define stb_vorbis_seek_frame64 tpv_stb_vorbis_seek_frame64
+#define stb_vorbis_seek64 tpv_stb_vorbis_seek64
+#define stb_vorbis_stream_length_in_samples64 tpv_stb_vorbis_stream_length_in_samples64
+#define stb_vorbis_get_file_offset tpv_stb_vorbis_get_file_offset
+#define stb_vorbis_open_memory tpv_stb_vorbis_open_memory
+#define stb_vorbis_seek_frame tpv_stb_vorbis_seek_frame
+#define stb_vorbis_seek tpv_stb_vorbis_seek
+#define stb_vorbis_seek_start tpv_stb_vorbis_seek_start
+#define stb_vorbis_stream_length_in_samples tpv_stb_vorbis_stream_length_in_samples
+#define stb_vorbis_stream_length_in_seconds tpv_stb_vorbis_stream_length_in_seconds
+#define stb_vorbis_get_frame_float tpv_stb_vorbis_get_frame_float
+#define stb_vorbis_get_samples_float_interleaved tpv_stb_vorbis_get_samples_float_interleaved
+#define stb_vorbis_get_samples_float tpv_stb_vorbis_get_samples_float
+#endif

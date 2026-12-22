@@ -61,8 +61,21 @@ add_library(tp_session STATIC
   session/session.cpp
   session/transport.cpp
   session/launcher.cpp
-  session/audiofile.cpp)
+  session/audiofile.cpp
+  session/audiodecode.cpp
+  session/vendor/dr_impl.c
+  session/vendor/vorbis_impl.c)
 target_include_directories(tp_session PUBLIC session)
+# stb_vorbis.c is the engine's prepared copy: its folder only, no link to the engine (session/vendor/vorbis_config.h).
+target_include_directories(tp_session SYSTEM PRIVATE
+  "$<TARGET_PROPERTY:thunder_stb_vorbis,INTERFACE_INCLUDE_DIRECTORIES>")
+# Third-party code (dr_flac, dr_mp3, stb_vorbis): no warnings of ours.
+if(MSVC)
+  set_source_files_properties(session/vendor/dr_impl.c session/vendor/vorbis_impl.c PROPERTIES COMPILE_OPTIONS "/w")
+else()
+  set_source_files_properties(session/vendor/dr_impl.c session/vendor/vorbis_impl.c PROPERTIES COMPILE_OPTIONS "-w;-fwrapv")   # -fwrapv: damaged FLAC overflows
+  target_link_libraries(tp_session PRIVATE m)   # the decoders' maths
+endif()
 # The set file's numbers are rounded by the engine submodule's vendored fast_float (MIT/Apache-2.0/BSL-1.0); the same
 # header-only copy thunder-plus's own JSON uses, so the two read a number the same way. SYSTEM: it is not our code.
 target_include_directories(tp_session SYSTEM PRIVATE

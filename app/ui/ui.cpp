@@ -432,7 +432,7 @@ bool Ui::browseImport(std::string* error) {
   if (!chooser_) return fail("this build has no file dialog; type a path instead");
   FileRequest request;
   request.purpose = FilePurpose::OpenAudio;
-  request.title = "Import a clip's WAV";
+  request.title = "Import a clip's audio";
   request.folder = setFolder_;
   std::string path, why;
   if (!chooser_(chooserUser_, request, &path, &why)) {
@@ -1141,7 +1141,7 @@ void Ui::frame() {
     // the Fold's 344-wide cover (content width 304: 136 + 52 + 96 + two gaps).
     const float browse = chooser_ ? S(52) : 0.0f;
     ImGui::SetNextItemWidth(std::max(S(120), width - button - browse - gap * (chooser_ ? 2.0f : 1.0f)));
-    const bool entered = ImGui::InputTextWithHint("##importpath", "path to a .wav file", importPath_,
+    const bool entered = ImGui::InputTextWithHint("##importpath", "path to an audio file", importPath_,
                                                   sizeof importPath_, ImGuiInputTextFlags_EnterReturnsTrue);
     ImGui::SameLine();
     if (chooser_) {
@@ -1151,7 +1151,7 @@ void Ui::frame() {
         std::string why;
         browseImport(&why);   // a refusal lands in error_, which the state block shows; a cancel says nothing
       }
-      if (ImGui::IsItemHovered()) ImGui::SetTooltip("browse for a WAV");
+      if (ImGui::IsItemHovered()) ImGui::SetTooltip("browse for audio");
       ImGui::SameLine();
     }
     ImGui::BeginDisabled(!picked || sel.kind == session::CellKind::Stop);

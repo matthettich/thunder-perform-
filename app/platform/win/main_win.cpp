@@ -70,7 +70,7 @@ std::wstring toWide(const std::string& s) {
 // it is not the same thing as a person changing their mind. `user` is the window the dialog is modal to.
 bool chooseFile(void* user, const tp::ui::FileRequest& request, std::string* path, std::string* error) {
   const bool save = request.purpose == tp::ui::FilePurpose::SaveSet;
-  // A set, opened or saved, is a .tpset; the import takes a .wav (decision 31).
+  // A set, opened or saved, is a .tpset; the import takes an audio file (decision 31).
   const bool set = request.purpose != tp::ui::FilePurpose::OpenAudio;
   wchar_t file[1024] = L"";
   if (save) {
@@ -86,7 +86,7 @@ bool chooseFile(void* user, const tp::ui::FileRequest& request, std::string* pat
   ofn.lStructSize = sizeof(ofn);
   ofn.hwndOwner = (HWND)user;
   ofn.lpstrFilter = set ? L"Thunder Perform sets (*.tpset)\0*.tpset\0All files\0*.*\0"
-                        : L"WAV files (*.wav)\0*.wav\0All files\0*.*\0";
+                        : L"Audio files (WAV, AIFF, FLAC, MP3, Ogg)\0*.wav;*.aif;*.aiff;*.aifc;*.flac;*.mp3;*.ogg;*.oga\0All files\0*.*\0";
   ofn.lpstrFile = file;
   ofn.nMaxFile = (DWORD)(sizeof(file) / sizeof(file[0]));
   ofn.lpstrTitle = title.empty() ? nullptr : title.c_str();

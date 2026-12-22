@@ -49,6 +49,9 @@ add_library(thunderperform SHARED
   "${REPO}/app/session/launcher.cpp"
   "${REPO}/app/session/transport.cpp"
   "${REPO}/app/session/audiofile.cpp"
+  "${REPO}/app/session/audiodecode.cpp"
+  "${REPO}/app/session/vendor/dr_impl.c"
+  "${REPO}/app/session/vendor/vorbis_impl.c"
   "${REPO}/app/host/host.cpp"
   "${REPO}/app/host/audio.cpp"
   "${imgui_SOURCE_DIR}/backends/imgui_impl_android.cpp"
@@ -69,6 +72,12 @@ target_include_directories(thunderperform PRIVATE
 # The set file's numbers are read and written with the engine submodule's vendored fast_float (decision 22), the same
 # header-only copy and the same reason as app/CMakeLists.txt's tp_session: SYSTEM, because it is not our code.
 target_include_directories(thunderperform SYSTEM PRIVATE "${REPO}/thunder-plus/native/core/third_party")
+
+# The engine's prepared stb_vorbis.c, and no warnings for the third-party decoders (as in app/CMakeLists.txt).
+target_include_directories(thunderperform SYSTEM PRIVATE
+  "$<TARGET_PROPERTY:thunder_stb_vorbis,INTERFACE_INCLUDE_DIRECTORIES>")
+set_source_files_properties("${REPO}/app/session/vendor/dr_impl.c" "${REPO}/app/session/vendor/vorbis_impl.c"
+  PROPERTIES COMPILE_OPTIONS "-w;-fwrapv")
 
 target_compile_features(thunderperform PRIVATE cxx_std_17)
 target_compile_options(thunderperform PRIVATE -Wall -Wextra)
