@@ -376,6 +376,88 @@ int main() {
     check(anyAt(ev, 96000, EventKind::Launch, 1, c1), "and lands on its own line");
   }
 
+  // ---- a clip that follows the set's tempo: a 4-beat loop recorded at 90 BPM, in a 120 BPM set
+  {
+    Rig r;
+    tp::session::Clip loop;
+    loop.frames = 128000;   // 4 beats at 90 BPM, 48 kHz
+    loop.bpm = 90.0;
+    loop.sync = true;
+    const int c = r.set.addClip(0, 0, loop);
+    r.ready();
+    check(loop.beats() == 4.0, "its length is 4 beats");
+    r.launcher.requestLaunch(0, 0, r.t);
+    auto ev = r.runTo(192000 + 128);
+    auto rateAt = [&](int64_t frame, EventKind kind) {
+      for (const auto& e : ev) if (e.frame == frame && e.kind == kind && e.clip == c) return e.rate;
+      return 0.0;
+    };
+    check(near(rateAt(0, EventKind::Launch), 120.0 / 90.0), "it is launched at 120 / 90 of its speed");
+    check(near(rateAt(96000, EventKind::Retrigger), 120.0 / 90.0) && near(rateAt(192000, EventKind::Retrigger), 120.0 / 90.0),
+          "and restarts on every bar line, not at its own length");
+
+    // half way through its third pass the tempo drops to 60: the loop goes on from its middle, slower
+    r.runTo(240000);
+    const double half = r.t.beat;
+    r.t.bpm = 60.0;
+    const int64_t change = r.t.frame;
+    ev = r.runTo(change + 96000 + 128);
+    bool went = false;
+    for (const auto& e : ev) went |= e.kind == EventKind::Resync && e.frame == change && std::llabs(e.offset - 64000) < 8 && near(e.rate, 60.0 / 90.0);
+    check(near(half, 10.0, 1e-6) && went, "a tempo change moves its speed at once, from the place it is at");
+    check(near(rateAt(change + 96000, EventKind::Retrigger), 60.0 / 90.0), "and its next restart is still on the bar line");
+
+    // a dragged slider: many changes, few restarts of the sound
+    int resyncs = 0;
+    for (int i = 0; i < 100; i++) {
+      r.t.bpm = 60.0 + i * 0.5;
+      for (const auto& e : r.block()) resyncs += e.kind == EventKind::Resync ? 1 : 0;
+    }
+    check(resyncs >= 3 && resyncs <= 7, "a dragged tempo changes its speed a few times, not every block (" + std::to_string(resyncs) + ")");
+  }
+
+  // ---- it stays on the grid: a 7-beat loop at an awkward tempo, a thousand bars on
+  {
+    Rig r;
+    r.t.bpm = 133.7;
+    tp::session::Clip loop;
+    loop.bpm = 97.3;
+    loop.frames = (int64_t)std::llround(7.0 * 60.0 / 97.3 * 44100.0);
+    loop.rate = 44100;
+    loop.sync = true;
+    r.set.addClip(0, 0, loop);
+    r.ready();
+    r.launcher.requestLaunch(0, 0, r.t);
+    const double fpb = 48000.0 * 60.0 / 133.7;
+    int64_t worst = 0;
+    int passes = 0;
+    for (const auto& e : r.runTo((int64_t)(4000.0 * fpb), 512)) {
+      worst = std::max<int64_t>(worst, std::llabs(e.frame - std::llround(7.0 * passes * fpb)));
+      passes++;
+    }
+    check(passes >= 571 && worst <= 1, "571 passes of a 7-beat loop are each on their beat within a frame (" + std::to_string(worst) + ")");
+  }
+
+  // ---- SYNC pressed while the clip plays: it goes on from the same place in the file
+  {
+    Rig r;
+    tp::session::Clip loop;
+    loop.frames = 128000;
+    loop.bpm = 90.0;
+    const int c = r.set.addClip(0, 0, loop);
+    r.ready();
+    r.launcher.requestLaunch(0, 0, r.t);
+    r.runTo(32000);   // a quarter of the file: one of its beats
+    Set edited = r.launcher.set();
+    edited.clip(c)->sync = true;
+    r.launcher.updateSet(edited);
+    auto ev = r.runTo(32000 + 72000 + 128);
+    bool went = false;
+    for (const auto& e : ev) went |= e.kind == EventKind::Resync && e.frame == 32000 && std::llabs(e.offset - 32000) < 8;
+    check(went, "SYNC while it plays keeps the place in the file");
+    check(anyAt(ev, 32000 + 72000, EventKind::Retrigger, 0, c), "and the three beats left take three beats of the set");
+  }
+
   // ---- STOP: nothing is heard, so nothing is shown playing and the next PLAY starts empty
   {
     Rig r;

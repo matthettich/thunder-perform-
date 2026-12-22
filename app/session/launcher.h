@@ -43,14 +43,17 @@ class Launcher {
   // Launch starts a clip (a press, a scene); Retrigger restarts a clip that is already playing — a repeat's grid line
   // while its finger is down, or a loop at its own length (decision 23) — so the host can restart the pad it has
   // rather than take it for a new launch; Stop silences the track.
-  enum class EventKind { Launch, Stop, Retrigger };
+  // Resync is a clip that follows the set's tempo and is already playing: the tempo moved, so it goes on from where it is
+  // at another speed.
+  enum class EventKind { Launch, Stop, Retrigger, Resync };
 
   struct Event {
     EventKind kind = EventKind::Launch;
     int track = 0;
     int clip = -1;
     int64_t frame = 0;    // the device frame the change lands on
-    int64_t offset = 0;   // Launch: where in the clip it starts (legato; 0 without)
+    int64_t offset = 0;   // where in the clip it starts, in the device's frames at the clip's own speed (legato, resync)
+    double rate = 1.0;    // the speed to play it at: 1 is as recorded
   };
 
   // How many presses can wait for the audio thread. The audio thread drains every press at the top of a block, so
@@ -146,6 +149,12 @@ class Launcher {
     // a clip waiting for its line must not take the loop away from the one still playing. It is anchored to the clip's
     // own length in frames, so a tempo change never moves it.
     int64_t loopAt = -1;
+    // A clip that follows the tempo (Clip::sync): its length and place are in beats, and the frames above are worked out
+    // from them again whenever the tempo moves. 0 beats: it plays at its own speed.
+    double clipBeats = 0.0;
+    double originBeat = 0.0;     // the beat its first sample falls on
+    bool resync = false;         // the tempo moved since its speed was set
+    int64_t resyncedAt = 0;      // when it last was: a dragged tempo slider must not restart the sound every block
   };
 
   // One press, as the UI understood it when it made it. The audio thread resolves it again against the authoritative
@@ -184,7 +193,8 @@ class Launcher {
   static size_t threadKey();
 
   // The audio thread.
-  void adopt(int64_t frame);   // takes an updateSet() that is waiting; a removed track's stop is reported at `frame`
+  void adopt(const TimePoint& now);   // takes an updateSet() that is waiting; a removed track's stop is at `now`
+  static void place(Playing* p, const TimePoint& now);   // the frames of a synced clip, from its beats
   void drain(uint32_t tail);
   void publish();
   void applyLaunch(int track, int scene, const TimePoint& now, bool press);
@@ -214,6 +224,7 @@ class Launcher {
   Playing before_[kMaxTracks];      // playing_ as it was at the top of this block: the one-shot end pass needs it
   Event events_[kMaxEvents];
   int eventCount_ = 0;
+  double expectedBeat_ = 0.0;   // where the last block ended: a block that starts elsewhere is a restarted transport
   TimePoint last_;        // the clock advance() last saw: a tempo change is read against it
   TimePoint pressClock_;   // the newest press drained: a block behind it means the transport restarted in between
 

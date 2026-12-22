@@ -24,10 +24,23 @@ double nextBoundary(double beat, double grid) {
   return n * grid;
 }
 
+// The speed that brings a clip of `clipBpm` to the set's tempo, a held nudge included.
+double followRate(const TimePoint& t, double clipBpm) {
+  const double nudge = t.nudge > 0.0 ? t.nudge : 1.0;
+  return clipBpm > 0.0 && t.bpm > 0.0 ? t.bpm * nudge / clipBpm : 1.0;
+}
+
+double beatAt(const TimePoint& t, int64_t frame) { return t.beat + (double)(frame - t.frame) / framesPerBeat(t); }
+
+// The least time between two speed changes of a playing clip (each one is a short crossfade), and how close to its next
+// restart it is not worth one.
+constexpr int64_t kResyncFrames = 2048;
+
 int eventOrder(Launcher::EventKind k) {
   switch (k) {
     case Launcher::EventKind::Stop: return 0;
-    case Launcher::EventKind::Retrigger: return 1;
+    case Launcher::EventKind::Retrigger:
+    case Launcher::EventKind::Resync: return 1;
     case Launcher::EventKind::Launch: return 2;
   }
   return 2;
@@ -63,7 +76,15 @@ void Launcher::updateSet(const Set& set) {
   delete incoming_.exchange(new Set(set), std::memory_order_acq_rel);   // an edit the audio thread never took
 }
 
-void Launcher::adopt(int64_t frame) {
+void Launcher::place(Playing* p, const TimePoint& now) {
+  const double end = p->originBeat + p->clipBeats;
+  const int64_t endAt = now.frame + (int64_t)std::llround((end - now.beat) * framesPerBeat(now));
+  p->originFrame = now.frame + (int64_t)std::llround((p->originBeat - now.beat) * framesPerBeat(now));
+  if (p->loopAt >= 0) p->loopAt = endAt;
+  else if (p->endFrame > 0) p->endFrame = endAt;
+}
+
+void Launcher::adopt(const TimePoint& at) {
   Set* next = incoming_.exchange(nullptr, std::memory_order_acquire);
   if (!next) return;
   const int before = std::min(live_->trackCount(), kMaxTracks);
@@ -76,7 +97,7 @@ void Launcher::adopt(int64_t frame) {
       Event e;
       e.kind = EventKind::Stop;
       e.track = t;
-      e.frame = frame;
+      e.frame = at.frame;
       pushEvent(e);
     }
     playing_[t] = Playing();
@@ -94,6 +115,22 @@ void Launcher::adopt(int64_t frame) {
       p.endFrame = p.loopAt;
       p.loopAt = -1;
     }
+    // It starts or stops following the tempo, or its own tempo was corrected: it goes on from the same place in the file.
+    const double beats = clip->syncedBeats();
+    const int64_t own = clip->lengthFrames(at.sampleRate);
+    if (beats == p.clipBeats || own <= 0 || !at.playing) continue;
+    const double played = p.clipBeats > 0.0 ? (at.beat - p.originBeat) / p.clipBeats : (double)(at.frame - p.originFrame) / (double)own;
+    p.clipBeats = beats;
+    if (beats > 0.0) {
+      p.originBeat = at.beat - played * beats;
+      place(&p, at);
+    } else {
+      p.originFrame = at.frame - (int64_t)std::llround(played * (double)own);
+      if (p.loopAt >= 0) p.loopAt = p.originFrame + own;
+      else if (p.endFrame > 0) p.endFrame = p.originFrame + own;
+    }
+    p.resync = true;
+    p.resyncedAt = at.frame - kResyncFrames;   // at once: a person pressed a button
   }
 }
 
@@ -387,7 +424,7 @@ int Launcher::advance(const TimePoint& blockStart, int frames) {
   //    The queue's end is read before an edit is looked for: a press made after updateSet() is then never applied to
   //    the set from before it.
   const uint32_t tail = tail_.load(std::memory_order_acquire);
-  adopt(blockStart.frame);
+  adopt(blockStart);
   drain(tail);
 
   // A transport that restarted (or seeked backwards) has a new musical grid; presses queued for the old one are not
@@ -402,6 +439,11 @@ int Launcher::advance(const TimePoint& blockStart, int frames) {
     // A playing loop's restart is not in the queue, so it survives: it is anchored to the clip's own frames.
     for (Pending& p : pending_) p = Pending();
   }
+  // A clip that follows the tempo counts in beats, so when the beat jumps its own place jumps with it.
+  if (blockStart.playing && last_.playing && std::fabs(blockStart.beat - expectedBeat_) > 1e-6) {
+    for (Playing& p : playing_) p.originBeat += blockStart.beat - expectedBeat_;
+  }
+  expectedBeat_ = blockStart.beat + (blockStart.playing ? (double)frames / framesPerBeat(blockStart) : 0.0);
 
   // A tempo change retimes every queued launch from its beat. Inside one tempo a launch is a fixed frame, so the
   // sample it lands on does not depend on how the blocks happen to fall.
@@ -411,6 +453,12 @@ int Launcher::advance(const TimePoint& blockStart, int frames) {
   if (retime) {
     for (Pending& p : pending_)
       if (p.active) p.atFrame = frameFor(blockStart, p.atBeat);
+    for (Playing& p : playing_) {
+      const Clip* clip = p.active && p.clipBeats > 0.0 ? live_->clip(p.clip) : nullptr;
+      if (!clip) continue;
+      place(&p, blockStart);
+      p.resync = true;
+    }
   }
   if (!blockStart.playing) {
     // STOP silences everything (Perform::stop), so nothing is playing any more: the grid must not show a clip nobody
@@ -430,6 +478,27 @@ int Launcher::advance(const TimePoint& blockStart, int frames) {
     Pending& p = pending_[(size_t)t];
     // A repeat or a very short loop can owe more than one restart in a long block; go on until the block's end.
     const int64_t blockEnd = blockStart.frame + frames;
+    if (Playing& now = playing_[(size_t)t]; now.active && now.resync && blockStart.frame - now.resyncedAt >= kResyncFrames) {
+      const Clip* clip = live_->clip(now.clip);
+      const int64_t own = clip ? clip->lengthFrames(blockStart.sampleRate) : 0;
+      const int64_t next = std::max(now.loopAt, now.endFrame);
+      const double played = own <= 0 ? 0.0
+                            : now.clipBeats > 0.0 ? (blockStart.beat - now.originBeat) / now.clipBeats
+                                                  : (double)(blockStart.frame - now.originFrame) / (double)own;
+      // Close to its end it is left alone: the restart brings the new speed by itself.
+      if (own > 0 && next - blockStart.frame > kResyncFrames / 2 && played >= 0.0 && played < 1.0) {
+        Event e;
+        e.kind = EventKind::Resync;
+        e.track = t;
+        e.clip = now.clip;
+        e.frame = blockStart.frame;
+        e.offset = std::min(own - 1, (int64_t)std::llround(played * (double)own));
+        e.rate = now.clipBeats > 0.0 ? followRate(blockStart, clip->bpm) : 1.0;
+        if (!pushEvent(e)) { full = true; break; }
+        now.resync = false;
+        now.resyncedAt = blockStart.frame;
+      }
+    }
     for (;;) {
       Playing& now = playing_[(size_t)t];
       const bool pressDue = p.active && p.atFrame < blockEnd;
@@ -448,10 +517,23 @@ int Launcher::advance(const TimePoint& blockStart, int frames) {
         e.track = t;
         e.clip = length > 0 ? now.clip : -1;
         e.frame = at;
+        const double beats = clip ? clip->syncedBeats() : 0.0;
+        if (beats > 0.0) e.rate = followRate(blockStart, clip->bpm);
         if (!pushEvent(e)) { full = true; break; }
         if (length > 0) {
           now.startFrame = now.originFrame = at;
           now.loopAt = at + length;
+          now.resync = false;
+          now.resyncedAt = at;
+          if (beats > 0.0) {
+            // From beat to beat, so a loop stays on the grid however long it runs: no rounding is carried over.
+            now.originBeat = now.clipBeats > 0.0 ? now.originBeat + now.clipBeats : beatAt(blockStart, at);
+            now.loopAt = frameFor(blockStart, now.originBeat + beats);
+            if (now.loopAt <= at) now.loopAt = at + 1;
+          } else {
+            now.originBeat = beatAt(blockStart, at);
+          }
+          now.clipBeats = beats;
         } else {
           now = Playing();
         }
@@ -480,6 +562,18 @@ int Launcher::advance(const TimePoint& blockStart, int frames) {
       // Legato takes over the position of the clip it replaces, counted from where that clip's first sample falls: a
       // clip that itself came in by legato hands on its real position, not the time since its launch.
       if (clip->legato && now.active && length > 0) startOffset = std::max<int64_t>(0, at - now.originFrame) % length;
+      // A clip that follows the tempo starts on a beat and its place is counted in beats; with legato, the beats since
+      // the clip before it began.
+      const double beats = length > 0 ? clip->syncedBeats() : 0.0;
+      const double startBeat = at == p.atFrame ? p.atBeat : beatAt(blockStart, at);
+      double offsetBeats = 0.0;
+      if (beats > 0.0) {
+        startOffset = 0;
+        if (clip->legato && now.active) {
+          offsetBeats = std::fmod(std::max(0.0, startBeat - now.originBeat), beats);
+          startOffset = std::min(length - 1, (int64_t)std::llround(offsetBeats / beats * (double)length));
+        }
+      }
 
       Event e;
       e.kind = p.retrigger ? EventKind::Retrigger : EventKind::Launch;
@@ -487,6 +581,7 @@ int Launcher::advance(const TimePoint& blockStart, int frames) {
       e.clip = p.clip;
       e.frame = at;
       e.offset = startOffset;
+      if (beats > 0.0) e.rate = followRate(blockStart, clip->bpm);
       if (!pushEvent(e)) { full = true; break; }
 
       // A held Repeat is the exception to the loop flag: its own quantize grid governs while the finger is down, so
@@ -502,6 +597,11 @@ int Launcher::advance(const TimePoint& blockStart, int frames) {
       now.loopAt = loops ? now.originFrame + length : -1;
       // A loop's end is its next restart, never a stop, so step 2's one-shot pass must not see one here.
       now.endFrame = length > 0 && !loops ? now.originFrame + length : 0;
+      now.clipBeats = beats;
+      now.originBeat = startBeat - (beats > 0.0 ? offsetBeats : (double)startOffset / framesPerBeat(blockStart));
+      now.resync = false;
+      now.resyncedAt = at;
+      if (beats > 0.0) place(&now, blockStart);
 
       if (gridRepeats) {
         p.atBeat = p.atBeat + grid;

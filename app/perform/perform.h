@@ -54,7 +54,8 @@ struct PadEvent {
   int track = 0;
   int clip = -1;
   int64_t frame = 0;
-  int64_t offset = 0;   // where in the clip a legato launch starts
+  int64_t offset = 0;   // where in the clip it starts: a legato launch, or a clip that goes on at another speed
+  double rate = 1.0;    // how fast: a clip that follows the set's tempo
 };
 
 // Where a pad event goes: the engine's scheduled pad start (docs/DECISIONS.md item 19), so that a clip is audible.

@@ -94,7 +94,9 @@ double Perform::tapTempo(double seconds) {
 
 double Perform::clipProgress(int track) const {
   const session::Clip* clip = launcher_.set().clip(launcher_.playingClip(track));
-  const int64_t length = clip ? clip->lengthFrames(transport_.now().sampleRate) : 0;
+  const session::TimePoint now = transport_.now();
+  int64_t length = clip ? clip->lengthFrames(now.sampleRate) : 0;
+  if (clip && clip->syncedBeats() > 0.0) length = (int64_t)(clip->syncedBeats() * transport_.framesPerBeat());
   const int64_t origin = launcher_.playingOrigin(track);
   if (length <= 0 || origin < 0) return -1.0;
   const int64_t at = std::max<int64_t>(0, transport_.frame() - origin) % length;
@@ -290,6 +292,7 @@ void Perform::advanceBlock(int64_t blockStart, int frames) {
     p.clip = e.clip;
     p.frame = e.frame;
     p.offset = e.offset;
+    p.rate = e.rate;
     pushPad(p);
   }
 }
