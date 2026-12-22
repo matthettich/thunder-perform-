@@ -52,6 +52,7 @@ add_library(thunderperform SHARED
   "${REPO}/app/session/audiodecode.cpp"
   "${REPO}/app/session/vendor/dr_impl.c"
   "${REPO}/app/session/vendor/vorbis_impl.c"
+  "${REPO}/app/session/tempo.cpp"
   "${REPO}/app/host/host.cpp"
   "${REPO}/app/host/audio.cpp"
   "${imgui_SOURCE_DIR}/backends/imgui_impl_android.cpp"

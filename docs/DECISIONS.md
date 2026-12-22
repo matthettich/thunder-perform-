@@ -713,3 +713,27 @@ crossfader outside a song. This was phase 3's in decision 32; it came forward be
 
 **Checked.** `tests/test_engine_pads`, `mixerIsHeard`: each control measured in the engine's output against the level it
 should give, within 1%.
+
+## 34. The open set is edited while it plays
+
+**Decision.** An edit is made on a copy and handed over: `Perform::editSet` loads the files that changed into the engine,
+waits until the audio side has them, then gives the launcher the new set. The launcher keeps two copies: the pressing
+thread's, which the grid draws, and the audio thread's, swapped at the top of a block before that block's presses are
+taken. Nothing is allocated or freed on the audio thread. This replaces the import's stop and restart (decisions 25, 26).
+
+- **A clip's index never changes while a set plays.** A cleared pad leaves its clip in the list; the slot is reused when
+  nothing plays it, and a save drops the unused ones.
+- **A removed track or scene must be empty.** The window refuses to take clips away with it unseen.
+
+**Why.** Dropping a clip into a set, or fixing its launch mode, is something a person does in the middle of playing.
+
+## 35. A loop's restart is not in the launch queue
+
+**Decision.** Each track keeps its loop's next restart beside its queue. They used to share one slot, so queueing the next
+clip cancelled the playing one's loop: with a one-bar loop and a four-bar launch quantize that was three bars of silence.
+On the same frame the queued change wins.
+
+Also settled in the scheduler: a legato launch counts from where the clip's first sample falls, so a chain keeps its
+position; a press may be stamped up to a block ahead of the block that takes it (the callback moves the clock before it
+drains) without looking like a restarted transport, which used to clear every queue; STOP clears what was playing, so the
+grid never shows a clip nobody hears.

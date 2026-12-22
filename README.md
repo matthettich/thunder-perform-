@@ -9,13 +9,11 @@ Cocoa/Metal on the Mac, NativeActivity/OpenGL ES 3 on Android. There is no web v
 Java is one activity subclass that forwards the file picker's result to native code (`docs/DECISIONS.md` 29).
 See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
-**Status:** Phase 0 is done and waiting on review; phase 1 is in progress — the session core (set model, `.tpset`,
-transport, launch scheduler) on `phase1/session-core`, and the clip grid on the audio clock on
-`phase1/host-session`. A launch is exact and visible, and not yet audible: the engine's scheduled pad start is the
-open upstream PR. See [docs/PROGRESS.md](docs/PROGRESS.md) — its first section is the pick-up note for the next
-session.
+**Status:** phase 1 is nearly done: import samples, launch clips and scenes in time, mix and crossfade them, edit the
+set while it plays, save it. Clips do not follow the tempo yet; that is phase 2. See
+[docs/PROGRESS.md](docs/PROGRESS.md) for where things stand and what is next.
 
-![The phase 1 window: the clip grid, four tracks by four scenes, one scene playing](docs/images/ui-phase1-grid.png)
+![The phase 1 window: the clip grid with one scene playing, the mixer band and the clip panel](docs/images/ui-phase1.png)
 
 ## Documents
 

@@ -64,7 +64,8 @@ add_library(tp_session STATIC
   session/audiofile.cpp
   session/audiodecode.cpp
   session/vendor/dr_impl.c
-  session/vendor/vorbis_impl.c)
+  session/vendor/vorbis_impl.c
+  session/tempo.cpp)
 target_include_directories(tp_session PUBLIC session)
 # stb_vorbis.c is the engine's prepared copy: its folder only, no link to the engine (session/vendor/vorbis_config.h).
 target_include_directories(tp_session SYSTEM PRIVATE
