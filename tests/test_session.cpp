@@ -180,8 +180,20 @@ int main() {
   {
     Set s = set;
     const std::string finite = toJson(s);
-    check(finite.find("nan") == std::string::npos && finite.find("inf") == std::string::npos,
+    check(!finite.empty() && finite.find("nan") == std::string::npos && finite.find("inf") == std::string::npos,
           "a valid set's JSON holds no nan or inf");
+  }
+  // The writer refuses a set on its own, not only because saveSet checked first: toJson is callable by itself, and a
+  // document no reader can parse is worse than no document (the session core's review, finding 3).
+  {
+    Set s = set;
+    s.bpm = std::nan("");
+    check(toJson(s).empty(), "toJson of a set with a nan tempo is empty, not \"bpm\":nan");
+    s.bpm = 120.0;
+    s.clips[0].gainDb = std::numeric_limits<double>::infinity();
+    check(toJson(s).empty(), "toJson of a set with an infinite gain is empty too");
+    s.clips[0].gainDb = 0.0;
+    check(!toJson(s).empty(), "and the same set writes once its values are finite");
   }
 
   // ---- what must be refused

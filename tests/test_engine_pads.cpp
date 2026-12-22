@@ -1,0 +1,593 @@
+// The app's pad output on the engine (app/perform/live_pads, decision 19): a launch becomes the engine's scheduled pad
+// start on the frame the launcher chose, a stop becomes the engine's stop_track, and the engine's audio comes back
+// through the host's own audio callback. Two runs:
+//
+//   * offline — the class is driven block by block in this thread, so every frame is exact: a launch is silent up to
+//     the frame it names and sounds on that frame, the legato offset starts inside the pad, a stop silences the track
+//     48 ms later (the engine's kill), a clip with no pad audio is accepted and silent, and a clip that is not a pad is
+//     refused and counted.
+//   * on the null device — the performance with the app's own pads (no recorder passed): a pad is published into the
+//     engine, a press on the grid is a sound measured at the host's output, and STOP is silence.
+//
+// The pad is the test's own: 24000 frames of a sine at 48 kHz whose first sample is not zero, so a start one frame off,
+// or an offset taken at the wrong place, shows in the numbers.
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <functional>
+#include <string>
+#include <thread>
+#include <vector>
+
+#include "audiofile.h"
+#include "host.h"
+#include "perform.h"
+#include "session.h"
+#include "thunder/live.h"
+
+namespace {
+
+int failures = 0;
+
+void check(bool ok, const std::string& what) {
+  std::printf("%s  %s\n", ok ? "ok  " : "FAIL", what.c_str());
+  if (!ok) failures++;
+}
+
+bool silent(const std::vector<float>& v, size_t from, size_t to) {
+  for (size_t i = from; i < to && i < v.size(); i++) {
+    if (v[i] != 0.0f) return false;
+  }
+  return true;
+}
+
+// 440 Hz at 48 kHz, 24000 frames, phase 0.3 (so sample 0 and every 109th frame after it are not zero by accident).
+std::vector<float> makeSignal() {
+  std::vector<float> v(24000);
+  for (size_t i = 0; i < v.size(); i++) v[i] = 0.5f * (float)std::sin(2.0 * 3.14159265358979323846 * 440.0 * (double)i / 48000.0 + 0.3);
+  return v;
+}
+
+thunder_live_stats stats(thunder_live* L) {
+  thunder_live_stats s;
+  std::memset(&s, 0, sizeof s);
+  s.size = (uint32_t)sizeof s;
+  thunder_live_stats_get(L, &s);
+  return s;
+}
+
+tp::HostOptions hostOptions() {
+  tp::HostOptions o;
+  o.nullAudio = true;
+  o.platform = "test";
+  o.enginePin = "test";
+  o.sampleRate = 48000;
+  o.blockFrames = 256;
+  return o;
+}
+
+// How much of the output after a press's frame is measured: a press sounds on the frame it names, so 4800 frames
+// (100 ms at 48 kHz, 19 blocks) is a wide margin that still stops short of a 24000-frame clip's loop restart.
+constexpr int64_t kAudibleAfterPress = 4800;
+
+// The peak at the host's output, measured over frames rather than a wall clock: it reads until the output has rendered
+// `untilFrame` (a host frame), so a machine that keeps the audio thread waiting only makes the test slower, never
+// silent. It reads the peak before it tests the frame because the callback publishes the peak before it counts the
+// frames, so the read that sees the last frame already holds that frame's peak. The 10 s backstop turns a timeline
+// that stopped advancing into a failure instead of a hang.
+float peakByFrame(tp::HostCore& host, int64_t untilFrame) {
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+  float peak = 0.0f;
+  for (;;) {
+    const float p = host.takePeak();
+    if (p > peak) peak = p;
+    if (host.frames() >= untilFrame || std::chrono::steady_clock::now() >= deadline) return peak;
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+  }
+}
+
+// The class on its own, with no device: every frame is the test's.
+void offline() {
+  const std::vector<float> sig = makeSignal();
+  tp::HostCore host(hostOptions());   // the audio is never started: nothing renders but this thread
+  tp::perform::EnginePads pads(host);
+  std::string why;
+  check(pads.open(48000, &why), "the pad engine starts at the device's rate" + (why.empty() ? std::string() : ": " + why));
+  check(pads.ready() && pads.sampleRate() == 48000, "at 48000 Hz, and it is the host's pad renderer");
+  thunder_live* L = pads.engine();
+  check(L != nullptr, "the app can load a clip's audio into it");
+  if (!L) return;
+  check(thunder_live_pad_set(L, 0, sig.data(), nullptr, (int64_t)sig.size(), 48000) == 0, "pad 0 holds a signal");
+  check(thunder_live_pads_publish(L) == 0, "and the engine takes the snapshot");
+
+  std::vector<float> l(32768, 0.0f), r(32768, 0.0f);
+  int64_t frame = 0;
+  auto run = [&](int64_t until) {
+    while (frame < until) {
+      const int n = (int)std::min<int64_t>(until - frame, 128);
+      pads.renderPads(frame, n, l.data() + frame, r.data() + frame);
+      frame += n;
+    }
+  };
+
+  // 1. A launch at 4800: the clip's index is the pad, the event's frame is the engine's `at`.
+  tp::perform::PadEvent e;
+  e.kind = tp::session::Launcher::EventKind::Launch;
+  e.track = 0;
+  e.clip = 0;
+  e.frame = 4800;
+  e.offset = 0;
+  pads.padEvent(e);
+  check(pads.starts() == 1 && pads.refused() == 0, "a launch is one pad start the engine took");
+  run(8192);
+  check(silent(l, 0, 4800) && silent(r, 0, 4800), "silent up to the frame the launch named");
+  check(l[4800] != 0.0f && r[4800] != 0.0f, "and the pad sounds on that frame itself (" + std::to_string((double)l[4800]) + ")");
+  check(l[4800] == r[4800], "a mono pad is centred");
+  const double gain = (double)l[4800] / (double)sig[0];
+  check(gain != 0.0 && std::fabs((double)l[4801] / (double)sig[1] - gain) < std::fabs(gain) * 1e-3 &&
+            std::fabs((double)l[6000] / (double)sig[1200] - gain) < std::fabs(gain) * 1e-3,
+        "and plays the pad's own samples in step (gain " + std::to_string(gain) + ")");
+
+  // 2. A stop on 8192: the engine's stop_track, silent 48 ms later (the kill's 12 tc).
+  e.kind = tp::session::Launcher::EventKind::Stop;
+  e.frame = 8192;
+  pads.padEvent(e);
+  check(pads.stops() == 1 && pads.refused() == 0, "a stop is one stop_track the engine took");
+  run(12000);
+  check(l[8191] != 0.0f, "the pad was sounding when the stop was sent");
+  check(silent(l, 8192 + 2304, 12000) && silent(r, 8192 + 2304, 12000), "and the track is silent 48 ms after it");
+
+  // 3. A legato launch at 16000 with offset 4000: where in the pad the clip starts.
+  e.kind = tp::session::Launcher::EventKind::Launch;
+  e.frame = 16000;
+  e.offset = 4000;
+  pads.padEvent(e);
+  check(pads.starts() == 2 && pads.refused() == 0, "a launch with a legato offset is a pad start too");
+  run(20000);
+  check(silent(l, 12000, 16000), "nothing sounds before the new launch");
+  check(std::fabs((double)l[16200] / (double)sig[4200] - gain) < std::fabs(gain) * 1e-3,
+        "and it starts 4000 frames into the pad (" + std::to_string((double)l[16200]) + " vs " + std::to_string((double)sig[4200]) + ")");
+
+  // 4. AllPadsStopped (the performance's STOP): the flag stops the engine, the release is the same 48 ms.
+  pads.allPadsStopped();
+  run(24000);
+  check(l[20000] != 0.0f, "the pad was sounding when the stop was asked for");
+  // Measured here: stop_track's kill ends 48 ms (2304 frames) after its frame, and the engine's stop command ends the
+  // same release 50 ms (2400 frames) after it. Both are silence, and the test says which.
+  check(silent(l, 20000 + 2400, 24000) && silent(r, 20000 + 2400, 24000), "allPadsStopped is silence 50 ms later");
+  check(pads.ready(), "and the engine stays open");
+
+  // 5. A clip the engine has no audio for: accepted, silent, counted by the engine (a silent pad is not an error).
+  const thunder_live_stats before = stats(L);
+  e.kind = tp::session::Launcher::EventKind::Launch;
+  e.clip = 9;
+  e.frame = 26000;
+  e.offset = 0;
+  pads.padEvent(e);
+  run(28000);
+  const thunder_live_stats after = stats(L);
+  check(pads.starts() == 3 && pads.refused() == 0, "a clip with no pad audio is a pad start the engine takes");
+  check(silent(l, 24000, 28000), "and it is silent");
+  check(after.notes_no_pad > before.notes_no_pad, "the engine counts it as a note on a pad with no audio");
+
+  // 6. A clip that is not a pad (above 255): the engine refuses, and the refusal is counted, not lost.
+  e.clip = 300;
+  pads.padEvent(e);
+  check(pads.refused() == 1 && pads.starts() == 3, "a clip that is not a pad is refused and counted");
+
+  // 7. With the engine closed every event is refused, and nothing crashes.
+  pads.close();
+  check(!pads.ready(), "close frees the engine");
+  pads.padEvent(e);
+  check(pads.refused() == 2, "and an event with no engine is refused and counted");
+  run(30000);
+  check(silent(l, 28000, 30000), "with nothing rendered");
+}
+
+// A WAV the test writes: `bits` of PCM (8, 16, 24 or 32) or float (32 or 64), mono or stereo with `right`, at
+// 48000 Hz. The app's reader is what reads it back, so a file written here is exactly the shape an import produces.
+void put16(std::vector<unsigned char>& v, unsigned x) {
+  v.push_back((unsigned char)(x & 0xff));
+  v.push_back((unsigned char)((x >> 8) & 0xff));
+}
+void put32(std::vector<unsigned char>& v, uint32_t x) {
+  for (int i = 0; i < 4; i++) v.push_back((unsigned char)((x >> (8 * i)) & 0xff));
+}
+void writeWav(const std::string& path, const std::vector<float>& left, const std::vector<float>* right, bool floatSamples,
+              int bits) {
+  const int channels = right ? 2 : 1;
+  const int bytes = bits / 8;
+  const uint32_t dataBytes = (uint32_t)(left.size() * (size_t)channels * (size_t)bytes);
+  std::vector<unsigned char> v;
+  auto tag = [&v](const char* t) { v.insert(v.end(), t, t + 4); };
+  tag("RIFF");
+  put32(v, 36 + dataBytes);
+  tag("WAVE");
+  tag("fmt ");
+  put32(v, 16);
+  put16(v, floatSamples ? 3 : 1);
+  put16(v, (unsigned)channels);
+  put32(v, 48000);
+  put32(v, 48000u * (uint32_t)channels * (uint32_t)bytes);
+  put16(v, (unsigned)(channels * bytes));
+  put16(v, (unsigned)bits);
+  tag("data");
+  put32(v, dataBytes);
+  for (size_t i = 0; i < left.size(); i++) {
+    const float frame[2] = {left[i], right ? (*right)[i] : 0.0f};
+    for (int c = 0; c < channels; c++) {
+      const double s = std::max(-1.0, std::min(1.0, (double)frame[c]));
+      if (floatSamples && bits == 64) {
+        const unsigned char* p = (const unsigned char*)&s;
+        v.insert(v.end(), p, p + 8);
+      } else if (floatSamples) {
+        const float f = (float)s;
+        const unsigned char* p = (const unsigned char*)&f;
+        v.insert(v.end(), p, p + 4);
+      } else if (bits == 8) {
+        v.push_back((unsigned char)(int)std::lround(s * 127.0) + 128);   // 8-bit WAV is unsigned, 128 is silence
+      } else if (bits == 16) {
+        put16(v, (unsigned)(int32_t)std::lround(s * 32767.0) & 0xffffu);
+      } else if (bits == 24) {
+        const uint32_t x = (uint32_t)(int32_t)std::lround(s * 8388607.0);
+        for (int k = 0; k < 3; k++) v.push_back((unsigned char)(x >> (8 * k)));
+      } else {
+        put32(v, (uint32_t)(int32_t)std::lround(s * 2147483647.0));
+      }
+    }
+  }
+  std::ofstream f(path, std::ios::binary);
+  f.write((const char*)v.data(), (std::streamsize)v.size());
+}
+
+// The clip's file, all the way to the sound: the samples come back from the reader, the performance gives them to the
+// engine when the engine opens, and a press on the grid of that set is a measured peak at the host's output.
+void fromFiles() {
+  const std::vector<float> sig = makeSignal();
+  const std::filesystem::path dir = std::filesystem::path(std::filesystem::temp_directory_path()) / "tp_engine_pads";
+  std::filesystem::create_directories(dir / "media");
+  const std::string mono = (dir / "media" / "tone.wav").string();
+  const std::string stereo = (dir / "media" / "stereo.wav").string();
+  writeWav(mono, sig, nullptr, false, 16);
+  writeWav(stereo, sig, &sig, true, 32);
+
+  // 1. The reader: the file's own frames, rate and samples, scaled the way a WAV is.
+  std::vector<float> l, r;
+  tp::session::AudioFileInfo info;
+  std::string why;
+  check(tp::session::readAudioSamples(mono, &l, &r, &info, &why), "a 16-bit mono WAV reads" + (why.empty() ? std::string() : ": " + why));
+  check(info.frames == (int64_t)sig.size() && info.rate == 48000 && info.channels == 1 && info.bits == 16, "it says its frames, rate and shape");
+  check(r.empty(), "a mono file has no right channel");
+  check(l.size() == sig.size() && std::fabs(l[1000] - sig[1000]) < 1e-4 && std::fabs(l[20000] - sig[20000]) < 1e-4,
+        "and its samples come back in step");
+  l.clear(); r.clear();
+  check(tp::session::readAudioSamples(stereo, &l, &r, &info, &why), "a 32-bit float stereo WAV reads" + (why.empty() ? std::string() : ": " + why));
+  check(info.channels == 2 && info.floatSamples && r.size() == sig.size(), "with both channels");
+  check(std::fabs(l[500] - sig[500]) < 1e-6 && std::fabs(r[500] - sig[500]) < 1e-6, "and float samples exactly");
+  l.clear(); r.clear();
+  const bool noFile = !tp::session::readAudioSamples((dir / "media" / "nothing.wav").string(), &l, &r, &info, &why);
+  check(noFile && !why.empty(), "a file that is not there is refused with a reason: " + why);
+
+  // 1b. Every sample size the reader takes, one file each: 8, 24 and 32-bit PCM and 64-bit float, with the shape it
+  // says and the sample that comes back (a tolerance per size: 8 bits is coarse by nature).
+  struct Format {
+    const char* name;
+    int bits;
+    bool floatSamples;
+    double tolerance;
+  };
+  const Format formats[] = {
+      {"8-bit PCM", 8, false, 0.01}, {"24-bit PCM", 24, false, 1e-6}, {"32-bit PCM", 32, false, 1e-6}, {"64-bit float", 64, true, 1e-9}};
+  for (const Format& f : formats) {
+    const std::string p = (dir / "media" / ("fmt-" + std::to_string(f.bits) + ".wav")).string();
+    writeWav(p, sig, nullptr, f.floatSamples, f.bits);
+    std::vector<float> a, b;
+    tp::session::AudioFileInfo fi;
+    const bool read = tp::session::readAudioSamples(p, &a, &b, &fi, &why);
+    check(read, std::string(f.name) + " reads" + (why.empty() ? std::string() : ": " + why));
+    check(fi.bits == f.bits && fi.floatSamples == f.floatSamples && fi.frames == (int64_t)sig.size() && b.empty(),
+          std::string(f.name) + ": the shape it says (" + std::to_string(fi.bits) + " bits, " + std::to_string(fi.channels) + " channel)");
+    check(a.size() == sig.size() && std::fabs(a[1000] - sig[1000]) <= f.tolerance && std::fabs(a[20000] - sig[20000]) <= f.tolerance,
+          std::string(f.name) + ": its samples come back (" + std::to_string((double)a[1000]) + " vs " +
+              std::to_string((double)sig[1000]) + ")");
+  }
+
+  // 2. A set whose clip is that file: the performance loads it into the engine, and a press is a sound.
+  tp::HostOptions o = hostOptions();
+  tp::HostCore host(o);
+  tp::session::Set set;
+  set.reset(2, 2);
+  set.name = "from a file";
+  set.bpm = 400.0;
+  set.quantize = tp::session::Quantize::Sixteenth;
+  tp::session::Clip clip;
+  clip.name = "tone";
+  clip.audio = "media/tone.wav";   // relative to the set's folder, as an import stores it
+  clip.frames = (int64_t)sig.size();
+  clip.rate = 48000;
+  set.addClip(0, 0, clip);
+  tp::session::Clip gone = clip;
+  gone.name = "missing";
+  gone.audio = "media/missing.wav";
+  set.addClip(1, 0, gone);
+
+  tp::perform::Perform perform(host, set);
+  perform.setFolder(dir.string());
+  // The app's own path: nothing is playing yet, so the press starts the audio and opens the engine.
+  const int64_t at = perform.press(0, 0);
+  check(at >= 0, "a press on the clip's pad starts the audio and is accepted");
+  tp::perform::EnginePads* pads = perform.enginePads();
+  check(pads != nullptr && pads->loadedPads() == 1, "the clip's file is one pad in the engine (" +
+                                                       std::to_string(pads ? pads->loadedPads() : -1) + ")");
+  check(perform.padError().find("missing.wav") != std::string::npos, "and the clip with no file is said: " + perform.padError());
+  // The frames after the press's frame, not a wall-clock window a busy machine can steal.
+  const float peak = peakByFrame(host, at + kAudibleAfterPress);
+  check(peak > 0.0f, "and the clip's audio is at the host's output (peak " + std::to_string((double)peak) + ")");
+  const thunder_live_stats st = stats(pads->engine());
+  check(st.notes_played > 0 && st.notes_no_pad == 0, "played as a note on a pad with audio (" + std::to_string(st.notes_played) +
+                                                       " played, " + std::to_string(st.notes_no_pad) + " with no pad)");
+  // The first play opens the engine while the device runs, so the clock is anchored a few blocks after the host's
+  // frame 0: that is caught up once. What must not happen is a second one, or a launch names a frame already passed.
+  const uint64_t mismatches = perform.frameMismatches();
+  std::this_thread::sleep_for(std::chrono::milliseconds(100));
+  check(mismatches <= 1, "the clock is caught up once, not every block (" + std::to_string(mismatches) + ")");
+  check(perform.frameMismatches() == mismatches, "and the host's frames and the transport's stay one timeline");
+
+  perform.stop();
+  std::this_thread::sleep_for(std::chrono::milliseconds(200));
+  host.takePeak();
+  float after = 0.0f;
+  for (int i = 0; i < 50; i++) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    const float p = host.takePeak();
+    if (p > after) after = p;
+  }
+  check(after == 0.0f, "and STOP is silence (" + std::to_string((double)after) + ")");
+
+  // 3. A pause (the app's own path, app/ui/ui.cpp): the host stops, the engine goes with it (it cannot change rate),
+  // and the next play makes it again at the device's rate with the set's clips in it — so the clip is heard again.
+  host.stop();
+  perform.hostStopped();
+  check(!pads->ready(), "a paused host frees the engine (it is made again at the next play's rate)");
+  check(pads->loadedPads() == 0, "with no pads left in it (" + std::to_string(pads->loadedPads()) + ")");
+  const uint64_t startsBefore = pads->starts();
+  const int64_t again = perform.press(0, 0);
+  check(again >= 0, "a press after the pause starts the audio again");
+  check(pads->ready() && pads->sampleRate() == host.sampleRate(),
+        "and the engine is back at the device's rate (" + std::to_string(pads->sampleRate()) + ")");
+  check(pads->loadedPads() == 1, "with the clip loaded again (" + std::to_string(pads->loadedPads()) + " pad)");
+  // The same frames as above: the press names the frame, and the clip's 24000-frame loop restart stays outside the
+  // window, so the pad-start count below is exactly one.
+  const float resumed = peakByFrame(host, again + kAudibleAfterPress);
+  check(pads->starts() == startsBefore + 1, "the press after the pause is a pad start the engine took (" +
+                                                std::to_string((long long)(pads->starts() - startsBefore)) + " of them)");
+  check(resumed > 0.0f, "and it is heard again (peak " + std::to_string((double)resumed) + ")");
+  host.stop();
+  perform.hostStopped();
+}
+
+// The performance with the app's own pads, through the host's null device: a press is a sound.
+void onTheHost() {
+  const std::vector<float> sig = makeSignal();
+  tp::HostCore host(hostOptions());
+  tp::session::Set set;
+  set.reset(2, 2);
+  set.name = "pads";
+  set.bpm = 400.0;
+  set.quantize = tp::session::Quantize::Sixteenth;
+  tp::session::Clip clip;
+  clip.name = "a signal";
+  clip.frames = (int64_t)sig.size();   // 0.5 s at 48 kHz
+  clip.rate = 48000;
+  set.addClip(0, 0, clip);
+
+  tp::perform::Perform perform(host, set);   // no recorder: the app's own path
+  tp::perform::EnginePads* pads = perform.enginePads();
+  check(pads != nullptr, "the performance's pads are the engine, with no recorder passed");
+  if (!pads) return;
+  std::string why;
+  check(pads->open(48000, &why), "the pad engine opens before the audio" + (why.empty() ? std::string() : ": " + why));
+  // The clip's audio goes into the engine while the audio is stopped (the engine's command ring has one producer).
+  check(thunder_live_pad_set(pads->engine(), 0, sig.data(), nullptr, (int64_t)sig.size(), 48000) == 0, "clip 0 is pad 0");
+  check(thunder_live_pads_publish(pads->engine()) == 0, "and the engine takes the pad");
+
+  check(perform.play(&why), "the audio starts" + (why.empty() ? std::string() : ": " + why));
+  check(pads->sampleRate() == host.sampleRate(), "the engine runs at the device's rate");
+  for (int i = 0; i < 200 && host.frames() == 0; i++) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  check(host.frames() > 0, "the callback runs");
+
+  const int64_t at = perform.press(0, 0);
+  check(at >= 0, "a press on the grid is accepted");
+  // The same rule as above: the measurement follows the output's frames rather than the clock (a loaded machine renders
+  // late, it does not render less).
+  const float peak = peakByFrame(host, at + kAudibleAfterPress);
+  check(pads->starts() == 1, "the press reached the engine as one pad start");
+  check(pads->refused() == 0, "with nothing refused");
+  check(peak > 0.0f, "and the pad is audible at the host's output (peak " + std::to_string((double)peak) + ")");
+  // The first play anchors the clock while the device may already have rendered a block, and advanceBlock catches that
+  // up once (perform.h). Which block that lands on is the device's timing, not the app's, so one is allowed here for
+  // the same reason as in the pause check: a loaded machine only delays the anchor.
+  const uint64_t mismatches = perform.frameMismatches();
+  check(mismatches <= 1, "the clock is caught up once, not every block (" + std::to_string(mismatches) + ")");
+  check(perform.trackPlaying(0), "the grid shows the track playing");
+
+  perform.stop();
+  std::this_thread::sleep_for(std::chrono::milliseconds(200));   // the 48 ms release, then the silent window
+  host.takePeak();
+  float after = 0.0f;
+  for (int i = 0; i < 50; i++) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    const float p = host.takePeak();
+    if (p > after) after = p;
+  }
+  check(after == 0.0f, "STOP is silence at the output (" + std::to_string((double)after) + ")");
+  host.stop();
+  perform.hostStopped();
+}
+
+}  // namespace
+
+// A clip past the engine's 256 pads: the performance says so, and a press on it says so instead of launching a clip
+// that can never be heard.
+void pastThePads() {
+  tp::HostOptions o = hostOptions();
+  tp::HostCore host(o);
+  tp::session::Set set;
+  set.reset(1, 1);
+  set.name = "one too many";
+  set.bpm = 400.0;
+  set.quantize = tp::session::Quantize::Sixteenth;
+  set.clips.resize((size_t)tp::perform::kEnginePads + 1);   // 257 clips: the last one is past the engine's pad pool
+  set.clips.back().name = "one too many";
+  set.clips.back().frames = 24000;
+  set.clips.back().rate = 48000;
+  tp::session::Cell cell;
+  cell.kind = tp::session::CellKind::Clip;
+  cell.clip = tp::perform::kEnginePads;
+  set.setCell(0, 0, cell);
+
+  tp::perform::Perform perform(host, set);
+  std::string why;
+  check(perform.play(&why), "the audio starts" + (why.empty() ? std::string() : ": " + why));
+  check(perform.padError().find("256 pads") != std::string::npos && perform.padError().find("clip 256") != std::string::npos,
+        "the clip past the pads is said: " + perform.padError());
+  why.clear();
+  const int64_t refused = perform.press(0, 0, &why);
+  check(refused < 0 && why.find("256 pads") != std::string::npos,
+        "and a press on it is refused (" + std::to_string(refused) + "): " + why);
+  check(!perform.trackQueued(0), "nothing is queued for a clip that cannot be heard");
+  host.stop();
+  perform.hostStopped();
+}
+
+// The mixer band heard (decision 33): the faders, mute, solo, the crossfader and a clip's own gain, measured in the
+// engine's output with no device. Each level is the ratio of two RMS readings of the same steady sine, so a wrong law,
+// a wrong side or a value that never reached the engine shows as a number.
+void mixerIsHeard() {
+  const std::filesystem::path dir = std::filesystem::temp_directory_path() / "tp_engine_mixer";
+  std::filesystem::create_directories(dir / "media");
+  std::vector<float> sig(96000);
+  for (size_t i = 0; i < sig.size(); i++) sig[i] = 0.25f * (float)std::sin(2.0 * 3.14159265358979323846 * 441.0 * (double)i / 48000.0);
+  writeWav((dir / "media" / "mono.wav").string(), sig, nullptr, true, 32);
+  writeWav((dir / "media" / "stereo.wav").string(), sig, &sig, true, 32);
+
+  tp::session::Set set;
+  set.reset(2, 1);
+  auto addClip = [&](int track, const char* file, double gainDb) {
+    tp::session::Clip c;
+    c.name = file;
+    c.audio = std::string("media/") + file;
+    c.frames = (int64_t)sig.size();
+    c.rate = 48000;
+    c.gainDb = gainDb;
+    set.addClip(track, 0, c);
+  };
+  addClip(0, "mono.wav", 0.0);
+  addClip(1, "stereo.wav", 0.0);
+
+  struct Level { double l = 0.0, r = 0.0; };
+  // One fresh engine per reading: `clips` say which tracks play, `set up` moves the faders before the launch, and
+  // `during` moves them 9600 frames in (the reading starts another 9600 frames later, past the engine's 12 ms fade).
+  auto level = [&](const tp::session::Set& from, bool first, bool second, const std::function<void(tp::session::MixerState&)>& before,
+                   const std::function<void(tp::session::MixerState&)>& during) {
+    tp::HostCore host(hostOptions());
+    tp::session::MixerState mix;
+    mix.load(from);
+    if (before) before(mix);
+    tp::perform::EnginePads pads(host);
+    pads.setMixer(&mix);
+    std::string why;
+    const bool ok = pads.open(48000, &why) && pads.loadPads(from, dir.string(), &why);
+    if (!ok) check(false, "the mixer test's engine opens with its clips: " + why);
+    for (int t = 0; t < 2; t++) {
+      if (!(t == 0 ? first : second)) continue;
+      tp::perform::PadEvent e;
+      e.kind = tp::session::Launcher::EventKind::Launch;
+      e.track = t;
+      e.clip = t;
+      e.frame = 1024;
+      pads.padEvent(e);
+    }
+    std::vector<float> l(38400, 0.0f), r(38400, 0.0f);
+    for (int64_t f = 0; f < 38400; f += 128) {
+      if (f == 9600 && during) during(mix);
+      pads.renderPads(f, 128, l.data() + f, r.data() + f);
+    }
+    Level out;
+    for (size_t i = 19200; i < 38400; i++) {
+      out.l += (double)l[i] * l[i];
+      out.r += (double)r[i] * r[i];
+    }
+    out.l = std::sqrt(out.l / 19200.0);
+    out.r = std::sqrt(out.r / 19200.0);
+    return out;
+  };
+  using Mix = tp::session::MixerState;
+  auto close = [](double x, double want) { return std::fabs(x - want) <= 0.01 * std::max(want, 0.05); };
+  auto say = [](const Level& v) { return " (" + std::to_string(v.l) + ", " + std::to_string(v.r) + ")"; };
+  const double file = 0.25 / std::sqrt(2.0);   // the sine's own RMS
+
+  const Level mono = level(set, true, false, nullptr, nullptr);
+  const Level stereo = level(set, false, true, nullptr, nullptr);
+  check(close(mono.l, file) && close(mono.r, file), "a mono clip plays at its file's level with the faders at 0 dB" + say(mono));
+  check(close(stereo.l, file) && close(stereo.r, file), "and so does a stereo clip" + say(stereo));
+
+  tp::session::Set quiet = set;
+  quiet.clips[0].gainDb = -6.0;
+  const Level gained = level(quiet, true, false, nullptr, nullptr);
+  check(close(gained.l, file * std::pow(10.0, -6.0 / 20.0)), "a clip's own gain of -6 dB is heard" + say(gained));
+
+  const Level half = level(set, true, false, nullptr, [](Mix& m) { m.setVolume(0, 112); });
+  check(close(half.l, file * 0.25), "a fader moved to 112 while the clip plays is -12 dB" + say(half));
+  const Level up = level(set, true, false, nullptr, [](Mix& m) { m.setVolume(0, 255); });
+  check(close(up.l, file * std::pow(10.0, 6.0 / 20.0)), "and at the top it is +6 dB" + say(up));
+  const Level before = level(set, true, false, [](Mix& m) { m.setVolume(0, 112); }, nullptr);
+  check(close(before.l, half.l), "a fader set before the first launch counts too" + say(before));
+
+  const Level leftOnly = level(set, true, false, nullptr, [](Mix& m) { m.setPan(0, 0); });
+  check(leftOnly.r < 1e-3 && leftOnly.l > file * 0.9, "pan at 0 is the left side only" + say(leftOnly));
+  const Level rightOnly = level(set, true, false, nullptr, [](Mix& m) { m.setPan(0, 255); });
+  check(rightOnly.l < 1e-3 && rightOnly.r > file * 0.9, "and at 255 the right side only" + say(rightOnly));
+
+  const Level muted = level(set, true, false, nullptr, [](Mix& m) { m.setMute(0, true); });
+  check(muted.l < 1e-4 && muted.r < 1e-4, "mute silences the track" + say(muted));
+  const Level unmuted = level(set, true, false, [](Mix& m) { m.setMute(0, true); }, [](Mix& m) { m.setMute(0, false); });
+  check(close(unmuted.l, file), "and unmute brings the playing clip back" + say(unmuted));
+  const Level soloOther = level(set, true, false, nullptr, [](Mix& m) { m.setSolo(1, true); });
+  check(soloOther.l < 1e-4, "a solo on the other track silences this one" + say(soloOther));
+  const Level soloed = level(set, true, false, nullptr, [](Mix& m) { m.setSolo(0, true); });
+  check(close(soloed.l, file), "and a solo on this one leaves it as it was" + say(soloed));
+
+  auto sides = [](Mix& m) {
+    m.setCrossfaderAssign(0, tp::session::CrossfaderAssign::A);
+    m.setCrossfaderAssign(1, tp::session::CrossfaderAssign::B);
+  };
+  const Level atA = level(set, true, false, sides, [](Mix& m) { m.setCrossfader(0.0); });
+  const Level aMid = level(set, true, false, sides, [](Mix& m) { m.setCrossfader(0.5); });
+  const Level aAtB = level(set, true, false, sides, [](Mix& m) { m.setCrossfader(1.0); });
+  const Level bAtB = level(set, false, true, sides, [](Mix& m) { m.setCrossfader(1.0); });
+  check(close(atA.l, file) && aAtB.l < 1e-4, "the crossfader takes a side-A track from full to silence" + say(aAtB));
+  check(close(aMid.l, file * std::sqrt(0.5)), "with an equal-power middle (-3 dB)" + say(aMid));
+  check(close(bAtB.l, file), "and a side-B track is full at the B end" + say(bAtB));
+
+  tp::session::Set down = set;
+  down.masterVolume = 112;
+  const Level master = level(down, true, false, nullptr, nullptr);
+  check(close(master.l, file * 0.25), "the set's master volume is heard" + say(master));
+}
+
+int main() {
+  offline();
+  mixerIsHeard();
+  onTheHost();
+  fromFiles();
+  pastThePads();
+
+  std::printf("\n%s (%d failures)\n", failures ? "FAILED" : "PASS", failures);
+  return failures ? 1 : 0;
+}

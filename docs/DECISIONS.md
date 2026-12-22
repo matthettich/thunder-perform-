@@ -163,7 +163,8 @@ else in the repository's release list.
 **Decision.** Thunder Perform's interface is native C++ (`app/ui/ui.cpp`) drawn with Dear ImGui, pinned to the
 v1.91.9b release commit in `cmake/imgui.cmake` (MIT). Each shell owns only a window, a GPU context and an event loop:
 Win32 + Direct3D 11, Cocoa + Metal, `android.app.NativeActivity` + OpenGL ES 3. There is no HTML, no JavaScript, no
-web view and — on Android — no Java or Kotlin source (`hasCode="false"`, one `.so`, nothing in `assets`).
+web view and — on Android — no Java or Kotlin source (`hasCode="false"`, one `.so`, nothing in `assets`). *(One part of
+this is superseded by decision 29: the document picker needs one Java class.)*
 
 **Why.** The app is meant to be a native instrument, not a web app in a frame, and the owner said so plainly. The plan
 (section 1) also asks for "the same UI and host framework ... as the native port"; the native port's shells are web
@@ -245,22 +246,16 @@ asserts the exact frame at 120, 131 and 137 BPM (137 deliberately does not divid
 for the boundary because the plan's quantize values are musical; frames are the right unit for the event because the
 engine's `at` is a host frame. 4/4 is the plan's assumption for phase 1; time signatures are roadmap.
 
-## 19. Phase 1's audible half needs one small engine addition: a pad start at a host frame
+## 19. A clip start is the engine's own hand-played note
 
-**Decision.** The next slice asks `thunder-plus/native` for one small API addition: a way to start a pad at a given
-host frame (`at`), matching the timing rules the transport, mixer and effects commands already use. The launcher's
-`Launch` event carries that frame and the legato offset; the host will pass both through. Until that PR lands, the
-launcher is proven offline only — no clip is audible yet.
+**Decision (22 Dec 2026, replaces the original item 19).** A launch is `thunder_live_note_on_x`: a mono note at the
+pad's recorded pitch (48) at a host frame, with the engine's chop shape (start offset, end) for a legato launch. A stop
+is `thunder_live_stop_track`. The engine is the submodule unchanged.
 
-**Why.** `thunder/live.h` is sample-accurate for transport, `mix_set`, `stop_track` and effects, but it deliberately
-has no host note or pad trigger ("note.on / note.off from the host" is listed as not in the API). The alternatives
-inside the current API are worse: `song_publish` is adopted at a quantum (up to 127 frames early) and parsing a song
-per launch is control-thread work on every press; `mix_set` mute/unmute is sample-accurate but position-blind, so a
-clip would fade in wherever its continuously running loop happened to be, which is wrong for a one-shot and only
-accidentally right for a loop. A scheduled pad start is one command and one test upstream, keeps the engine the
-only thing that renders audio, and is the smallest change that makes the plan's launch promise true. If upstream
-refuses it, the fallback is one engine track per clip with sample-accurate mix gates, accepting that one-shots enter
-at their loop point; that is a worse instrument, so it is not the plan.
+**Why.** When this was first decided the live API had no way for a host to start a pad, so a `thunder_live_pad_start`
+was drafted and carried here as a patch. `thunder-plus/native` has since added `note_on` and `note_on_x` for its own
+hand-played pads, with the same rules the patch wanted: exact frame, no song needed, the track's previous voice gives
+way. A second call that does the same thing would only be more to maintain, so the patch and its PR are dropped.
 
 ## 20. A repeat re-triggers with `Retrigger`, not with a second `Launch`
 
@@ -343,6 +338,27 @@ show, and phase 1's gate is met with exact-length loops — the test clips are w
 phase 2's stretch, and when it arrives this decision does not change: the loop still restarts at its own end, the end
 just lands where the warp markers say.
 
+**Built** (pads, 13 Dec): `EnginePads` in `app/perform/live_pads.cpp` is the performance's default pad output, one line
+in `app/perform/perform.cpp`; `tests/test_engine_pads` drives it frame by frame and through the null device. The engine's
+command ring has one producer, and it is the audio thread: `allPadsStopped` is a flag the audio thread empties. A clip's
+audio is a pad: `EnginePads::loadPads` reads the clip's file (`session::readAudioSamples`), hands it to
+`thunder_live_pad_set` with the clip's index and publishes the set once — when the engine opens and when a set is
+adopted. That publish is the control side's own path (the audio side adopts one snapshot at a quantum's top), so it can
+run while the engine plays; the engine applies a quantum's commands before it adopts that quantum's pads, so the
+performance waits (at most 10 ms, and only when it published) for the adoption before the grid starts. A review of the
+three pad commits measured both of the awkward parts by taking them out: without the wait the first launch is silent in
+6 runs of 6, and without the catch-up the counter grows by one per block — both stay. Two consequences, both measured: the first
+play anchors the clock after the device started, so the transport is caught up to the host's frame once (the counter
+`frameMismatches()` shows that one, and only that one); and a clip with no file, or one the engine refuses, leaves the
+grid running and silent with the reason in `Perform::padError()`. A clip at or past the engine's 256 pads
+(`THUNDER_LIVE_PADS`, `perform::kEnginePads`) has no pad at all: `loadPads` reports it, `press` refuses it with the same
+reason (nothing is queued), and the UI writes it in the log once. A pause (`Perform::hostStopped`) frees the engine:
+`thunder_live` is made at one rate and the device can come back at another, so the next play makes it again at the
+device's rate and loads the clips (measured: the clip is heard again after the pause). The engine PR is still a local
+branch of the submodule (`docs/PR-ENGINE-PAD-START.md`): the pin is `6b9dc96` on `native` and the pads are one
+`git apply` on top, so a fresh clone builds after that one step, and `cmake/engine.cmake` stops a configure with that
+command when the patch is missing. This branch of the app is not mergeable before that PR.
+
 **Built** in `03f8b00` on `phase1/session-core`: `Clip::loop` (default true) and `.tpset` `"loop"`, written and read
 with that default, so a set saved before the field existed loads as a loop and version 1 needs no migration. The
 launcher schedules the restart as a `Retrigger` at a frame fixed to the clip's length — a tempo change does not retime
@@ -355,13 +371,16 @@ both ways and its default for a set that has none.
 ## 24. The performance owns the clock, and the pads are a seam until the engine has a scheduled start
 
 **Decision.** A new layer, `app/perform` (`tp_perform`), owns the set, the transport and the launcher, and it is the
-only thing the window presses. The host gains a `BlockSink`: one call per device callback, after the engine has
-rendered, with the block's first frame on the host's timeline. The performance is that sink — it takes
-`transport.now()` before advancing, advances the transport, advances the launcher, and hands every event to a
-`PadOutput` as a `PadEvent` (kind, track, clip, frame, offset). `PadOutput` is where the engine's scheduled pad start
-goes (item 19): the app runs `NullPads`, which counts them, and a test runs a recorder that asserts the exact frames.
-The audio thread never touches the engine, a lock or the allocator. The events also go into a fixed 512-event ring the
-UI drains for the log, so a launch that is counted is also visible.
+only thing the window presses. The host gains a `BlockSink`: one call per device callback, before the engine renders,
+with the block's first frame on the host's timeline. The performance is that sink — it takes `transport.now()` before
+advancing, advances the transport, advances the launcher, and hands every event to a `PadOutput` as a `PadEvent`
+(kind, track, clip, frame, offset). `PadOutput` is where the engine's scheduled pad start goes (item 19): the app's own
+is `EnginePads` (`app/perform/live_pads.cpp`), which turns a launch into `thunder_live_pad_start`, a stop into
+`thunder_live_stop_track`, loads each clip's file into the engine's pad pool, and lets the host render that engine in the
+same callback (`PadRender`); a test runs a recorder
+that asserts the exact frames. Nothing on this path allocates or locks: a pad event is one command into the engine's
+ring. The events also go into a fixed 512-event ring the UI drains for the log, so a launch that is counted is also
+visible.
 
 Two smaller calls live in the same place:
 
@@ -500,3 +519,221 @@ per-platform asset lookup (the Android app is a NativeActivity with no assets at
 skin's `.08em`) has no ImGui equivalent and is left out; the pink caret after the wordmark stands in for the skin's
 brand accent. Green is in the palette but no control needs a second accent yet — the first will be the mixer's
 edit/bus language, so the pair stays defined in one place.
+
+## 28. The file dialog belongs to the shell, and SAVE writes the set's own file
+
+**Decision.** Choosing a file is the shell's job, and saving a set is one action.
+
+- **The UI asks; the shell shows.** `Ui::setFileChooser(FileChooser, void*)` takes a plain function pointer
+  (`bool (*)(void* user, const FileRequest&, std::string* path, std::string* error)`) and the shell's own pointer. The
+  shared UI cannot open a dialog itself: Win32's `GetOpenFileName` is owned by the window's HWND, and `NSOpenPanel`
+  must run on the main thread with a window. Windows calls `GetOpenFileNameW`/`GetSaveFileNameW` with
+  `OFN_NOCHANGEDIR` (the app's relative paths assume the working directory it was started in) and links `comdlg32`;
+  macOS calls `NSOpenPanel`/`NSSavePanel` with `runModal`, and `-drawInMTKView` is held off while a panel's nested run
+  loop is running, so a display-link callback cannot start a second ImGui frame under the one that opened it. A shell
+  with no dialog (the Linux harness, a test) hides BROWSE rather than pretending it has one.
+- **A cancel is not an error.** The chooser returns false with `*error` empty when the person closed the dialog, and
+  false with a reason when the dialog itself failed. The UI clears its error line for the first and shows the second: a
+  closed dialog is not something a person needs to be told about.
+- **BROWSE is the same import.** The chosen file fills the footer's path field and runs `importSelected()`, so a file
+  from the dialog and a typed path take one code path — including the copy-and-`setSet` adoption of decision 26 and
+  the header read that decides whether the file is importable at all.
+- **SAVE writes where the set lives.** The file the set came from (its `--set` file or the last save), with the tempo
+  the transport is at. A set that has none asks the shell's save dialog once and adopts the answer, so the second SAVE
+  does not ask. It does not audit the media folder (decision 26 stands) and it does not copy audio: the set points at
+  the files where they are, exactly as an import stored them.
+- **A first save can move the folder, and the stored paths move with it.** A stored `audio` is relative to the set's
+  folder (decision 25), so writing the set into another folder re-bases each path that lived inside the old one
+  (`resolveSetPath` then `setRelativePath`) on a copy adopted by `Perform::setSet` — the same stop-adopt-restart an
+  import uses. A path that was already absolute names the same file wherever the set goes and is left alone.
+
+**Why.** A `std::function` or a C++ object for the dialog would have to know about HWNDs and NSWindows; a function
+pointer plus the shell's own pointer keeps the shared UI free of platform code and the shells free of UI state. The
+alternative to SAVE was the actual bug: the footer could import a WAV and the grid could play its length, and a restart
+would open the `--set` file exactly as it was, with no sign that anything had been done.
+
+**What it costs.** A modal dialog blocks the UI thread, which is what a modal dialog is; on macOS the draw is held off
+while it is open, so the window does not animate behind the panel. A first save into a new folder restarts the audio,
+because the re-based set is adopted the way an import adopts one — the price of never editing a set the launcher is
+reading. And the two `chooseFile()`s are compiled by CI, not by the agent's Linux workspace, the same arrangement (and
+the same risk) as the phase 0 shells. Android's `SAF` picker is deliberately not part of this item: it needs a JNI
+bridge, and the seam it will use is this one.
+
+
+## 29. Android's picker is one Java class, and a SAF file is copied into the set
+
+**Decision.** The phone's file picker is Android's Storage Access Framework, reached through the same `FileChooser` seam
+the desktop shells install (decision 28), and the file it returns is copied into the set.
+
+- **Why a Java class at all.** A SAF pick is an Activity result. `android.app.NativeActivity` does not forward
+  `onActivityResult`, and `ANativeActivity` has no callback for it, so a purely native app cannot see the answer.
+  `ThunderActivity` (`app/src/main/java/app/thunderperform`) extends `NativeActivity`, overrides that one method and
+  forwards the result to a native method; it does nothing else. `hasCode` becomes true, and the class loads no library:
+  NativeActivity still loads `libthunderperform.so` itself. The native method is registered from C++ with
+  `RegisterNatives` on the activity's own class, because a `Java_…` symbol would not resolve — NativeActivity `dlopen`s
+  the library, so the app's class loader never sees it.
+- **The pick blocks the frame thread, and that is not a deadlock.** The UI asks inside a frame, on native_app_glue's
+  thread; the chooser waits (ten minutes, then says so) for the Java main thread to deliver the result. The Java thread
+  is free, so the result arrives. Lifecycle commands queue while the picker is open and are handled after the frame
+  returns; this deliberately does not pump them, because a `TERM_WINDOW` handled in here would tear the `Ui` down under
+  the frame that opened the picker.
+- **A `content://` URI is not a path, so the file is copied.** The bytes land in a temporary file in the app's own
+  storage first and
+  `readAudioFileInfo` decides there: a file the import would refuse is deleted, and nothing appears in the set or in the
+  media folder (decision 26's rule, applied before the copy is kept). What survives goes to `<set folder>/media/` — or
+  the app's own `media` folder for a set that has no folder, which then stores an absolute path (decision 25) — under
+  the provider's `DISPLAY_NAME` through `uniqueImportPath()`, which never writes over a file a clip already points at
+  and never lets a display name choose the folder. The footer's import then takes that path exactly as a typed one.
+- **SAVE writes the app's own set file.** A SAF "save" hands back a document, not a path, so it is not used: SAVE
+  writes `<the app's private storage>/performance.tpset`, and the app opens that file when it starts (decision 30).
+
+**Why.** The alternatives fail: no picker leaves the phone able to play only the starter set; a directory browser over
+app storage is not SAF and is a file manager to build; a Java UI layer is the shell rewritten. One class that forwards a
+result is the smallest thing that reaches the platform's own picker, and `saf.cpp` installs the same `FileChooser` as the
+two desktop shells, so the UI's half is one code path on three platforms.
+
+**What it costs.** The app is no longer Java-free — one class, `hasCode="true"`, and Gradle compiles it — which is the
+"SAF picker through JNI" line of the plan taken literally, and it needs the reviewer's eye. An imported document is
+duplicated on the device, and replacing the original in the picker's app does not change the set: the set points at its
+own copy, the same promise the desktop's in-place import makes (decision 25). While the picker is open the app stops
+drawing behind it.
+
+## 30. The phone's set is one file in the app's own storage
+
+**Decision.** Android saves the set to `<the app's private storage>/performance.tpset`, and opens that file when it
+starts.
+
+- **SAVE gives the UI a path, not a document.** A SAF `ACTION_CREATE_DOCUMENT` answers with a `content://` URI, and the
+  shared UI writes a set with `session::saveSet(path)` — a path. So the phone's answer to `FilePurpose::SaveSet` is
+  `saf.cpp`'s `setPath()`: the app's own storage, one fixed name. There is no dialog, because there is nothing to
+  choose; it needs no provider, no permission and no second Java method.
+- **The start of the app opens it.** `main_android.cpp` asks `saf.cpp` for the same path and calls `Ui::loadSet()` when
+  the file exists, before the audio starts. A first start has no file and keeps `starterSet()`. A file that will not
+  load leaves the starter set open and logs the reason, because an app that refuses to start leaves the person no way
+  to replace its file.
+- **One folder holds the set and its copies.** An import made before the first save goes to `<app storage>/media` and
+  is stored as an absolute path (decision 25). After a save, the set's folder is the app storage and the same files
+  resolve as they were written: nothing moves on the first save, because a set with no folder stores what it names.
+- **The save is the desktop's rule.** SAVE writes where the set lives; on the phone that is the one folder Android
+  gives the app without a permission dialog. SAF keeps the job it does well, which is reading a document a person
+  points at (decision 29).
+
+**What it costs.** The set is inside the app's private storage: a file manager and Google Drive cannot see it, an
+uninstall deletes it unless Android's backup keeps it, and an install has one set. Opening a `.tpset` that someone put
+on the phone needs a SAF open of the set file, which is decision 31.
+
+## 31. A set from somewhere else is opened through the picker, and the phone copies it in
+
+**Decision.** The footer has an OPEN button beside SAVE. It asks the shell's dialog for a `.tpset` through the same
+`FileChooser` seam; on Android the picked document is copied into the app's own storage, and the UI opens that copy
+exactly as it opens a `--set` file.
+
+- **One control, three shells.** `FilePurpose::OpenSet` is a third purpose on decision 28's seam, and `Ui::openSet()`
+  ends in the same `loadSet()` a `--set` path takes, so a picked set and a named one behave the same: the audio stops,
+  the file's folder becomes the base for its stored audio paths, and SAVE then writes that file. A build with no dialog
+  shows no OPEN button. Windows and macOS use the `.tpset` filter; the import keeps `.wav`.
+- **The phone copies because a set is a path.** The picker returns a `content://` URI; the bytes go to a temporary
+  file in the app's storage and `session::loadSet()` parses it there. A file that is not a set is deleted and the
+  message names the parser's reason, so the phone keeps the set it had. Only a set the parser accepts replaces
+  `<app storage>/performance.tpset` (decision 30), and the UI opens that path.
+- **OPEN replaces the phone's one set.** That is what the button means, and the same rule the desktop's `--set` has at
+  start: the previous set file is written over without a prompt.
+- **Only the set file crosses.** Its `media/...` names resolve against the app's storage, so a set that came with its
+  audio on the desktop shows missing files on the phone until those files are imported there. The footer's stored-file
+  check says which one is missing (decision 26). A SAF pick returns one document, not a folder.
+
+**Why.** A `.tpset` on a phone comes from a message, a download or a desktop copy; without OPEN the phone can only ever
+play the set it saved itself. This is the smallest way in: one purpose on the seam that already exists, and the phone's
+own storage as the landing place, which needs no permission and no second Java method.
+
+**What it costs.** A set arrives without its audio, and the phone keeps one set, so opening another discards the
+current one. Whole sets, media included, need a SAF directory pick (a tree, not a document) and a copy per folder.
+
+## 32. The mixer is a published state, not an edit of the open set
+
+**Decision.** Volume, pan, mute, solo and crossfader side per track, plus the crossfader's position and its curve, are
+moved in `session::MixerState` (`app/session/mixer.h`), which `Perform` owns beside the transport and the launcher:
+
+- **Every value is an atomic**, written by the control thread (the UI's faders and buttons) and read by whoever needs
+  it, so a fader drag never stops the device. Editing the set in place is what decisions 25 and 26 refused for a clip:
+  the launcher reads the set on the audio thread.
+- **The set is the file, and a swap brings its values in.** `load()` fills the mixer from a set (the app's first set,
+  a `.tpset` load, a set swap) and `store()` writes it back into a set copy. `Perform::setSet` therefore reloads the
+  mixer, and `Ui::importSelected` puts the mixer's values into the copy it adopts — an import must not put a fader back
+  where the file had it.
+- **Saving writes them.** `Perform::saveSet` applies the mixer to the copy it saves, which is what makes a fader
+  survive save and load. `masterVolume` is still the set's own: the band has no master fader yet.
+- **The rules live in the mixer, not in the UI.** `audible()` (not muted, and soloed when anything is soloed),
+  `gains()` (the set's curve, through `session::crossfaderGains`) and `trackGain()` (the volume fader at unity on the
+  engine's 224, times the gain of the track's crossfader side, 1 for a track assigned Off) are one answer, so the band
+  and a later engine call cannot disagree.
+- **The band is drawn on the grid's columns**, under the pads: VOL and PAN sliders, `M`, `S` and the crossfader side
+  (`-` → `A` → `B`, one button that cycles), then the crossfader across the whole band and a two-letter curve button.
+  Mute is the skin's pink, `#ff2d8a` (a kill); solo is its green, `#1f9e5a` (the bus language decision 27 kept). The
+  buttons take 3-point padding, because one strip on the Fold's 344-wide cover is about twenty points wide.
+
+**Why.** Phase 1's done-when needs a mixer, and the plan's phase 3 is where the values reach the engine's own mixer.
+A live atomic view is the only shape that serves both: a fader that swapped the set would stop and restart the audio
+on every pixel of a drag, and one that edited the launcher's set would race the audio thread. Keeping the gain rules
+beside the values means today's test and phase 3's engine call read the same function.
+
+**What it costs.** Two copies of the same values while the app runs: the mixer's, and the launcher's set, which stays
+stale until a save or an import. Anything that reads `perform.set()` for a track's volume is wrong — the UI reads
+`perform.mixer()`, and the two meet only in `saveSet` and the import's copy. The volume fader is linear on the engine's
+0 .. 255 scale with 224 at unity; the engine's real curve (and its 0 dB) replaces that mapping in phase 3, and the test
+pins the linear rule so the change is a decision and not a surprise. `trackGain()` multiplies by the crossfader and
+stops there: pan, the master fader, the EQ and the sends are phase 3's, and a track's gain today is not a mix.
+
+**Adding the numbers and SAVE.** Two pieces of the band came after the first cut, and both are small decisions:
+
+- **A fader draws its number.** The strip is one column wide (about twenty points on the Fold's cover), so an ImGui
+  slider with a centred value would put its number under its own grab. The slider takes the strip minus 30 points and
+  the number is drawn beside it in the skin's ink at the small size — 0 .. 255 for volume and pan, a percent for the
+  crossfader. Nothing is read from the slider's text, so the grab can never hide the value.
+- **SAVE writes the set the app opened.** `loadSet` remembers the `.tpset` in `Ui::setPath_`; the state row's SAVE
+  calls `Perform::saveSet` on it, which is the same call that puts the tempo and the faders in the file. With no set
+  file (the starter set) the button is still there, and it writes nothing: `error()` says "no set file to save to:
+  open one with --set". Inventing a path — the working directory, the set's name — is what a person cannot see, and
+  a Save-as needs the native dialog this slice does not have (decision 26's leftover), so the honest answer is a
+  refusal with a reason.
+
+## 33. The mixer band is the engine's track strips
+
+**Decision.** `EnginePads::sendMixer` runs at the top of each audio callback, reads `MixerState` and sends the engine
+what changed: per track one volume, one pan and one mute, and the master volume. The app's rules stay in `MixerState`
+(mute, solo, the crossfader's law); a crossfader side is folded into the track's volume, because the engine has no
+crossfader outside a song. This was phase 3's in decision 32; it came forward because phase 1 is not playable without it.
+
+- **The fader law is the engine's.** 224 is 0 dB, squared below it, +6 dB at the top (`MixerState::faderGain`), so a
+  fader here sounds like the same number in Thunder Plus. The linear law decision 32 pinned is gone.
+- **A change is smoothed by the engine** (its 12 ms fader law). A new engine or a new set snaps instead.
+- **A clip's own gain, and +3 dB for a mono file, are applied to its samples at load.** The engine pans a mono voice at
+  equal power, 3 dB down at the centre, and a clip should play at its file's level whether it is mono or stereo.
+- **The master stops at 0 dB** (the engine's master fader has its unity at the top).
+
+**Checked.** `tests/test_engine_pads`, `mixerIsHeard`: each control measured in the engine's output against the level it
+should give, within 1%.
+
+## 34. The open set is edited while it plays
+
+**Decision.** An edit is made on a copy and handed over: `Perform::editSet` loads the files that changed into the engine,
+waits until the audio side has them, then gives the launcher the new set. The launcher keeps two copies: the pressing
+thread's, which the grid draws, and the audio thread's, swapped at the top of a block before that block's presses are
+taken. Nothing is allocated or freed on the audio thread. This replaces the import's stop and restart (decisions 25, 26).
+
+- **A clip's index never changes while a set plays.** A cleared pad leaves its clip in the list; the slot is reused when
+  nothing plays it, and a save drops the unused ones.
+- **A removed track or scene must be empty.** The window refuses to take clips away with it unseen.
+
+**Why.** Dropping a clip into a set, or fixing its launch mode, is something a person does in the middle of playing.
+
+## 35. A loop's restart is not in the launch queue
+
+**Decision.** Each track keeps its loop's next restart beside its queue. They used to share one slot, so queueing the next
+clip cancelled the playing one's loop: with a one-bar loop and a four-bar launch quantize that was three bars of silence.
+On the same frame the queued change wins.
+
+Also settled in the scheduler: a legato launch counts from where the clip's first sample falls, so a chain keeps its
+position; a press may be stamped up to a block ahead of the block that takes it (the callback moves the clock before it
+drains) without looking like a restarted transport, which used to clear every queue; STOP clears what was playing, so the
+grid never shows a clip nobody hears.

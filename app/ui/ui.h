@@ -8,14 +8,19 @@
 // Phase 1's window is the clip grid: a column per track, a row per scene, a scene launch button on the left, a stop
 // button per track underneath, the transport and the tempo above, and an import footer under the grid that takes a
 // WAV path into the clip on the pad picked last (decision 26: the stored file is re-checked there and nowhere on the
-// audio path). A press becomes `perform::Perform::press()`, which timestamps a launch at the moment the finger
-// landed; the pads light from the state the audio thread published (docs/ARCHITECTURE.md, "The session in the host").
+// audio path). The footer's BROWSE asks the shell for a native file dialog (decision 28: the UI cannot open one
+// itself), its SAVE writes the open set, faders included, back to its own file, and its OPEN opens a `.tpset` that came
+// from somewhere else (decision 31). Under the grid is the mixer band (decision 32): volume and pan per track, each
+// fader with its number, mute, solo, the crossfader side, then the crossfader and its curve. A press becomes
+// `perform::Perform::press()`, which timestamps a launch at the moment the finger landed; the pads light from the
+// state the audio thread published (docs/ARCHITECTURE.md, "The session in the host").
 // The engine's test tone is still there, behind a small button: it is the one thing that proves the audio path end to
 // end until the engine's pad start makes a clip audible.
 #ifndef TP_UI_H
 #define TP_UI_H
 
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -47,6 +52,29 @@ struct Display {
   std::string platform = "unknown";
   bool touch = false;
 };
+
+// ---- native file dialogs ---------------------------------------------------------------------------------------
+// The shared UI cannot open a file dialog itself: Win32's GetOpenFileName belongs to the window's HWND, and macOS's
+// NSOpenPanel must run on the main thread with a window. So a shell installs one (app/platform/<os>) and the UI only
+// asks it. A build with none — the Linux harness, a test — hides BROWSE and can still save a set that already has a
+// file. Android's SAF picker is the same seam, installed by its shell (saf.cpp, decisions 29 and 31).
+enum class FilePurpose {
+  OpenAudio,   // a .wav for the footer's import
+  OpenSet,     // a .tpset to open (a set that came from somewhere else)
+  SaveSet      // where SAVE writes the set
+};
+
+struct FileRequest {
+  FilePurpose purpose = FilePurpose::OpenAudio;
+  std::string title;       // the dialog's title ("Import a clip's WAV", "Save the set")
+  std::string suggested;   // the name a save dialog starts on ("performance.tpset"); unused for an open
+  std::string folder;      // where to start: the set's own folder ("" = the platform's last one)
+};
+
+// Returns true with `path` set when a file was chosen; false when the person cancelled (`*error` left empty) or the
+// dialog failed (`*error` set). Runs on the UI thread and blocks it, which is what a modal dialog does; `user` is the
+// shell's own pointer (its window), handed back on every call.
+typedef bool (*FileChooser)(void* user, const FileRequest& request, std::string* path, std::string* error);
 
 // Creates the ImGui context, the style and the fonts. Call once per context, on the thread that will build the
 // frames, before the shell initialises its renderer backend (fonts must be in place for the first frame).
@@ -86,27 +114,62 @@ class Ui {
   // will not load; the set that was open stays open.
   bool loadSet(const std::string& path, std::string* error = nullptr);
   const std::string& setFolder() const { return setFolder_; }
-  // The footer's IMPORT: `path` into the clip on the pad picked last (a pad press selects it). The import runs on a
-  // copy of the set, which the performance then adopts (setSet: the audio stops, the grid restarts) — the launcher
-  // reads the set on the audio thread, so the swap is the safe way to change a clip. The reason is in error() on
+  // The footer's IMPORT: `path` into the clip on the pad picked last (a pad press selects it). An empty pad
+  // gets a new clip named after the file. The audio goes on playing. The reason is in error() on
   // failure. This is the same call the footer's button and Enter key make.
   bool importSelected(const std::string& path, std::string* error = nullptr);
+  // Every change a person makes to the open set goes through here: `change` works on a copy, which the performance
+  // adopts while it plays (Perform::editSet). `what` starts the log line of a refusal.
+  bool edit(const std::function<bool(session::Set*, std::string*)>& change, const char* what, std::string* error = nullptr);
+  bool clearSelected(std::string* error = nullptr);   // empties the picked pad; a clip that plays there stops
+  bool resizeGrid(int tracks, int scenes, std::string* error = nullptr);   // refuses to drop a track or scene with clips
   const std::vector<std::string>& log() const { return log_; }
+
+  // The shell's file dialog (see FileChooser), installed once before the first frame. `user` is handed back unchanged
+  // to every call and is never owned here.
+  void setFileChooser(FileChooser chooser, void* user = nullptr);
+  bool hasFileChooser() const { return chooser_ != nullptr; }
+  // The footer's BROWSE: asks the shell for a WAV and imports it into the pad picked last, exactly as the typed path
+  // does. False with error() set when the dialog or the import refused it; false with error() empty when the person
+  // closed the dialog (a cancelled dialog is not an error).
+  bool browseImport(std::string* error = nullptr);
+  // OPEN: asks the shell for a .tpset and opens it exactly as a `--set` path is opened — the audio stops, the folder it
+  // lives in becomes the base its stored audio paths resolve against, and SAVE then writes that file. False with error()
+  // set when the dialog or the file refused it; false with error() empty when the person closed the dialog.
+  bool openSet(std::string* error = nullptr);
+  // SAVE: writes the open set — its imports and the tempo the transport is at — to the file it came from, or, for a
+  // set that has none yet, to the path the shell's save dialog names, and adopts that path. A set saved into another
+  // folder carries its stored audio paths with it (decision 28). False with error() set on a refusal; false with
+  // error() empty when the save dialog was cancelled.
+  bool save(std::string* error = nullptr);
+  // The file the open set came from, "" for the starter set.
+  const std::string& setPath() const { return setPath_; }
 
   perform::Perform& perform() { return perform_; }
   const perform::Perform& perform() const { return perform_; }
 
-  // Where one pad was drawn, in window coordinates, as of the last frame(). The grid's layout is the UI's business —
-  // a test that wants to press a pad with real mouse input, and a future controller's pointer, ask the thing that drew
-  // it rather than repeating its arithmetic. `valid` is false before the first frame and for a cell the set has not
-  // got.
-  struct CellBox {
+  // A rectangle the window drew, in window coordinates, as of the last frame(). Two controls answer with one: a pad
+  // (`cellBox`) and a mixer control (`mixBox`). A test with real mouse input, and a future controller's pointer, ask
+  // the thing that drew it rather than repeating its arithmetic. `valid` is false before the first frame and for a
+  // cell or a track the set has not got.
+  struct Box {
     bool valid = false;
     ImVec2 min{0.0f, 0.0f};
     ImVec2 max{0.0f, 0.0f};
     bool contains(const ImVec2& p) const { return valid && p.x >= min.x && p.x < max.x && p.y >= min.y && p.y < max.y; }
   };
+  using CellBox = Box;   // the grid's name for it
+
   CellBox cellBox(int track, int scene) const;
+
+  // The mixer band's controls (decision 32). One per track, except the crossfader and its curve, which are the band's
+  // own; ask for those with any track. Where each was drawn, so a test can press it with real mouse input.
+  enum class MixControl { Volume, Pan, Mute, Solo, Assign, Crossfader, Curve };
+  Box mixBox(int track, MixControl which) const;
+  // Where the footer's SAVE button was drawn (the file the open set came from, written with the faders).
+  Box saveBox() const { return saveBox_; }
+  Box editBox() const { return editBox_; }   // the grid's EDIT button
+  Box loopBox() const { return loopBox_; }   // the clip panel's LOOP
 
   void pump();    // host events, pad events and the meter; frame() calls it first, the tests call it themselves
   void frame();   // one frame of the whole window
@@ -125,13 +188,26 @@ class Ui {
   float padW_ = 0.0f, padH_ = 0.0f;
   int gridTracks_ = 0, gridScenes_ = 0;
 
+  // Where the mixer band drew each of its controls, by control and track (MixControl has the column, the track the
+  // row). Cleared at the top of every band, so a track the set has not got answers with no box.
+  Box mixBox_[(int)MixControl::Curve + 1][session::kMaxTracks];
+
   HostCore& host_;
   perform::Perform perform_;
   double bpm_ = 120.0;          // what the tempo controls show (the transport's request)
+  std::string setPath_;         // the file the open set came from, "" until it has one
   std::string setFolder_;       // the folder the open set lives in; its stored audio paths resolve against it
+  FileChooser chooser_ = nullptr;   // the shell's native dialog, when it has one
+  void* chooserUser_ = nullptr;     // the shell's pointer, handed back to every call
   int selectedTrack_ = -1;      // the pad picked last (a press selects it): the footer imports into its clip
   int selectedScene_ = -1;
   char importPath_[512] = "";   // the footer's path field, kept between frames
+  bool editing_ = false;        // EDIT is on: a pad press picks and does not launch
+  float gainDb_ = 0.0f;         // the gain slider while it is dragged
+  bool gainHeld_ = false;
+  Box editBox_, loopBox_;
+  Box saveBox_;                  // the footer's SAVE button, as of the last frame()
+  std::string padErrorSaid_;    // the engine's pad error the log has already said ("" = none yet)
   std::string fileCheckFor_;    // the stored path the footer's file check last ran on ("" = never)
   int fileCheckState_ = 0;      // 0 = not checked, 1 = the file is there, 2 = it is gone
   bool tonePlaying_ = false;

@@ -16,27 +16,53 @@ tp_add_engine("${REPO}" "${CMAKE_BINARY_DIR}/engine")
 # Dear ImGui, the UI toolkit (MIT), pinned in cmake/imgui.cmake.
 include("${REPO}/cmake/imgui.cmake")
 
-# One shared library: the NativeActivity entry point, the UI, the performance, the host, the session, the engine, and
-# ImGui with its two backends. There is no Java in this app (the manifest is hasCode=false) and no page: everything is
-# native. The desktop builds these as separate static libraries (app/CMakeLists.txt); here they are the same sources
-# compiled once into the one library the APK carries, so an Android-only break cannot be a link line the desktop has
-# and this file does not.
+# The bundled font, embedded at configure time as the desktop build does it (app/CMakeLists.txt): ui.cpp includes the
+# two generated headers, so a build that compiles ui.cpp must generate them first, from the same files and the same
+# script. One code path on Windows, macOS, Linux and Android, and no font file to find at runtime.
+set(TP_FONT_GEN "${CMAKE_BINARY_DIR}/generated")
+file(MAKE_DIRECTORY "${TP_FONT_GEN}")
+add_custom_command(OUTPUT "${TP_FONT_GEN}/tp_font_regular.h"
+  COMMAND "${CMAKE_COMMAND}" -DINPUT="${REPO}/app/fonts/JetBrainsMono-Regular.ttf"
+          -DSYMBOL=tp_font_jetbrains_mono_regular -DOUT="${TP_FONT_GEN}/tp_font_regular.h"
+          -P "${REPO}/cmake/embed_fonts.cmake"
+  DEPENDS "${REPO}/app/fonts/JetBrainsMono-Regular.ttf" "${REPO}/cmake/embed_fonts.cmake")
+add_custom_command(OUTPUT "${TP_FONT_GEN}/tp_font_bold.h"
+  COMMAND "${CMAKE_COMMAND}" -DINPUT="${REPO}/app/fonts/JetBrainsMono-Bold.ttf"
+          -DSYMBOL=tp_font_jetbrains_mono_bold -DOUT="${TP_FONT_GEN}/tp_font_bold.h"
+          -P "${REPO}/cmake/embed_fonts.cmake"
+  DEPENDS "${REPO}/app/fonts/JetBrainsMono-Bold.ttf" "${REPO}/cmake/embed_fonts.cmake")
+add_custom_target(tp_fonts DEPENDS "${TP_FONT_GEN}/tp_font_regular.h" "${TP_FONT_GEN}/tp_font_bold.h")
+
+# One shared library: the NativeActivity entry point, the document picker's JNI side, the UI, the performance, the
+# host, the session, the engine, and ImGui with its two backends. The app has exactly one Java class (ThunderActivity,
+# which forwards the picker's activity result; docs/DECISIONS.md 29) and no page: everything else is native. The desktop
+# builds these as separate static libraries (app/CMakeLists.txt); here they are the same sources compiled once into the
+# one library the APK carries, so an Android-only break cannot be a link line the desktop has and this file does not.
 add_library(thunderperform SHARED
   main_android.cpp
+  saf.cpp
   "${REPO}/app/ui/ui.cpp"
   "${REPO}/app/perform/perform.cpp"
+  "${REPO}/app/perform/live_pads.cpp"
   "${REPO}/app/session/json.cpp"
   "${REPO}/app/session/session.cpp"
   "${REPO}/app/session/launcher.cpp"
   "${REPO}/app/session/transport.cpp"
   "${REPO}/app/session/audiofile.cpp"
+  "${REPO}/app/session/audiodecode.cpp"
+  "${REPO}/app/session/vendor/dr_impl.c"
+  "${REPO}/app/session/vendor/vorbis_impl.c"
+  "${REPO}/app/session/tempo.cpp"
   "${REPO}/app/host/host.cpp"
   "${REPO}/app/host/audio.cpp"
   "${imgui_SOURCE_DIR}/backends/imgui_impl_android.cpp"
   "${imgui_SOURCE_DIR}/backends/imgui_impl_opengl3.cpp"
   "${ANDROID_NDK}/sources/android/native_app_glue/android_native_app_glue.c")
 
+# The generated font headers are ui.cpp's own include, as on the desktop: tp_ui gets them the same way.
+add_dependencies(thunderperform tp_fonts)
 target_include_directories(thunderperform PRIVATE
+  "${TP_FONT_GEN}"
   "${REPO}/app/host"
   "${REPO}/app/ui"
   "${REPO}/app/perform"
@@ -47,6 +73,12 @@ target_include_directories(thunderperform PRIVATE
 # The set file's numbers are read and written with the engine submodule's vendored fast_float (decision 22), the same
 # header-only copy and the same reason as app/CMakeLists.txt's tp_session: SYSTEM, because it is not our code.
 target_include_directories(thunderperform SYSTEM PRIVATE "${REPO}/thunder-plus/native/core/third_party")
+
+# The engine's prepared stb_vorbis.c, and no warnings for the third-party decoders (as in app/CMakeLists.txt).
+target_include_directories(thunderperform SYSTEM PRIVATE
+  "$<TARGET_PROPERTY:thunder_stb_vorbis,INTERFACE_INCLUDE_DIRECTORIES>")
+set_source_files_properties("${REPO}/app/session/vendor/dr_impl.c" "${REPO}/app/session/vendor/vorbis_impl.c"
+  PROPERTIES COMPILE_OPTIONS "-w;-fwrapv")
 
 target_compile_features(thunderperform PRIVATE cxx_std_17)
 target_compile_options(thunderperform PRIVATE -Wall -Wextra)

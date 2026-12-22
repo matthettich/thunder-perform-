@@ -61,21 +61,38 @@ add_library(tp_session STATIC
   session/session.cpp
   session/transport.cpp
   session/launcher.cpp
-  session/audiofile.cpp)
+  session/audiofile.cpp
+  session/audiodecode.cpp
+  session/vendor/dr_impl.c
+  session/vendor/vorbis_impl.c
+  session/tempo.cpp)
 target_include_directories(tp_session PUBLIC session)
+# stb_vorbis.c is the engine's prepared copy: its folder only, no link to the engine (session/vendor/vorbis_config.h).
+target_include_directories(tp_session SYSTEM PRIVATE
+  "$<TARGET_PROPERTY:thunder_stb_vorbis,INTERFACE_INCLUDE_DIRECTORIES>")
+# Third-party code (dr_flac, dr_mp3, stb_vorbis): no warnings of ours.
+if(MSVC)
+  set_source_files_properties(session/vendor/dr_impl.c session/vendor/vorbis_impl.c PROPERTIES COMPILE_OPTIONS "/w")
+else()
+  set_source_files_properties(session/vendor/dr_impl.c session/vendor/vorbis_impl.c PROPERTIES COMPILE_OPTIONS "-w;-fwrapv")   # -fwrapv: damaged FLAC overflows
+  target_link_libraries(tp_session PRIVATE m)   # the decoders' maths
+endif()
 # The set file's numbers are rounded by the engine submodule's vendored fast_float (MIT/Apache-2.0/BSL-1.0); the same
 # header-only copy thunder-plus's own JSON uses, so the two read a number the same way. SYSTEM: it is not our code.
 target_include_directories(tp_session SYSTEM PRIVATE
   "${CMAKE_CURRENT_SOURCE_DIR}/../thunder-plus/native/core/third_party")
 target_compile_features(tp_session PUBLIC cxx_std_17)
+if(WIN32)   # the shell includes <windows.h>, whose min / max macros break std::min in any header after it (mixer.h)
+  target_compile_definitions(tp_session PUBLIC NOMINMAX)
+endif()
 tp_warnings(tp_session)
 
 # ---- The performance: the session on the host's clock ------------------------------------------------------------
 # The layer the grid presses. It owns the transport and the launcher, is the host's BlockSink (one session block per
 # audio callback) and hands each event to a PadOutput, which is the engine's scheduled pad start (docs/DECISIONS.md
-# item 19). It links the host (the device and the block) and the session (the model and the timing); the UI links this
-# and nothing lower.
-add_library(tp_perform STATIC perform/perform.cpp)
+# item 19): perform/live_pads.cpp is that output over the engine's live host, which the same callback renders. It links
+# the host (the device and the block) and the session (the model and the timing); the UI links this and nothing lower.
+add_library(tp_perform STATIC perform/perform.cpp perform/live_pads.cpp)
 target_include_directories(tp_perform PUBLIC perform)
 target_link_libraries(tp_perform PUBLIC tp_host tp_session)
 target_compile_features(tp_perform PUBLIC cxx_std_17)
@@ -127,7 +144,8 @@ if(WIN32 AND THUNDER_BUILD_SHELLS)
     platform/win/main_win.cpp
     "${imgui_SOURCE_DIR}/backends/imgui_impl_win32.cpp"
     "${imgui_SOURCE_DIR}/backends/imgui_impl_dx11.cpp")
-  target_link_libraries(ThunderPerform PRIVATE tp_ui d3d11 dxgi user32 shell32 ole32 oleaut32)
+  # comdlg32: GetOpenFileNameW/GetSaveFileNameW, the shell's file dialogs (decision 28).
+  target_link_libraries(ThunderPerform PRIVATE tp_ui d3d11 dxgi user32 shell32 ole32 oleaut32 comdlg32)
   target_compile_definitions(ThunderPerform PRIVATE UNICODE _UNICODE)
   target_compile_options(ThunderPerform PRIVATE /EHsc /utf-8 /W3)
 endif()

@@ -125,7 +125,7 @@ int main() {
     long long n = 0;
     // It reads until the presses have stopped, not until the audio thread has: the UI can finish long before the reader
     // is scheduled even once, and a reader that never ran proves nothing.
-    while (!readerStop.load(std::memory_order_acquire)) {
+    while (n <= 200 || !readerStop.load(std::memory_order_acquire)) {   // and at least enough times to mean something
       const tp::session::TimePoint now = transport.now();
       double bpm = transport.bpm();
       int playing = 0;
@@ -148,7 +148,10 @@ int main() {
   // The audio thread, here: one block at a time, exactly as the callback will drive the session. It runs until the UI
   // thread is done, which is what a device callback does for the length of the session.
   const int blockFrames = 128;
-  while (!stop.load(std::memory_order_acquire)) {
+  // It then goes on for two bars: on a busy machine every press can fall between two bar lines, and what they queued has
+  // to land for the event checks below to have anything to look at.
+  for (int after = 0; after < 1600;) {
+    if (stop.load(std::memory_order_acquire)) after++;
     tp::session::TimePoint now = transport.now();
     transport.advance(blockFrames);
     const int count = launcher.advance(now, blockFrames);
@@ -178,6 +181,14 @@ int main() {
   // After the storm, the scheduler still behaves: a press is queued on the bar line it names and then lands exactly
   // there, with nothing else left in the way.
   {
+    // Settled first: the storm can end with presses still in the queue (perhaps a full one) and a tempo or nudge the
+    // audio side has not taken yet, which would refuse this press or move the frame it named.
+    transport.setNudge(1.0);
+    for (int block = 0; block < 4; block++) {
+      const tp::session::TimePoint settle = transport.now();
+      transport.advance(blockFrames);
+      launcher.advance(settle, blockFrames);
+    }
     tp::session::TimePoint now = transport.now();
     const int64_t at = launcher.requestLaunch(0, 0, now);
     bool landed = false;
@@ -190,7 +201,10 @@ int main() {
         const Launcher::Event& e = launcher.events()[i];
         if (e.kind == Launcher::EventKind::Launch && e.track == 0) {
           landed = true;
-          if (e.frame != at) offBy = true;
+          if (e.frame != at) {
+            offBy = true;
+            std::printf("      named %lld, landed %lld\n", (long long)at, (long long)e.frame);
+          }
         }
       }
     }

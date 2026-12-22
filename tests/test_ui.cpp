@@ -1,10 +1,14 @@
 // The UI's own test: the native window is built headlessly (ImGui with no renderer backend: the frames are built
 // and thrown away) and driven the way a finger would drive it — the audio starts, the tone button toggles the engine's
-// test tone, the tempo moves, the log fills, and the last section presses a pad with real mouse input: a position, a
-// button down, a frame, a button up, a frame, aimed at the rectangle the UI says it drew (Ui::cellBox). That last one
-// is the grid's own click handling — the release of a gate clip stopping it — which calling Perform::press cannot
-// prove. No display, no GPU, no window on a CI runner.
+// test tone, the tempo moves, the log fills, and a later section presses a pad with real mouse input: a position, a
+// button down, a frame, a button up, a frame, aimed at the rectangle the UI says it drew (Ui::cellBox). That one is the
+// grid's own click handling — the release of a gate clip stopping it — which calling Perform::press cannot prove. The
+// last sections load a set from disk, import a WAV into the picked pad through a stand-in for the shell's file dialog,
+// save it, and read the file back, which is the import surviving a restart. Two more press the
+// mixer band (Ui::mixBox) and SAVE (Ui::saveBox) with the mouse and read the faders back from the file (decision 32).
+// No display, no GPU, no window on CI.
 #include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -25,6 +29,35 @@ int failures = 0;
 void check(bool ok, const std::string& what) {
   std::printf("%s  %s\n", ok ? "ok  " : "FAIL", what.c_str());
   if (!ok) failures++;
+}
+
+// A stand-in for a shell's native dialog (Ui::setFileChooser): the Windows and macOS panels are compiled by CI, not
+// here, so this proves the UI's half of the seam — what is asked for, what a cancel is, and where the answer goes.
+struct FakeDialog {
+  std::string next;          // the file the dialog answers with
+  bool cancel = false;       // the person closed it
+  std::string failure;       // the dialog itself failed
+  int calls = 0;
+  tp::ui::FilePurpose lastPurpose = tp::ui::FilePurpose::OpenAudio;
+  std::string lastTitle;
+  std::string lastSuggested;
+  std::string lastFolder;
+};
+
+bool fakeDialog(void* user, const tp::ui::FileRequest& request, std::string* path, std::string* error) {
+  FakeDialog* dialog = (FakeDialog*)user;
+  dialog->calls++;
+  dialog->lastPurpose = request.purpose;
+  dialog->lastTitle = request.title;
+  dialog->lastSuggested = request.suggested;
+  dialog->lastFolder = request.folder;
+  if (!dialog->failure.empty()) {
+    if (error) *error = dialog->failure;
+    return false;
+  }
+  if (dialog->cancel) return false;
+  if (path) *path = dialog->next;
+  return true;
 }
 
 void frame(tp::ui::Ui& ui, int count = 1) {
@@ -314,7 +347,8 @@ int main() {
     check(fromDisk.setFolder().empty(), "a starter-set UI has no folder");
     const bool loaded = fromDisk.loadSet(setPath, &why);
     check(loaded, "the set on disk loads the way --set loads it" + (why.empty() ? std::string() : ": " + why));
-    check(fromDisk.setFolder() == dir.string(), "and the folder it lives in is kept for its stored paths");
+    // generic_string: the UI keeps a folder with forward slashes, and a Windows temp path arrives with backslashes.
+    check(fromDisk.setFolder() == dir.generic_string(), "and the folder it lives in is kept for its stored paths");
     check(fromDisk.perform().set().name == "disk" && fromDisk.perform().set().trackCount() == 2,
           "the loaded set is the open one");
     check(!fromDisk.loadSet((dir / "nope.tpset").string(), &why), "a missing set is refused");
@@ -375,8 +409,370 @@ int main() {
     frame(imp);
     in.AddMouseButtonEvent(0, false);
     frame(imp);
-    check(!imp.importSelected((dir / "media" / "loop.wav").string(), &why),
-          "a picked pad with no clip holds no import either");
+    check(imp.importSelected((dir / "media" / "loop.wav").string(), &why),
+          "an empty pad takes a file as a new clip" + (why.empty() ? std::string() : ": " + why));
+    {
+      const tp::session::Set& s = imp.perform().set();
+      const tp::session::Clip* made = s.clip(s.clipAt(1, 1));
+      check(made && made->name == "loop" && made->frames == 24000, "named after its file, with its length");
+      auto press = [&](const tp::ui::Ui::Box& box) {
+        in.AddMousePosEvent((box.min.x + box.max.x) * 0.5f, (box.min.y + box.max.y) * 0.5f);
+        frame(imp);
+        in.AddMouseButtonEvent(0, true);
+        frame(imp);
+        in.AddMouseButtonEvent(0, false);
+        frame(imp);
+      };
+      imp.perform().hostStopped();   // this Ui's clock was the test's own so far: from here the device drives it
+      check(imp.perform().press(0, 0) >= 0, "a clip is launched");
+      for (int i = 0; i < 1200 && !imp.perform().trackPlaying(0); i++) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        frame(imp);
+      }
+      check(imp.perform().trackPlaying(0), "and plays");
+      const int64_t before = host.frames();
+      press(imp.editBox());
+      press(imp.cellBox(1, 1));
+      check(!imp.perform().trackQueued(1) && !imp.perform().trackPlaying(1), "with EDIT on, a pad press picks and does not launch");
+      press(imp.loopBox());
+      check(made && !imp.perform().set().clip(imp.perform().set().clipAt(1, 1))->loop, "and LOOP in the panel changes that clip");
+      check(imp.resizeGrid(5, 5, &why) && imp.perform().set().trackCount() == 5, "the grid grows");
+      check(imp.perform().mixer().trackCount() == 5, "with a mixer strip for the new track");
+      check(imp.clearSelected(&why) && imp.perform().set().cell(1, 1).kind == tp::session::CellKind::Empty, "CLEAR empties the pad");
+      check(host.running() && host.frames() >= before && imp.perform().trackPlaying(0),
+            "and through every edit the audio ran and the first clip played on");
+      press(imp.editBox());
+      imp.perform().stop();
+    }
+
+    // ---- the shell's file dialog and SAVE (decision 28): an import is not lost when the app restarts
+    {
+      // `fromDisk` opened show.tpset through --set's path, so it has a file of its own and a folder to resolve against.
+      frame(fromDisk);   // one frame, so the grid has a layout the press below can aim at
+      check(!fromDisk.hasFileChooser(), "a UI whose shell installed no dialog knows it has none");
+      check(!fromDisk.browseImport(&why) && fromDisk.error().find("no file dialog") != std::string::npos,
+            "and BROWSE says so instead of doing nothing");
+
+      FakeDialog dialog;
+      dialog.next = (dir / "media" / "loop.wav").string();
+      fromDisk.setFileChooser(&fakeDialog, &dialog);
+      check(fromDisk.hasFileChooser(), "an installed shell dialog is what the footer asks");
+
+      const tp::ui::Ui::CellBox pad = fromDisk.cellBox(0, 0);
+      check(pad.valid, "the pad to import into is where the UI drew it");
+      ImGuiIO& pick = ImGui::GetIO();
+      pick.AddMousePosEvent((pad.min.x + pad.max.x) * 0.5f, (pad.min.y + pad.max.y) * 0.5f);
+      frame(fromDisk);
+      pick.AddMouseButtonEvent(0, true);
+      frame(fromDisk);
+      pick.AddMouseButtonEvent(0, false);
+      frame(fromDisk);
+
+      const bool browsed = fromDisk.browseImport(&why);
+      check(browsed, "BROWSE imports the file the shell chose" + (why.empty() ? std::string() : ": " + why));
+      check(dialog.calls == 1 && dialog.lastPurpose == tp::ui::FilePurpose::OpenAudio,
+            "the dialog was asked for an audio file");
+      // generic_string: the folder the UI suggests keeps forward slashes, as the set's stored paths do.
+      check(dialog.lastFolder == dir.generic_string(), "and started in the set's own folder");
+      const tp::session::Clip* picked = fromDisk.perform().set().clip(0);
+      check(picked && picked->audio == "media/loop.wav" && picked->frames == 24000,
+            "the clip takes the file's length, the same as a typed path");
+
+      dialog.cancel = true;
+      check(!fromDisk.browseImport(&why) && why.empty() && fromDisk.error().empty(),
+            "a cancelled dialog imports nothing and is not an error");
+      const tp::session::Clip* still = fromDisk.perform().set().clip(0);
+      check(still && still->frames == 24000, "and the clip keeps what the last import gave it");
+
+      dialog.cancel = false;
+      dialog.failure = "the dialog is unavailable";
+      check(!fromDisk.browseImport(&why) && fromDisk.error() == dialog.failure,
+            "a dialog that failed is said out loud");
+      dialog.failure.clear();
+
+      fromDisk.setBpm(96.0);
+      const int asksSoFar = dialog.calls;
+      const bool savedOwn = fromDisk.save(&why);
+      check(savedOwn, "SAVE writes the imported set to its own file" + (why.empty() ? std::string() : ": " + why));
+      check(fromDisk.setPath() == setPath, "and the set keeps the path it came from");
+      check(dialog.calls == asksSoFar, "without asking for one");
+      tp::session::Set reopened;
+      check(tp::session::loadSet(setPath, &reopened, &why), "the saved file reads back");
+      const tp::session::Clip* survived = reopened.clip(0);
+      check(survived && survived->audio == "media/loop.wav" && survived->frames == 24000,
+            "with the import in it: the set survives a restart");
+      check(reopened.bpm == 96.0, "and the tempo the transport was at");
+
+      // A starter set has no file yet: SAVE asks the shell where, adopts the answer, and does not ask twice.
+      {
+        tp::ui::Ui fresh(host);
+        FakeDialog where;
+        where.next = (dir / "performance.tpset").string();
+        fresh.setFileChooser(&fakeDialog, &where);
+        check(fresh.setPath().empty(), "a starter set has no file yet");
+        const bool savedFresh = fresh.save(&why);
+        check(savedFresh, "SAVE on a starter set saves it" + (why.empty() ? std::string() : ": " + why));
+        check(where.calls == 1 && where.lastPurpose == tp::ui::FilePurpose::SaveSet,
+              "by asking the shell for a path to save to");
+        check(where.lastSuggested == "performance.tpset", "offering a name for the file");
+        check(fresh.setPath() == (dir / "performance.tpset").string(),
+              "and adopts it, so the next SAVE needs no dialog");
+        check(fresh.save(&why) && where.calls == 1, "a second SAVE writes the same file");
+        check(fs::exists(dir / "performance.tpset"), "which is on disk");
+      }
+
+      // OPEN: a .tpset from somewhere else goes through the same load a --set path does, and SAVE then writes that file
+      // (decision 31).
+      {
+        tp::session::Set brought;
+        brought.reset(2, 2);
+        brought.name = "brought in";
+        brought.bpm = 88.0;
+        const std::string other = (dir / "brought.tpset").string();
+        check(tp::session::saveSet(brought, other, &why),
+              "the test writes a second set to open" + (why.empty() ? std::string() : ": " + why));
+
+        FakeDialog pickSet;
+        pickSet.next = other;
+        fromDisk.setFileChooser(&fakeDialog, &pickSet);
+        const bool opened = fromDisk.openSet(&why);
+        check(opened, "OPEN loads the set the dialog chose" + (why.empty() ? std::string() : ": " + why));
+        check(pickSet.calls == 1 && pickSet.lastPurpose == tp::ui::FilePurpose::OpenSet,
+              "the dialog was asked for a set, not a WAV");
+        check(fromDisk.perform().set().name == "brought in" && fromDisk.bpm() == 88.0,
+              "the set that opens is the file's, at the tempo the file has");
+        check(fromDisk.setPath() == other && fromDisk.setFolder() == dir.generic_string(),
+              "and SAVE writes back to the file it came from");
+
+        pickSet.cancel = true;
+        check(!fromDisk.openSet(&why) && why.empty() && fromDisk.perform().set().name == "brought in",
+              "a cancelled OPEN keeps the set that was open, and is not an error");
+
+        pickSet.cancel = false;
+        const std::string notASet = (dir / "notaset.tpset").string();
+        std::FILE* f = std::fopen(notASet.c_str(), "wb");
+        if (f) {
+          std::fputs("not a set", f);
+          std::fclose(f);
+        }
+        check(f != nullptr, "the test writes a file that is not a set");
+        pickSet.next = notASet;
+        check(!fromDisk.openSet(&why) && !why.empty() && fromDisk.perform().set().name == "brought in",
+              "a file that is not a set is refused with a reason, and the set that was open stays open");
+      }
+
+      // A build with no dialog cannot save a set that has no file, and says why instead of writing somewhere.
+      {
+        tp::ui::Ui lonely(host);
+        check(!lonely.save(&why) && lonely.error().find("no file dialog") != std::string::npos,
+              "a build with no dialog refuses to save a set with no file, with a reason");
+      }
+    }
+
+    fs::remove_all(dir, ec);
+  }
+
+  // ---- the mixer band: real mouse presses on the strip the window drew (decision 32)
+  //
+  // Like the grid's section above, this aims at boxes the UI answers for (Ui::mixBox) instead of repeating layout
+  // arithmetic: a click at a fraction of a control's box is a position, a button down, a frame, a button up, a frame.
+  // The values are the mixer's, and the rules checked here — mute, solo, a track's side of the crossfader — are the
+  // ones the engine reads in phase 3, so they are checked once, in the model, not re-derived by each caller.
+  {
+    tp::session::Set set;
+    set.reset(2, 2);
+    set.name = "mixer";
+    set.bpm = 120.0;
+    set.tracks[0].name = "A";
+    set.tracks[1].name = "B";
+
+    tp::ui::Ui mixUi(host, set);
+    mixUi.perform().anchorClock(48000, 120.0);
+    frame(mixUi);
+
+    tp::session::MixerState& mix = mixUi.perform().mixer();
+    check(mix.trackCount() == 2, "the mixer takes the set's track count");
+    check(mix.volume(0) == tp::session::MixerState::kUnityVolume &&
+              mix.pan(0) == tp::session::MixerState::kCentrePan,
+          "a fresh mixer opens at the set's own positions (224, centre)");
+    check(mix.audible(0) && mix.audible(1), "and every track is heard");
+
+    ImGuiIO& in = ImGui::GetIO();
+    auto pressAt = [&](const tp::ui::Ui::Box& box, float fracX, float fracY) {
+      if (!box.valid) return;
+      in.AddMousePosEvent(box.min.x + (box.max.x - box.min.x) * fracX,
+                          box.min.y + (box.max.y - box.min.y) * fracY);
+      frame(mixUi);
+      in.AddMouseButtonEvent(0, true);
+      frame(mixUi);
+      in.AddMouseButtonEvent(0, false);
+      frame(mixUi);
+    };
+
+    const tp::ui::Ui::Box volume = mixUi.mixBox(0, tp::ui::Ui::MixControl::Volume);
+    check(volume.valid, "the UI says where it drew a volume slider");
+    pressAt(volume, 0.97f, 0.5f);
+    check(mix.volume(0) >= 245, "a click at the fader's right end opens the track up (" + std::to_string(mix.volume(0)) + ")");
+    pressAt(volume, 0.03f, 0.5f);
+    check(mix.volume(0) <= 10, "and one at its left end closes it (" + std::to_string(mix.volume(0)) + ")");
+    mix.setVolume(0, tp::session::MixerState::kUnityVolume);
+
+    const tp::ui::Ui::Box pan = mixUi.mixBox(0, tp::ui::Ui::MixControl::Pan);
+    pressAt(pan, 0.02f, 0.5f);
+    check(mix.pan(0) <= 10, "a click at the pan rail's left end pans hard left (" + std::to_string(mix.pan(0)) + ")");
+    mix.setPan(0, tp::session::MixerState::kCentrePan);
+
+    const tp::ui::Ui::Box mute = mixUi.mixBox(0, tp::ui::Ui::MixControl::Mute);
+    pressAt(mute, 0.5f, 0.5f);
+    check(mix.mute(0), "the M button mutes the track");
+    check(!mix.audible(0) && mix.trackGain(0) == 0.0, "a muted track has no gain");
+    pressAt(mute, 0.5f, 0.5f);
+    check(!mix.mute(0) && mix.audible(0), "and a second press unmutes it");
+
+    const tp::ui::Ui::Box solo = mixUi.mixBox(1, tp::ui::Ui::MixControl::Solo);
+    pressAt(solo, 0.5f, 0.5f);
+    check(mix.solo(1), "the S button solos track 1");
+    check(!mix.audible(0) && mix.audible(1), "solo silences every track that is not soloed");
+    check(mix.trackGain(0) == 0.0, "with no gain on the one it silences");
+    pressAt(solo, 0.5f, 0.5f);
+    check(!mix.solo(1) && mix.audible(0) && mix.audible(1), "and solo off brings them back");
+
+    const tp::ui::Ui::Box assign = mixUi.mixBox(0, tp::ui::Ui::MixControl::Assign);
+    pressAt(assign, 0.5f, 0.5f);
+    check(mix.crossfaderAssign(0) == tp::session::CrossfaderAssign::A, "the XF button puts the track on side A");
+    pressAt(assign, 0.5f, 0.5f);
+    check(mix.crossfaderAssign(0) == tp::session::CrossfaderAssign::B, "one press later it is on side B");
+    pressAt(assign, 0.5f, 0.5f);
+    check(mix.crossfaderAssign(0) == tp::session::CrossfaderAssign::Off, "and one more takes it off the crossfader");
+    mix.setCrossfaderAssign(0, tp::session::CrossfaderAssign::A);
+
+    double ga = 1.0, gb = 1.0;
+    const tp::ui::Ui::Box xfade = mixUi.mixBox(0, tp::ui::Ui::MixControl::Crossfader);
+    check(xfade.valid, "the UI says where it drew the crossfader");
+    pressAt(xfade, 0.995f, 0.5f);
+    check(mix.crossfader() >= 0.97, "a click at the crossfader's B end moves it there (" +
+                                       std::to_string(mix.crossfader()) + ")");
+    mix.gains(&ga, &gb);
+    check(gb > 0.99 && ga < 0.06, "where side B is at unity and side A is shut");
+    check(mix.trackGain(0) < 0.06, "so a track assigned to A is silent while the crossfader is on B");
+    check(mix.trackGain(1) > 0.99, "and a track assigned to neither side is untouched");
+
+    pressAt(xfade, 0.5f, 0.5f);
+    mix.gains(&ga, &gb);
+    check(mix.crossfader() > 0.48 && mix.crossfader() < 0.52, "a click in the middle puts it halfway");
+    check(std::abs(ga - gb) < 0.01 && ga > 0.69 && ga < 0.73,
+          "and the constant-power law gives each side 0.707 there");
+
+    const tp::ui::Ui::Box curve = mixUi.mixBox(0, tp::ui::Ui::MixControl::Curve);
+    check(curve.valid, "the curve button is a control too");
+    pressAt(curve, 0.5f, 0.5f);
+    check(mix.crossfaderCurve() == tp::session::CrossfaderCurve::Sharp, "and it cycles to the sharp cut");
+
+    check(mixUi.error().empty(), "the mixer band reported no error");
+
+    // ---- what a save carries: the faders are not in the launcher's set until they are written (decision 32)
+    {
+      namespace fs = std::filesystem;
+      std::error_code ec;
+      const fs::path dir = fs::temp_directory_path(ec) / "tp-ui-mixer-test";
+      fs::remove_all(dir, ec);
+      fs::create_directories(dir, ec);
+      const std::string path = (dir / "mix.tpset").string();
+
+      mix.setVolume(0, 200);
+      mix.setPan(0, 40);
+      mix.setMute(0, true);
+      mix.setSolo(1, true);
+      mix.setCrossfaderAssign(1, tp::session::CrossfaderAssign::B);
+      mix.setCrossfader(0.75);
+      mix.setCrossfaderCurve(tp::session::CrossfaderCurve::Smooth);
+
+      std::string why;
+      check(mixUi.perform().saveSet(path, &why), "the performance saves the set with the mixer's values" +
+                                                     (why.empty() ? std::string() : ": " + why));
+      tp::session::Set loaded;
+      check(tp::session::loadSet(path, &loaded, &why), "and the file reads back");
+      check(loaded.tracks[0].volume == 200 && loaded.tracks[0].pan == 40 && loaded.tracks[0].mute,
+          "with track 0's volume, pan and mute as the band had them");
+      check(loaded.tracks[1].solo && loaded.tracks[1].crossfader == tp::session::CrossfaderAssign::B,
+          "and track 1's solo and crossfader side");
+      check(std::abs(loaded.crossfader - 0.75) < 0.001 && loaded.crossfaderCurve == tp::session::CrossfaderCurve::Smooth,
+          "and the crossfader with its curve");
+      fs::remove_all(dir, ec);
+    }
+
+    check(!mixUi.mixBox(5, tp::ui::Ui::MixControl::Volume).valid, "a track the set has not got has no box");
+  }
+
+  // ---- SAVE: the faders reach the file the set came from
+  //
+  // The band's values are the mixer's and not the set's (decision 32), so SAVE is the control that puts them on disk.
+  // This drives it with real mouse input — a position, a button down, a frame, a button up, a frame — after moving a
+  // fader the same way, and then reads the `.tpset` back with the session's own loader: what a person would see after
+  // a restart.
+  {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    const fs::path dir = fs::temp_directory_path(ec) / "tp-ui-save-test";
+    fs::remove_all(dir, ec);
+    fs::create_directories(dir, ec);
+
+    tp::session::Set onDisk;
+    onDisk.reset(2, 1);
+    onDisk.name = "save me";
+    onDisk.bpm = 120.0;
+    tp::session::Clip clip;
+    clip.name = "one";
+    clip.frames = 48000;
+    clip.rate = 48000;
+    onDisk.addClip(0, 0, clip);
+    const std::string path = (dir / "show.tpset").string();
+    std::string why;
+    check(tp::session::saveSet(onDisk, path, &why), "the test writes a set for SAVE to write back to" +
+                                                        (why.empty() ? std::string() : ": " + why));
+
+    tp::ui::Ui saver(host);
+    ImGuiIO& in = ImGui::GetIO();
+    auto pressBox = [&](tp::ui::Ui& ui, const tp::ui::Ui::Box& box, float fracX = 0.5f, float fracY = 0.5f) {
+      if (!box.valid) return;
+      in.AddMousePosEvent(box.min.x + (box.max.x - box.min.x) * fracX,
+                          box.min.y + (box.max.y - box.min.y) * fracY);
+      frame(ui);
+      in.AddMouseButtonEvent(0, true);
+      frame(ui);
+      in.AddMouseButtonEvent(0, false);
+      frame(ui);
+    };
+
+    frame(saver);
+    check(saver.saveBox().valid, "the footer says where it drew SAVE");
+    check(saver.setPath().empty(), "a starter set has no file yet");
+    check(!saver.save(&why) && !saver.error().empty(),
+          "SAVE with no set file and no dialog says why instead of inventing a path (" + saver.error() + ")");
+    check(!fs::exists(dir / "Untitled.tpset", ec), "and it writes nothing");
+
+    check(saver.loadSet(path, &why), "the set loads the way --set loads it" +
+                                         (why.empty() ? std::string() : ": " + why));
+    check(saver.setPath() == path, "and the app remembers the file it came from");
+
+    // The loaded set has two tracks, not four, so the strips moved: the boxes below come from a frame drawn with the
+    // new set, as a person's next look at the window would.
+    frame(saver);
+
+    // The fader moves by a real click, then SAVE is a real click, and the file is the proof.
+    pressBox(saver, saver.mixBox(0, tp::ui::Ui::MixControl::Volume), 0.4f, 0.5f);
+    const int moved = saver.perform().mixer().volume(0);
+    check(moved < tp::session::MixerState::kUnityVolume - 10,
+          "a click on the volume slider moves the track's fader (" + std::to_string(moved) + ")");
+    pressBox(saver, saver.saveBox());
+    check(saver.error().empty(), "SAVE reported no error" + (saver.error().empty() ? std::string() : ": " + saver.error()));
+
+    tp::session::Set after;
+    check(tp::session::loadSet(path, &after, &why), "the saved file reads back" +
+                                                      (why.empty() ? std::string() : ": " + why));
+    check(after.tracks[0].volume == moved,
+          "and holds the fader's value, not the one the set was opened with (" +
+              std::to_string(after.tracks[0].volume) + ")");
 
     fs::remove_all(dir, ec);
   }

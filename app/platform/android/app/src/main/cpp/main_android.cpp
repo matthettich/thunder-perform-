@@ -1,9 +1,14 @@
 // The Android app: a NativeActivity whose window is drawn with OpenGL ES 3 through Dear ImGui, with the shared host
-// (engine + AAudio) in the same process. No web view, no page, no Java: the UI is app/ui/ui.cpp, compiled in.
+// (engine + AAudio) in the same process. No web view and no page: the UI is app/ui/ui.cpp, compiled in. The one Java
+// class is ThunderActivity, which forwards the document picker's Activity result to native code (saf.cpp, decision 29).
 //
-// The activity is `android.app.NativeActivity` (no Kotlin, hasCode=false): Android starts this process, and the
-// native_app_glue loop below owns the window's lifecycle. Folding the Fold does not restart anything: the activity
-// declares the configuration changes it handles, so the surface is resized in place.
+// The activity is `app.thunderperform.ThunderActivity`, a subclass of `android.app.NativeActivity` that adds nothing
+// else: Android starts this process, and the native_app_glue loop below owns the window's lifecycle. Folding the Fold
+// does not restart anything: the activity declares the configuration changes it handles, so the surface is resized in
+// place.
+//
+// The app keeps one set for itself, in its private storage (saf.cpp, decision 30): SAVE writes it and a new Ui opens it,
+// so an import made with the picker is still there after a restart.
 #include <EGL/egl.h>
 #include <GLES3/gl3.h>
 #include <android/configuration.h>
@@ -11,12 +16,15 @@
 #include <android_native_app_glue.h>
 
 #include <algorithm>
+#include <cstdio>
 #include <memory>
+#include <string>
 
 #include "host.h"
 #include "imgui.h"
 #include "imgui_impl_android.h"
 #include "imgui_impl_opengl3.h"
+#include "saf.h"
 #include "ui.h"
 
 #ifndef TP_ENGINE_PIN
@@ -110,6 +118,19 @@ void initGraphics(android_app* app) {
   ImGui_ImplOpenGL3_Init("#version 300 es");
 
   if (!gUi) gUi.reset(new tp::ui::Ui(*gHost));
+  // The document picker answers through an Activity result, so the Ui asks the shell for one and this shell's answer is
+  // the Storage Access Framework (saf.cpp, decision 29). Installed per Ui: a new surface is a new Ui.
+  tp::android::install(*gUi, app);
+  // The set this app keeps (decision 30): SAVE writes this file and every new Ui opens it, so an import outlives the
+  // window. A first start has no file and keeps the starter set. A file that will not load leaves the starter set open
+  // and says so in the log: refusing to start over one bad file would leave the phone with no way back into the app.
+  const std::string setFile = tp::android::setPath(app);
+  std::FILE* found = setFile.empty() ? nullptr : std::fopen(setFile.c_str(), "rb");
+  if (found) {
+    std::fclose(found);
+    std::string why;
+    if (!gUi->loadSet(setFile, &why)) __android_log_print(ANDROID_LOG_WARN, kTag, "set: %s", why.c_str());
+  }
   gUi->start();
 
   gInitialized = true;

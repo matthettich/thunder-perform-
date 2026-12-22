@@ -23,7 +23,8 @@ android {
         }
     }
 
-    // No Java, no Kotlin, no assets: the app is one native library (android:hasCode="false").
+    // One native library, one Java class (ThunderActivity forwards the document picker's result; decision 29), no
+    // Kotlin and no assets. The class lives at src/main/java, which is where Gradle looks without a source set.
     externalNativeBuild {
         cmake { path = file("src/main/cpp/CMakeLists.txt") }
     }
