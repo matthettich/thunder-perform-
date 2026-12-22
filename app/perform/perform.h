@@ -27,6 +27,9 @@
 #define TP_PERFORM_H
 
 #include <atomic>
+#include <mutex>
+#include <memory>
+#include <functional>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -119,6 +122,13 @@ class EnginePads final : public PadOutput, public PadRender {
   bool loadPads(const session::Set& set, const std::string& setFolder, std::string* error = nullptr);
   // The pads with audio the last loadPads() left in the engine.
   int loadedPads() const { return loaded_; }
+  // Control thread, while it plays: every clip that keeps its pitch gets samples made for `bpm`, on a worker thread.
+  // Until they are in, it plays what it has at another speed. Does nothing for the clips that have them.
+  void stretchFor(const session::Set& set, const std::string& setFolder, double bpm);
+  // Puts the finished ones into the engine, and calls `ready(clip)` for each. True while some are still being made.
+  bool takeStretched(const std::function<void(int)>& ready);
+  // How much longer pad `pad`'s samples are than its clip's part of the file: 1 as recorded.
+  double padScale(int pad) const { return padScale_[(size_t)pad].load(std::memory_order_acquire); }
   void collect();   // control thread, now and then: frees the sample buffers the engine has finished with
   // Control thread, with the audio running: waits (at most kAdoptWaitMs) until the audio side has adopted the pads a
   // loadPads() published. The engine applies a quantum's commands BEFORE it adopts that quantum's pads, so a pad start
@@ -156,6 +166,22 @@ class EnginePads final : public PadOutput, public PadRender {
   std::atomic<int64_t> padFrames_[kEnginePads] = {};   // each pad's length in the device's frames: a legato start's end
   std::vector<float> left_, right_;   // the engine's own buffers, sized in open(): nothing is allocated after it
   std::string padKey_[kEnginePads];   // what each pad was made from (file, size, date, gain): the same key is not read again
+  std::atomic<double> padScale_[kEnginePads];   // see padScale(); the audio thread turns a clip's speed into the pad's with it
+  double padTried_[kEnginePads] = {};           // the last scale asked for, so one that cannot be made is not asked for again
+  struct Made {
+    int pad = 0;
+    std::string key;      // the padKey it was made from: for a pad that is something else by now it is thrown away
+    double scale = 1.0;
+    int rate = 48000;
+    std::vector<float> left, right;
+  };
+  struct Workshop {
+    std::mutex lock;
+    std::vector<Made> made;
+    std::atomic<bool> stop{false};
+    std::atomic<bool> busy{false};
+  };
+  std::shared_ptr<Workshop> workshop_ = std::make_shared<Workshop>();   // shared with the worker, which may outlive this
   bool hasAudio_[kEnginePads] = {};   // the pads loadPads() gave samples to (a clip that lost its file must lose its pad)
   int loaded_ = 0;
   std::atomic<bool> stopAll_{false};  // the UI asked for it: the audio thread's next block stops the engine's voices
@@ -246,7 +272,10 @@ class Perform final : private BlockSink {
 
   // The engine the grid's pads start, or null when a shell or a test passed another PadOutput. Control thread: its
   // engine handle is where a clip's audio goes.
-  void collect() { enginePads_.collect(); }   // UI thread, once a frame (EnginePads::collect)
+  // UI thread, once a frame: the engine's finished buffers, and the clips that keep their pitch (EnginePads::stretchFor)
+  // once the tempo has stood still for a moment. A nudge is not a tempo: it bends the pitch, as on a deck.
+  void collect();
+  bool stretching() const { return stretching_; }
   EnginePads* enginePads() { return pads_ == &enginePads_ ? &enginePads_ : nullptr; }
 
   // The folder the open set's stored audio paths resolve against ("" when it was not loaded from a file). Setting it
@@ -285,6 +314,9 @@ class Perform final : private BlockSink {
   session::Launcher launcher_;
   session::MixerState mixer_;
   PadOutput* pads_ = nullptr;
+  double stretchBpm_ = 0.0;       // the tempo the UI thread saw last, and since when
+  double stretchSince_ = 0.0;
+  bool stretching_ = false;
   EnginePads enginePads_;
   std::string mediaFolder_;   // the set's media folder: a clip's file resolves against it
   std::string padError_;      // why the last loadEnginePads() failed ("" when it did not)

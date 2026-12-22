@@ -11,9 +11,11 @@
 #include <cmath>
 #include <cstring>
 #include <filesystem>
+#include <utility>
 #include <thread>
 
 #include "audiofile.h"
+#include "stretch.h"
 #include "perform.h"
 #include "thunder/live.h"
 
@@ -41,6 +43,33 @@ std::string padKey(const std::string& path, const session::Clip& clip) {
          std::to_string((long long)clip.start) + "|" + std::to_string((long long)clip.end);
 }
 
+// A file's samples to a pad's.
+void prepare(const session::Clip& clip, std::vector<float>* left, std::vector<float>* right) {
+  // Only the clip's part of the file becomes the pad, so its length, its loop and its beats are the pad's own. An edge
+  // cut inside the sound gets a fade too short to hear as one: without it every pass would click.
+  const int64_t have = (int64_t)left->size();
+  const int64_t from = std::min(clip.start, have), to = std::max(from, std::min(clip.regionEnd(), have));
+  if (from > 0 || to < have) {
+    for (std::vector<float>* side : {left, right}) {
+      if (side->empty()) continue;
+      side->erase(side->begin() + (std::ptrdiff_t)to, side->end());
+      side->erase(side->begin(), side->begin() + (std::ptrdiff_t)from);
+      const size_t n = side->size();
+      const size_t in = from > 0 ? std::min<size_t>(32, n / 2) : 0, out = to < have ? std::min<size_t>(96, n / 2) : 0;
+      for (size_t k = 0; k < in; k++) (*side)[k] *= (float)k / (float)in;
+      for (size_t k = 0; k < out; k++) (*side)[n - 1 - k] *= (float)k / (float)out;
+    }
+  }
+  // The clip's own gain goes into its samples here, once. A mono file also gets +3 dB: the engine pans a mono voice
+  // with an equal-power law (-3 dB in each side at the centre), and a clip has to play at its file's level whether
+  // that file is mono or stereo.
+  const double gain = std::pow(10.0, clip.gainDb / 20.0) * (right->empty() ? std::sqrt(2.0) : 1.0);
+  if (gain != 1.0) {
+    for (float& v : *left) v = (float)(v * gain);
+    for (float& v : *right) v = (float)(v * gain);
+  }
+}
+
 constexpr double kPadRootNote = 48.0;   // the note that plays a pad as recorded (live.h, thunder_live_note_on)
 constexpr double kNoEndSecs = 3600.0;   // a legato start in a pad whose length is not known: it runs to the pad's end
 
@@ -51,7 +80,8 @@ static_assert(kEnginePads == THUNDER_LIVE_PADS, "a clip's pad index must be an e
 
 EnginePads::EnginePads(HostCore& host) : host_(host) {}
 
-EnginePads::~EnginePads() { close(); }
+EnginePads::~EnginePads() {
+  workshop_->stop.store(true, std::memory_order_release); close(); }
 
 bool EnginePads::open(int sampleRate, std::string* error) {
   const int rate = sampleRate > 0 ? sampleRate : 48000;
@@ -80,6 +110,10 @@ bool EnginePads::open(int sampleRate, std::string* error) {
   right_.assign((size_t)kMaxBlock, 0.0f);
   std::memset(hasAudio_, 0, sizeof hasAudio_);
   for (std::string& key : padKey_) key.clear();
+  for (int i = 0; i < kEnginePads; i++) {
+    padScale_[i].store(1.0, std::memory_order_relaxed);
+    padTried_[i] = 1.0;
+  }
   for (auto& n : padFrames_) n.store(0, std::memory_order_relaxed);
   loaded_ = 0;
   for (SentStrip& s : sent_) s = SentStrip();
@@ -150,7 +184,8 @@ bool EnginePads::loadPads(const session::Set& set, const std::string& setFolder,
     }
     const std::string path = session::resolveSetPath(setFolder, clip.audio);
     const std::string key = padKey(path, clip);
-    if (hasAudio_[i] && !key.empty() && key == padKey_[i]) {   // already this file at this gain
+    if (hasAudio_[i] && !key.empty() && key == padKey_[i] &&
+        (clip.stretched() || padScale(i) == 1.0)) {   // already this file at this gain
       padFrames_[i].store(clip.lengthFrames(rate_), std::memory_order_relaxed);
       loaded_++;
       continue;
@@ -162,29 +197,7 @@ bool EnginePads::loadPads(const session::Set& set, const std::string& setFolder,
       fail(why.empty() ? clip.audio + ": the samples did not load" : why);
       continue;
     }
-    // Only the clip's part of the file becomes the pad, so its length, its loop and its beats are the pad's own. An edge
-    // cut inside the sound gets a fade too short to hear as one: without it every pass would click.
-    const int64_t have = (int64_t)left.size();
-    const int64_t from = std::min(clip.start, have), to = std::max(from, std::min(clip.regionEnd(), have));
-    if (from > 0 || to < have) {
-      for (std::vector<float>* side : {&left, &right}) {
-        if (side->empty()) continue;
-        side->erase(side->begin() + (std::ptrdiff_t)to, side->end());
-        side->erase(side->begin(), side->begin() + (std::ptrdiff_t)from);
-        const size_t n = side->size();
-        const size_t in = from > 0 ? std::min<size_t>(32, n / 2) : 0, out = to < have ? std::min<size_t>(96, n / 2) : 0;
-        for (size_t k = 0; k < in; k++) (*side)[k] *= (float)k / (float)in;
-        for (size_t k = 0; k < out; k++) (*side)[n - 1 - k] *= (float)k / (float)out;
-      }
-    }
-    // The clip's own gain goes into its samples here, once. A mono file also gets +3 dB: the engine pans a mono voice
-    // with an equal-power law (-3 dB in each side at the centre), and a clip has to play at its file's level whether
-    // that file is mono or stereo.
-    const double gain = std::pow(10.0, clip.gainDb / 20.0) * (right.empty() ? std::sqrt(2.0) : 1.0);
-    if (gain != 1.0) {
-      for (float& v : left) v = (float)(v * gain);
-      for (float& v : right) v = (float)(v * gain);
-    }
+    prepare(clip, &left, &right);
     const int rc = thunder_live_pad_set(L, i, left.data(), right.empty() ? nullptr : right.data(), (int64_t)left.size(),
                                         (double)info.rate);
     if (rc != THUNDER_LIVE_OK) {
@@ -192,6 +205,8 @@ bool EnginePads::loadPads(const session::Set& set, const std::string& setFolder,
       continue;
     }
     padFrames_[i].store(clip.lengthFrames(rate_), std::memory_order_relaxed);
+    padScale_[i].store(1.0, std::memory_order_release);   // as recorded, until stretchFor()'s are in
+    padTried_[i] = 1.0;
     hasAudio_[i] = true;
     padKey_[i] = key;
     loaded_++;
@@ -200,6 +215,73 @@ bool EnginePads::loadPads(const session::Set& set, const std::string& setFolder,
   const int rc = thunder_live_pads_publish(L);
   if (rc != THUNDER_LIVE_OK) fail("the engine refused the pads snapshot (" + std::to_string(rc) + ")");
   return ok;
+}
+
+void EnginePads::stretchFor(const session::Set& set, const std::string& setFolder, double bpm) {
+  if (!live_ || !(bpm > 0.0) || workshop_->busy.load(std::memory_order_acquire)) return;
+  struct Job {
+    int pad;
+    session::Clip clip;
+    std::string path, key;
+    double scale;
+  };
+  std::vector<Job> jobs;
+  for (int i = 0; i < (int)set.clips.size() && i < kEnginePads; i++) {
+    const session::Clip& clip = set.clips[(size_t)i];
+    if (!hasAudio_[i] || !clip.stretched() || !set.clipInUse(i)) continue;
+    const double scale = clip.bpm / bpm;
+    if (std::fabs(scale - padTried_[i]) <= 1e-6 * scale) continue;
+    padTried_[i] = scale;
+    jobs.push_back({i, clip, session::resolveSetPath(setFolder, clip.audio), padKey_[i], scale});
+  }
+  if (jobs.empty()) return;
+  workshop_->busy.store(true, std::memory_order_release);
+  std::thread([jobs = std::move(jobs), shop = workshop_] {
+    for (const Job& job : jobs) {
+      if (shop->stop.load(std::memory_order_acquire)) break;
+      Made made;
+      made.pad = job.pad;
+      made.key = job.key;
+      session::AudioFileInfo info;
+      std::string why;
+      if (!session::readAudioSamples(job.path, &made.left, &made.right, &info, &why)) continue;
+      prepare(job.clip, &made.left, &made.right);
+      const int64_t frames = (int64_t)made.left.size();
+      const int64_t want = (int64_t)std::llround((double)frames * job.scale);
+      if (frames < 1 || !session::stretchSamples(&made.left, &made.right, info.rate, want, job.clip.loop)) continue;
+      made.rate = info.rate;
+      made.scale = (double)want / (double)frames;
+      std::lock_guard<std::mutex> hold(shop->lock);
+      shop->made.push_back(std::move(made));
+    }
+    shop->busy.store(false, std::memory_order_release);
+  }).detach();
+}
+
+bool EnginePads::takeStretched(const std::function<void(int)>& ready) {
+  const bool more = workshop_->busy.load(std::memory_order_acquire);
+  std::vector<Made> made;
+  {
+    std::lock_guard<std::mutex> hold(workshop_->lock);
+    made.swap(workshop_->made);
+  }
+  std::vector<const Made*> in;
+  for (const Made& m : made) {
+    if (!live_ || !hasAudio_[m.pad] || padKey_[m.pad] != m.key) continue;   // another file, part or gain by now
+    if (thunder_live_pad_set(live_, m.pad, m.left.data(), m.right.empty() ? nullptr : m.right.data(), (int64_t)m.left.size(),
+                             (double)m.rate) == THUNDER_LIVE_OK)
+      in.push_back(&m);
+  }
+  if (in.empty()) return more;
+  thunder_live_pads_publish(live_);
+  // The scale goes with the samples. A clip launched between the two would start at the wrong speed; the resync that
+  // `ready` asks for puts that right within a block or two.
+  waitPadsAdopted();
+  for (const Made* m : in) {
+    padScale_[m->pad].store(m->scale, std::memory_order_release);
+    if (ready) ready(m->pad);
+  }
+  return more;
 }
 
 void EnginePads::collect() {
@@ -236,17 +318,20 @@ void EnginePads::padEvent(const PadEvent& event) {
     // A mono note (flags 0) at the pad's recorded pitch and full level: the track's previous clip gives way on this frame.
     thunder_live_note_x x;
     std::memset(&x, 0, sizeof x);
+    // Samples made for another tempo are `scale` times as long as the clip: it plays them that much faster, and a place
+    // in the clip is that much further into them.
+    const double scale = event.clip >= 0 && event.clip < kEnginePads ? padScale(event.clip) : 1.0;
+    const double rate = event.rate * scale;
     if (event.offset > 0 && event.clip >= 0 && event.clip < kEnginePads) {
-      // A legato start: `offset` is in the device's frames, the engine takes seconds of the pad and where to end.
+      // A start inside the clip: `offset` is in the device's frames, the engine takes seconds of the pad and where to end.
       const int64_t length = padFrames_[event.clip].load(std::memory_order_relaxed);
       const double rest = length > event.offset ? (double)(length - event.offset) / (double)rate_ : kNoEndSecs;
       x.has = THUNDER_LIVE_NX_CHOP;
-      x.ofs_sec = (double)event.offset / (double)rate_;
-      x.dur_sec = rest;
+      x.ofs_sec = (double)event.offset / (double)rate_ * scale;
+      x.dur_sec = rest * scale;
     }
     // The speed is the note's pitch: 12 semitones up is twice as fast.
-    const double note = event.rate == 1.0 ? kPadRootNote
-                                          : std::min(127.0, std::max(0.0, kPadRootNote + 12.0 * std::log2(event.rate)));
+    const double note = rate == 1.0 ? kPadRootNote : std::min(127.0, std::max(0.0, kPadRootNote + 12.0 * std::log2(rate)));
     rc = thunder_live_note_on_x(L, event.track, event.clip, note, 1.0, -1, -1, 0, event.frame, &x);
   }
   if (rc == THUNDER_LIVE_OK) {

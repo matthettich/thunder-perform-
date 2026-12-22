@@ -421,6 +421,7 @@ std::string toJson(const Set& set) {
     o.set("loop", json::Value::of(c.loop));
     o.set("bpm", json::Value::of(c.bpm));
     o.set("sync", json::Value::of(c.sync));
+    o.set("keepPitch", json::Value::of(c.keepPitch));
     clips.array.push_back(std::move(o));
   }
   root.set("clips", std::move(clips));
@@ -555,6 +556,7 @@ bool fromJson(const std::string& text, Set* out, std::string* error) {
       c.loop = flagOr(o.find("loop"), true);
       c.bpm = numOr(o.find("bpm"), 0.0);
       c.sync = flagOr(o.find("sync"), false);
+      c.keepPitch = flagOr(o.find("keepPitch"), false);
       set.clips.push_back(std::move(c));
     }
   }

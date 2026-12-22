@@ -77,6 +77,7 @@ struct Clip {
   bool legato = false;
   double bpm = 0.0;          // the file's own tempo; 0: not known
   bool sync = false;         // follow the set's tempo (by speed, so by pitch too: decision 36); needs `bpm`
+  bool keepPitch = false;    // with `sync`: stretched to the tempo and not sped up to it (decision 38)
   bool loop = true;          // a playing clip restarts at its own length (decision 23); off: it plays once, to its end
 
   int64_t regionEnd() const { return end > 0 && end < frames ? end : frames; }
@@ -90,6 +91,7 @@ struct Clip {
   // The clip's length in beats at its own tempo, a whole number when it is within a fiftieth of one. 0: tempo unknown.
   double beats() const;
   // beats() for a clip that follows the set's tempo, 0 for one that plays at its own speed.
+  bool stretched() const { return keepPitch && syncedBeats() > 0.0; }
   double syncedBeats() const { return sync ? beats() : 0.0; }
 };
 

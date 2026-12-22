@@ -478,6 +478,14 @@ int Launcher::advance(const TimePoint& blockStart, int frames) {
     return eventCount_;
   }
 
+  uint64_t again[4];
+  for (int i = 0; i < 4; i++) again[i] = resyncClips_[i].exchange(0, std::memory_order_acquire);
+  for (Playing& p : playing_) {
+    if (!p.active || p.clipBeats <= 0.0 || p.clip < 0 || p.clip >= 256 || !(again[p.clip / 64] >> (p.clip % 64) & 1)) continue;
+    p.resync = true;
+    p.resyncedAt = blockStart.frame - kResyncFrames;
+  }
+
   // The state the one-shot pass below compares against. Copying the per-track structs, not a vector: before_ and the
   // event buffer are both sized once, in reset(), so this call allocates nothing.
   for (int t = 0; t < kMaxTracks; t++) before_[t] = playing_[t];

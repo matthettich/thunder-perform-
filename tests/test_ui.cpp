@@ -470,6 +470,7 @@ int main() {
         const tp::session::Clip* heard = imp.perform().set().clip(imp.perform().set().clipAt(1, 1));
         check(heard && std::fabs(heard->bpm - 100.0) < 0.05 && heard->sync && heard->beats() == 8.0,
               "it finds 100 BPM and 8 beats, and the loop follows the set (" + std::to_string(heard ? heard->bpm : 0.0) + ")");
+        press(imp.syncBox());   // SPEED, STRETCH, off
         press(imp.syncBox());
         heard = imp.perform().set().clip(imp.perform().set().clipAt(1, 1));
         check(heard && !heard->sync && heard->bpm > 0.0, "SYNC turns that off and keeps the tempo");

@@ -52,3 +52,4 @@ target_link_libraries(test_engine_pads PRIVATE tp_perform)
 add_executable(test_session_threads test_session_threads.cpp)
 target_link_libraries(test_session_threads PRIVATE tp_session Threads::Threads)
 add_test(NAME test_session_threads COMMAND test_session_threads)
+tp_session_test(test_stretch)       # the stretch: length, pitch, hits on their beats, the loop's seam

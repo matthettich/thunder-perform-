@@ -604,8 +604,82 @@ void mixerIsHeard() {
   check(close(master.l, file * 0.25), "the set's master volume is heard" + say(master));
 }
 
+// A clip that keeps its pitch, through the real path: file, worker, engine. A 441 Hz tone recorded at 90 BPM in a set at
+// 120 stays at 441 Hz; by speed it would be 588.
+void stretchIsHeard() {
+  const std::filesystem::path dir = std::filesystem::temp_directory_path() / "tp_engine_stretch";
+  std::filesystem::create_directories(dir / "media");
+  std::vector<float> sig(128000);   // 4 beats at 90
+  for (size_t i = 0; i < sig.size(); i++) sig[i] = 0.25f * (float)std::sin(2.0 * 3.14159265358979323846 * 441.0 * (double)i / 48000.0);
+  writeWav((dir / "media" / "tone.wav").string(), sig, &sig, true, 32);
+  tp::session::Set set;
+  set.reset(1, 1);
+  tp::session::Clip c;
+  c.name = "tone";
+  c.audio = "media/tone.wav";
+  c.frames = (int64_t)sig.size();
+  c.bpm = 90.0;
+  c.sync = c.keepPitch = true;
+  set.addClip(0, 0, c);
+
+  tp::HostCore host(hostOptions());
+  tp::perform::EnginePads pads(host);
+  std::string why;
+  check(pads.open(48000, &why) && pads.loadPads(set, dir.string(), &why), "the stretch test's engine opens " + why);
+  int made = 0;
+  auto wait = [&] {
+    for (int i = 0; i < 1000 && made == 0; i++) {
+      pads.takeStretched([&](int) { made++; });
+      std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+  };
+  pads.stretchFor(set, dir.string(), 120.0);
+  wait();
+  check(made == 1 && std::fabs(pads.padScale(0) - 0.75) < 1e-6, "samples for 120 BPM are made and three quarters as long");
+  made = 0;
+  pads.stretchFor(set, dir.string(), 120.0);
+  check(!pads.takeStretched(nullptr), "and not made again for the same tempo");
+
+  auto play = [&](int64_t at, int64_t offset, double rate) {
+    tp::perform::PadEvent e;
+    e.kind = tp::session::Launcher::EventKind::Launch;
+    e.track = 0;
+    e.clip = 0;
+    e.frame = at;
+    e.offset = offset;
+    e.rate = rate;
+    pads.padEvent(e);
+    std::vector<float> l(128 * 400, 0.0f), r(128 * 400, 0.0f);
+    for (int64_t f = 0; f < (int64_t)l.size(); f += 128) pads.renderPads(at + f, 128, l.data() + f, r.data() + f);
+    return l;
+  };
+  auto tone = [](const std::vector<float>& x, double hz) {
+    double re = 0.0, im = 0.0;
+    for (size_t i = 4800; i < 24000; i++) {
+      re += x[i] * std::cos(2.0 * 3.14159265358979323846 * hz * (double)i / 48000.0);
+      im += x[i] * std::sin(2.0 * 3.14159265358979323846 * hz * (double)i / 48000.0);
+    }
+    return std::sqrt(re * re + im * im) * 2.0 / 19200.0;
+  };
+  {   // the engine takes new pads after the commands of the same step (waitPadsAdopted): one step goes by first
+    std::vector<float> l(256), r(256);
+    pads.renderPads(0, 256, l.data(), r.data());
+  }
+  const std::vector<float> kept = play(256, 0, 120.0 / 90.0);
+  check(tone(kept, 441.0) > 0.2 && tone(kept, 588.0) < 0.02, "at 120 BPM the tone is still 441 Hz (" + std::to_string(tone(kept, 441.0)) + ")");
+  // from three quarters in there is one beat left: 24000 frames at 120 BPM, then silence
+  const std::vector<float> tail = play(256 + 51200, 96000, 120.0 / 90.0);
+  double before = 0.0, after = 0.0;
+  for (size_t i = 20000; i < 23500; i++) before = std::max(before, (double)std::fabs(tail[i]));
+  for (size_t i = 24600; i < 50000; i++) after = std::max(after, (double)std::fabs(tail[i]));
+  check(before > 0.2 && after < 1e-4, "a start inside it ends where the clip does (" + std::to_string(before) + ", " + std::to_string(after) + ")");
+  set.clips[0].keepPitch = false;
+  check(pads.loadPads(set, dir.string(), &why) && pads.padScale(0) == 1.0, "back to SPEED, it has the file's own samples again");
+}
+
 int main() {
   offline();
+  stretchIsHeard();
   mixerIsHeard();
   onTheHost();
   fromFiles();

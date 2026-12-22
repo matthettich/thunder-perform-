@@ -1368,7 +1368,14 @@ void Ui::frame() {
       // tempo is worked out by ear or by machine. FIND listens again.
       const bool known = target && target->bpm > 0.0;
       ImGui::BeginDisabled(!known);
-      if (stateButton("SYNC", shown.sync, kGreen, kInverse, ImVec2(each, h))) change([](session::Clip* c) { c->sync = !c->sync; });
+      // Off, by speed (the pitch moves with it), stretched (it does not).
+      if (stateButton(!shown.sync ? "SYNC" : shown.keepPitch ? "STRETCH" : "SPEED", shown.sync, kGreen, kInverse, ImVec2(each, h)))
+        change([](session::Clip* c) {
+          if (!c->sync) c->sync = true, c->keepPitch = false;
+          else if (!c->keepPitch) c->keepPitch = true;
+          else c->sync = c->keepPitch = false;
+        });
+      if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("follow the set's tempo: off, by speed, stretched (keeps the pitch)");
       syncBox_ = rectOf(ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
       ImGui::SameLine();
       if (!clipBpmHeld_) clipBpm_ = (float)shown.bpm;

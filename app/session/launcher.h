@@ -85,6 +85,10 @@ class Launcher {
   // clip follows its new loop flag, and its new length from its next restart. The pressing thread's call. It allocates
   // and frees here, never on the audio thread.
   void updateSet(const Set& set);
+  // The samples of a clip that follows the tempo were made again: a playing one goes over to them now, from where it is.
+  void requestResync(int clip) {
+    if (clip >= 0 && clip < 256) resyncClips_[(size_t)clip / 64].fetch_or(1ull << (clip % 64), std::memory_order_release);
+  }
   // The pressing thread's copy: what the grid draws. The audio thread reads its own (`live_`).
   const Set& set() const { return set_; }
 
@@ -224,6 +228,7 @@ class Launcher {
   Playing before_[kMaxTracks];      // playing_ as it was at the top of this block: the one-shot end pass needs it
   Event events_[kMaxEvents];
   int eventCount_ = 0;
+  std::atomic<uint64_t> resyncClips_[4] = {};
   double expectedBeat_ = 0.0;   // where the last block ended: a block that starts elsewhere is a restarted transport
   TimePoint last_;        // the clock advance() last saw: a tempo change is read against it
   TimePoint pressClock_;   // the newest press drained: a block behind it means the transport restarted in between

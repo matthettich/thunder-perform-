@@ -13,6 +13,7 @@ Do not use (the plan names them): aubio, Rubber Band, Essentia, QM-DSP, BTrack.
 | Thunder Plus engine (`thunder-plus/native/core`) | Thunder's own code | yes | The submodule, unchanged. |
 | miniaudio (`io/vendor/miniaudio`) | MIT-0 / public domain | yes | The audio device on all three platforms. |
 | stb_vorbis (`native/core/third_party`, fetched at configure) | MIT / public domain | yes | The SoundFont player's decoder; part of the engine. |
+| signalsmith-stretch, signalsmith-linear (`app/session/vendor/signalsmith`) | MIT | yes, with the notice | Keeping the pitch of a clip that follows the tempo. |
 | dr_flac, dr_mp3 (`app/session/vendor`, from mackron/dr_libs) | Public domain or MIT-0 | yes | Clip import of FLAC and MP3. |
 | stb_vorbis, second copy (the engine's prepared file, compiled into `tp_session`) | MIT / public domain | yes | Clip import of Ogg Vorbis. |
 | fast_float (`native/core/third_party/fast_float`) | Apache-2.0 / MIT / BSL-1.0 | yes | The engine's and the set file's number parser. |

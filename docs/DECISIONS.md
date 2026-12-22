@@ -769,3 +769,19 @@ of files. An edge cut inside the sound is faded over 32 frames in and 96 out, so
   because it rebuilds the clip's samples.
 - **TRIM is a button, not automatic.** It uses the detected first downbeat and loop length, which is a guess on anything
   but a clean loop, and a file must never be cut without being asked.
+
+## 38. A stretched clip is samples made for the tempo, played by the engine like any other
+
+**Decision.** With STRETCH, a clip's part of the file is made again at the set's tempo (signalsmith-stretch, MIT) on a
+worker thread, and that becomes its pad. It then goes through the engine's track strips with everything else: no engine
+change, no second mixer. This replaces the worry in decision 36 and the plan's idea of stretching in the audio callback.
+
+- **While new samples are being made** (0.2 s after the tempo stands still, then a fraction of a second a clip) it plays
+  the ones it has at another speed, so it is never off the beat; only the pitch leans until they are in. Then a playing
+  clip goes over to them from where it is (`Launcher::requestResync`).
+- **A nudge bends the pitch**, as on a deck. It is not a new tempo.
+- **The scale travels with the pad** (`EnginePads::padScale`): how much longer its samples are than the file's. Speed and
+  start offset are corrected by it in one place, `padEvent`.
+- **A loop is stretched as a loop**: its own end leads into its start, and the last 20 ms fade over to what leads in.
+- **Not offered: the engine's own stretch** (`thunder_live_note_on_x`, `NX_ST`). It is granular and sounds like Thunder
+  Plus's; it would make a good second character for drums later, and it is already reachable the same way.
