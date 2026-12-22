@@ -25,9 +25,8 @@ namespace session {
 
 class MixerState {
  public:
-  // The engine's mixer scale: 0 .. 255, with 224 as 0 dB (thunder-plus native/core/mix.h). The fader is linear on
-  // that scale, so a fader at 224 is unity here; the engine's own curve replaces this mapping in phase 3, when the
-  // tracks' audio reaches its mixer.
+  // The engine's mixer scale: 0 .. 255, with 224 as 0 dB (thunder-plus native/core/src/mix/mix.h). faderGain()
+  // is the engine's own law, so a fader here sounds like the same fader in Thunder Plus.
   static constexpr int kUnityVolume = 224;
   static constexpr int kCentrePan = 128;
   static constexpr int kFaderSteps = 1000;   // the crossfader is stored in thousandths, so 0 .. 1000 is 0 .. 1
@@ -46,12 +45,13 @@ class MixerState {
       solo_[(size_t)t].store(track.solo ? 1 : 0, std::memory_order_relaxed);
       assign_[(size_t)t].store((int)track.crossfader, std::memory_order_relaxed);
     }
+    master_.store(clampVolume(set.masterVolume), std::memory_order_relaxed);
     crossfaderMilli_.store(toMilli(set.crossfader), std::memory_order_relaxed);
     curve_.store((int)set.crossfaderCurve, std::memory_order_relaxed);
   }
 
-  // The mixer's values into a set (a copy, never the one the audio thread reads). The master volume is the set's own:
-  // the mixer band has no master fader yet.
+  // The mixer's values into a set (a copy, never the one the audio thread reads). The mixer band has no master
+  // fader yet, so the master volume is the one the set was loaded with.
   void store(Set* set) const {
     if (!set) return;
     const int n = std::min(trackCount(), set->trackCount());
@@ -63,12 +63,14 @@ class MixerState {
       track.solo = solo(t);
       track.crossfader = crossfaderAssign(t);
     }
+    set->masterVolume = masterVolume();
     set->crossfader = crossfader();
     set->crossfaderCurve = crossfaderCurve();
   }
 
   // A fresh mixer of `tracks` tracks, at the set's defaults.
   void reset(int tracks) {
+    master_.store(kUnityVolume, std::memory_order_relaxed);
     trackCount_.store(std::min(kMaxTracks, std::max(0, tracks)), std::memory_order_relaxed);
     for (int t = 0; t < kMaxTracks; t++) {
       volume_[(size_t)t].store(kUnityVolume, std::memory_order_relaxed);
@@ -110,6 +112,7 @@ class MixerState {
   int volume(int track) const {
     return inRange(track) ? volume_[(size_t)track].load(std::memory_order_relaxed) : kUnityVolume;
   }
+  int masterVolume() const { return master_.load(std::memory_order_relaxed); }
   int pan(int track) const {
     return inRange(track) ? pan_[(size_t)track].load(std::memory_order_relaxed) : kCentrePan;
   }
@@ -149,6 +152,21 @@ class MixerState {
   // The crossfader's two gains at its position, for its curve (session::crossfaderGains).
   void gains(double* a, double* b) const { crossfaderGains(crossfader(), crossfaderCurve(), a, b); }
 
+  // A fader's gain, the engine's track law: squared up to 0 dB at 224, then even dB up to +6 dB at 255.
+  static double faderGain(double v) {
+    const double c = v < 0.0 ? 0.0 : v > 255.0 ? 255.0 : v;
+    if (c <= (double)kUnityVolume) return (c / (double)kUnityVolume) * (c / (double)kUnityVolume);
+    return std::pow(10.0, (c - 224.0) / 31.0 * 6.0 / 20.0);
+  }
+  // The fader position that gives `gain` (faderGain's inverse, clamped to the fader's range): how a volume and a
+  // crossfader side become the one value the engine's track fader takes.
+  static double faderFor(double gain) {
+    if (!(gain > 0.0)) return 0.0;
+    if (gain <= 1.0) return (double)kUnityVolume * std::sqrt(gain);
+    const double v = 224.0 + 31.0 * (20.0 * std::log10(gain)) / 6.0;
+    return v > 255.0 ? 255.0 : v;
+  }
+
   // The gain of one track: 0 when it is not heard, otherwise the volume fader (unity at 224) times the gain of the
   // crossfader side it is assigned to (a track assigned Off ignores the crossfader).
   double trackGain(int track) const {
@@ -157,7 +175,7 @@ class MixerState {
     gains(&a, &b);
     const CrossfaderAssign side = crossfaderAssign(track);
     const double sideGain = side == CrossfaderAssign::A ? a : side == CrossfaderAssign::B ? b : 1.0;
-    return ((double)volume(track) / (double)kUnityVolume) * sideGain;
+    return faderGain((double)volume(track)) * sideGain;
   }
 
  private:
@@ -179,6 +197,7 @@ class MixerState {
   std::array<std::atomic<int>, kMaxTracks> mute_{};
   std::array<std::atomic<int>, kMaxTracks> solo_{};
   std::array<std::atomic<int>, kMaxTracks> assign_{};
+  std::atomic<int> master_{kUnityVolume};
   std::atomic<int> crossfaderMilli_{0};
   std::atomic<int> curve_{(int)CrossfaderCurve::ConstantPower};
 };

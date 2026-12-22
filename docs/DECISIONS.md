@@ -246,22 +246,16 @@ asserts the exact frame at 120, 131 and 137 BPM (137 deliberately does not divid
 for the boundary because the plan's quantize values are musical; frames are the right unit for the event because the
 engine's `at` is a host frame. 4/4 is the plan's assumption for phase 1; time signatures are roadmap.
 
-## 19. Phase 1's audible half needs one small engine addition: a pad start at a host frame
+## 19. A clip start is the engine's own hand-played note
 
-**Decision.** The next slice asks `thunder-plus/native` for one small API addition: a way to start a pad at a given
-host frame (`at`), matching the timing rules the transport, mixer and effects commands already use. The launcher's
-`Launch` event carries that frame and the legato offset; the host will pass both through. Until that PR lands, the
-launcher is proven offline only — no clip is audible yet.
+**Decision (22 Dec 2026, replaces the original item 19).** A launch is `thunder_live_note_on_x`: a mono note at the
+pad's recorded pitch (48) at a host frame, with the engine's chop shape (start offset, end) for a legato launch. A stop
+is `thunder_live_stop_track`. The engine is the submodule unchanged.
 
-**Why.** `thunder/live.h` is sample-accurate for transport, `mix_set`, `stop_track` and effects, but it deliberately
-has no host note or pad trigger ("note.on / note.off from the host" is listed as not in the API). The alternatives
-inside the current API are worse: `song_publish` is adopted at a quantum (up to 127 frames early) and parsing a song
-per launch is control-thread work on every press; `mix_set` mute/unmute is sample-accurate but position-blind, so a
-clip would fade in wherever its continuously running loop happened to be, which is wrong for a one-shot and only
-accidentally right for a loop. A scheduled pad start is one command and one test upstream, keeps the engine the
-only thing that renders audio, and is the smallest change that makes the plan's launch promise true. If upstream
-refuses it, the fallback is one engine track per clip with sample-accurate mix gates, accepting that one-shots enter
-at their loop point; that is a worse instrument, so it is not the plan.
+**Why.** When this was first decided the live API had no way for a host to start a pad, so a `thunder_live_pad_start`
+was drafted and carried here as a patch. `thunder-plus/native` has since added `note_on` and `note_on_x` for its own
+hand-played pads, with the same rules the patch wanted: exact frame, no song needed, the track's previous voice gives
+way. A second call that does the same thing would only be more to maintain, so the patch and its PR are dropped.
 
 ## 20. A repeat re-triggers with `Retrigger`, not with a second `Launch`
 
@@ -344,6 +338,27 @@ show, and phase 1's gate is met with exact-length loops — the test clips are w
 phase 2's stretch, and when it arrives this decision does not change: the loop still restarts at its own end, the end
 just lands where the warp markers say.
 
+**Built** (pads, 13 Dec): `EnginePads` in `app/perform/live_pads.cpp` is the performance's default pad output, one line
+in `app/perform/perform.cpp`; `tests/test_engine_pads` drives it frame by frame and through the null device. The engine's
+command ring has one producer, and it is the audio thread: `allPadsStopped` is a flag the audio thread empties. A clip's
+audio is a pad: `EnginePads::loadPads` reads the clip's file (`session::readAudioSamples`), hands it to
+`thunder_live_pad_set` with the clip's index and publishes the set once — when the engine opens and when a set is
+adopted. That publish is the control side's own path (the audio side adopts one snapshot at a quantum's top), so it can
+run while the engine plays; the engine applies a quantum's commands before it adopts that quantum's pads, so the
+performance waits (at most 10 ms, and only when it published) for the adoption before the grid starts. A review of the
+three pad commits measured both of the awkward parts by taking them out: without the wait the first launch is silent in
+6 runs of 6, and without the catch-up the counter grows by one per block — both stay. Two consequences, both measured: the first
+play anchors the clock after the device started, so the transport is caught up to the host's frame once (the counter
+`frameMismatches()` shows that one, and only that one); and a clip with no file, or one the engine refuses, leaves the
+grid running and silent with the reason in `Perform::padError()`. A clip at or past the engine's 256 pads
+(`THUNDER_LIVE_PADS`, `perform::kEnginePads`) has no pad at all: `loadPads` reports it, `press` refuses it with the same
+reason (nothing is queued), and the UI writes it in the log once. A pause (`Perform::hostStopped`) frees the engine:
+`thunder_live` is made at one rate and the device can come back at another, so the next play makes it again at the
+device's rate and loads the clips (measured: the clip is heard again after the pause). The engine PR is still a local
+branch of the submodule (`docs/PR-ENGINE-PAD-START.md`): the pin is `6b9dc96` on `native` and the pads are one
+`git apply` on top, so a fresh clone builds after that one step, and `cmake/engine.cmake` stops a configure with that
+command when the patch is missing. This branch of the app is not mergeable before that PR.
+
 **Built** in `03f8b00` on `phase1/session-core`: `Clip::loop` (default true) and `.tpset` `"loop"`, written and read
 with that default, so a set saved before the field existed loads as a loop and version 1 needs no migration. The
 launcher schedules the restart as a `Retrigger` at a frame fixed to the clip's length — a tempo change does not retime
@@ -356,13 +371,16 @@ both ways and its default for a set that has none.
 ## 24. The performance owns the clock, and the pads are a seam until the engine has a scheduled start
 
 **Decision.** A new layer, `app/perform` (`tp_perform`), owns the set, the transport and the launcher, and it is the
-only thing the window presses. The host gains a `BlockSink`: one call per device callback, after the engine has
-rendered, with the block's first frame on the host's timeline. The performance is that sink — it takes
-`transport.now()` before advancing, advances the transport, advances the launcher, and hands every event to a
-`PadOutput` as a `PadEvent` (kind, track, clip, frame, offset). `PadOutput` is where the engine's scheduled pad start
-goes (item 19): the app runs `NullPads`, which counts them, and a test runs a recorder that asserts the exact frames.
-The audio thread never touches the engine, a lock or the allocator. The events also go into a fixed 512-event ring the
-UI drains for the log, so a launch that is counted is also visible.
+only thing the window presses. The host gains a `BlockSink`: one call per device callback, before the engine renders,
+with the block's first frame on the host's timeline. The performance is that sink — it takes `transport.now()` before
+advancing, advances the transport, advances the launcher, and hands every event to a `PadOutput` as a `PadEvent`
+(kind, track, clip, frame, offset). `PadOutput` is where the engine's scheduled pad start goes (item 19): the app's own
+is `EnginePads` (`app/perform/live_pads.cpp`), which turns a launch into `thunder_live_pad_start`, a stop into
+`thunder_live_stop_track`, loads each clip's file into the engine's pad pool, and lets the host render that engine in the
+same callback (`PadRender`); a test runs a recorder
+that asserts the exact frames. Nothing on this path allocates or locks: a pad event is one command into the engine's
+ring. The events also go into a fixed 512-event ring the UI drains for the log, so a launch that is counted is also
+visible.
 
 Two smaller calls live in the same place:
 
@@ -678,3 +696,20 @@ stops there: pan, the master fader, the EQ and the sends are phase 3's, and a tr
   open one with --set". Inventing a path — the working directory, the set's name — is what a person cannot see, and
   a Save-as needs the native dialog this slice does not have (decision 26's leftover), so the honest answer is a
   refusal with a reason.
+
+## 33. The mixer band is the engine's track strips
+
+**Decision.** `EnginePads::sendMixer` runs at the top of each audio callback, reads `MixerState` and sends the engine
+what changed: per track one volume, one pan and one mute, and the master volume. The app's rules stay in `MixerState`
+(mute, solo, the crossfader's law); a crossfader side is folded into the track's volume, because the engine has no
+crossfader outside a song. This was phase 3's in decision 32; it came forward because phase 1 is not playable without it.
+
+- **The fader law is the engine's.** 224 is 0 dB, squared below it, +6 dB at the top (`MixerState::faderGain`), so a
+  fader here sounds like the same number in Thunder Plus. The linear law decision 32 pinned is gone.
+- **A change is smoothed by the engine** (its 12 ms fader law). A new engine or a new set snaps instead.
+- **A clip's own gain, and +3 dB for a mono file, are applied to its samples at load.** The engine pans a mono voice at
+  equal power, 3 dB down at the centre, and a clip should play at its file's level whether it is mono or stereo.
+- **The master stops at 0 dB** (the engine's master fader has its unity at the top).
+
+**Checked.** `tests/test_engine_pads`, `mixerIsHeard`: each control measured in the engine's output against the level it
+should give, within 1%.

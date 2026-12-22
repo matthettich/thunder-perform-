@@ -32,6 +32,16 @@ class BlockSink {
   virtual void onBlock(int64_t blockStart, int frames) = 0;
 };
 
+// A second renderer in the same callback, on the same host frames: the engine's live host, whose pads the grid starts
+// (`app/perform`, class EnginePads). It is called AFTER the test core has rendered, into the same two arrays, and ADDS
+// to them. It runs in the device callback: no allocation, no lock, no wait, no logging. Installed before start() and
+// removed with the audio stopped, like the block sink.
+class PadRender {
+ public:
+  virtual ~PadRender() = default;
+  virtual void renderPads(int64_t blockStart, int frames, float* left, float* right) = 0;
+};
+
 struct HostOptions {
   int blockFrames = 256;    // the audio callback's block (the engine's max_block)
   int sampleRate = 0;       // 0: the device's own rate
@@ -60,6 +70,11 @@ class HostCore {
   // object is about to go away; a sink that outlives the host is the caller's business.
   void setBlockSink(BlockSink* sink) { sink_.store(sink, std::memory_order_release); }
   BlockSink* blockSink() const { return sink_.load(std::memory_order_acquire); }
+
+  // The engine whose pads the grid starts (see PadRender). nullptr removes it. Call with the audio stopped when the
+  // renderer object is about to go away: the callback never waits for one that is already inside renderPads().
+  void setPadRender(PadRender* render) { padRender_.store(render, std::memory_order_release); }
+  PadRender* padRender() const { return padRender_.load(std::memory_order_acquire); }
 
   // UI thread, a UI -> host message: one JSON object with a "t" (see docs/CORE-BRIDGE.md).
   // Returns the reply line ("" when the command needs no reply). One thread (the window's) is the contract: replies
@@ -108,6 +123,7 @@ class HostCore {
   // rest on miniaudio's stop semantics (docs/ARCHITECTURE.md, "The threads"). Lock-free: asserted in host.cpp.
   std::atomic<thunder_core*> core_{nullptr};
   std::atomic<BlockSink*> sink_{nullptr};
+  std::atomic<PadRender*> padRender_{nullptr};
   std::atomic<bool> running_{false};
   // The engine's test tone: set by test.play/test.stop, cleared when the audio stops. This is what `stats` reports
   // as "playing" — not `running_`, which only says the output is open.

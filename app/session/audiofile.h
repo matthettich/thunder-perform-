@@ -1,8 +1,8 @@
 // Reading a clip's audio file, so a clip's length comes from the file instead of from a number someone typed into the
-// set. Only the header is read: the chunks' sizes, no samples and no decode. Phase 1 plays a clip unwarped, so the
-// launcher needs the file's own frame count and rate (decision 23's loop length, the gate's bar), and the engine's
-// decode arrives with the engine's scheduled pad start (decision 19). A file this refuses is refused at import time,
-// on the thread that chooses the file, never on the audio thread.
+// set. The header is read for a clip's import (the chunks' sizes, no samples), and the samples are read when the
+// performance gives a clip to the engine's pad pool (readAudioSamples, decision 19). Phase 1 plays a clip unwarped, so
+// the launcher needs the file's own frame count and rate (decision 23's loop length, the gate's bar). Nothing here
+// runs on the audio thread: a clip's file is read on the thread that imports it or loads the set.
 //
 // A set stores a clip's file as `audio`, relative to the set's media folder (`media/<name>.wav`, decision 25);
 // importClipAudio() keeps that shape. Nothing is copied: the set points at the file where it is.
@@ -11,6 +11,7 @@
 
 #include <cstdint>
 #include <string>
+#include <vector>
 
 #include "session.h"
 
@@ -25,6 +26,7 @@ struct AudioFileInfo {
   int channels = 0;
   int bits = 0;
   bool floatSamples = false;
+  int64_t dataOffset = 0;   // where the first sample is in the file (the data chunk's body)
 
   double seconds() const { return rate > 0 ? (double)frames / (double)rate : 0.0; }
 };
@@ -34,6 +36,15 @@ struct AudioFileInfo {
 // a streamed file that never wrote its data size, a file cut short, and a data chunk that is not whole frames — each
 // with a reason, so the UI can say why a file did not import.
 bool readAudioFileInfo(const std::string& path, AudioFileInfo* out, std::string* error = nullptr);
+
+// The clip's samples, the way the engine's pad takes them: `left` gets `frames` samples and `right` gets `frames` (it
+// stays empty for a mono file), both scaled to -1 .. 1. The pad carries the file's own rate (info.rate), so the engine
+// does the rate conversion, exactly as it does for a Thunder Plus pad. A file with more than two channels keeps its
+// first two. A file the header refuses is refused here too, and one that ends before its frames do is refused with a
+// reason; a failed read leaves `left` and `right` as they were. Allocation is the file's size: a bad_alloc is a false
+// answer, not a crash.
+bool readAudioSamples(const std::string& path, std::vector<float>* left, std::vector<float>* right,
+                      AudioFileInfo* info = nullptr, std::string* error = nullptr);
 
 // The folder a .tpset lives in: `setFolderFor("/sets/night/show.tpset")` is `/sets/night`, forward slashes. This is
 // what a set's stored audio paths are relative to. A path with no folder part answers "" (the set sits next to where

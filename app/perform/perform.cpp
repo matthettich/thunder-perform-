@@ -3,6 +3,8 @@
 // per block and the one place an event becomes an engine pad start.
 #include "perform.h"
 
+#include "audiofile.h"   // setFolderFor: a stored clip path resolves against the set's folder
+
 namespace tp {
 namespace perform {
 namespace {
@@ -13,9 +15,12 @@ static_assert((Perform::kPadRing & kRingMask) == 0, "the pad ring must be a powe
 }  // namespace
 
 Perform::Perform(HostCore& host, session::Set set, PadOutput* pads)
-    : host_(host), transport_(), launcher_(set), wantedBpm_(set.bpm) {
+    : host_(host), transport_(), launcher_(set), enginePads_(host), wantedBpm_(set.bpm) {
+  // The app's pad output is the engine (decision 19): a launch starts a pad on its frame. A shell or a test may hand
+  // over another one instead (the tests' recorder), and the engine is then never made.
   if (pads) pads_ = pads;
-  else pads_ = &nullPads_;
+  else pads_ = &enginePads_;
+  enginePads_.setMixer(&mixer_);   // the mixer band's faders are the engine's strips
   // A rate and a tempo to be usable before the first block; play() anchors the clock to the device's real rate.
   transport_.init(48000, set.bpm);
   mixer_.load(launcher_.set());   // the launcher holds the copy: the mixer takes the set's own fader positions
@@ -43,6 +48,10 @@ bool Perform::setSet(const session::Set& set, std::string* error) {
   mixer_.load(set);   // the new set's fader positions: its file is the truth a swap brings in
   wantedBpm_ = set.bpm;
   transport_.init(rate, set.bpm);   // the grid starts again from zero: a new set is a new performance
+  // The new set's clips go into the engine with the audio stopped, so the set is ready before its first block (and an
+  // import is audible as soon as the grid restarts). With no engine yet it waits for play() to open one.
+  padsStale_ = true;
+  loadEnginePads();
   if (!wasRunning) return true;
   if (!host_.start(error)) return false;
   syncClock(set.bpm);   // the rate the device actually opened at, and a frame zero the host's frames() agree with
@@ -52,7 +61,16 @@ bool Perform::setSet(const session::Set& set, std::string* error) {
 bool Perform::loadSet(const std::string& path, std::string* error) {
   session::Set loaded;
   if (!session::loadSet(path, &loaded, error)) return false;
+  // The set's own folder is what its stored audio paths resolve against, and the clips load into the engine from it.
+  mediaFolder_ = session::setFolderFor(path);
   return setSet(loaded, error);
+}
+
+void Perform::setFolder(std::string folder) {
+  mediaFolder_ = std::move(folder);
+  padsStale_ = true;   // the clips may resolve to different files now
+  // The set's clips are read against the new folder: with the audio playing they must be adopted before a launch.
+  if (loadEnginePads() && host_.running()) enginePads_.waitPadsAdopted();
 }
 
 bool Perform::saveSet(const std::string& path, std::string* error) const {
@@ -67,8 +85,36 @@ bool Perform::saveSet(const std::string& path, std::string* error) const {
 // ---- transport -----------------------------------------------------------------------------------------------------
 
 void Perform::syncClock(double bpm) {
-  transport_.init(host_.sampleRate() > 0 ? host_.sampleRate() : 48000, bpm);
+  const int rate = host_.sampleRate() > 0 ? host_.sampleRate() : 48000;
+  transport_.init(rate, bpm);
+  // The engine the pads start on, at the device's rate. A refusal is counted by the pad output itself, never fatal:
+  // the grid keeps its clock and the launches stay silent.
+  if (pads_ == &enginePads_) {
+    std::string why;
+    if (!enginePads_.open(rate, &why)) {
+      // The engine is made at one rate, and a resume that skipped hostStopped() is how it can differ: say why the pads
+      // cannot reach this rate, and load the clips as soon as it does.
+      padsStale_ = true;
+      padError_ = why.empty() ? "the pad engine did not open" : why;
+    }
+  }
+  const bool published = loadEnginePads();   // the first play opens the engine: the set's clips go in with it
   clockReady_.store(true, std::memory_order_release);
+  // The pads went in with the clock anchored, so the audio side adopts them while the sink advances the transport: the
+  // grid's first launch is then after the adoption (see waitPadsAdopted) and the two timelines stay one timeline.
+  if (published && host_.running()) enginePads_.waitPadsAdopted();
+}
+
+bool Perform::loadEnginePads() {
+  // Once per set and per engine: the engine's pads are staged on the control side and adopted as one snapshot, so this
+  // can run with the audio playing (the first play opens the engine before it gets here). True when it published them,
+  // which is when the caller must wait for the adoption before a launch can be queued (waitPadsAdopted).
+  if (!padsStale_ || pads_ != &enginePads_ || !enginePads_.ready()) return false;
+  padsStale_ = false;
+  std::string why;
+  if (enginePads_.loadPads(launcher_.set(), mediaFolder_, &why)) padError_.clear();
+  else padError_ = why.empty() ? "a clip's audio did not load" : why;
+  return true;
 }
 
 bool Perform::play(std::string* error) {
@@ -89,7 +135,10 @@ void Perform::stop() {
 }
 
 void Perform::anchorClock(int sampleRate, double bpm) {
-  transport_.init(sampleRate > 0 ? sampleRate : 48000, bpm);
+  const int rate = sampleRate > 0 ? sampleRate : 48000;
+  transport_.init(rate, bpm);
+  if (pads_ == &enginePads_) enginePads_.open(rate);
+  loadEnginePads();
   wantedBpm_ = transport_.bpm();
   clockReady_.store(true, std::memory_order_release);
   transport_.start();
@@ -98,6 +147,13 @@ void Perform::anchorClock(int sampleRate, double bpm) {
 void Perform::hostStopped() {
   clockReady_.store(false, std::memory_order_release);
   pads_->allPadsStopped();
+  // The device may come back at another rate and the engine cannot change its own (open() refuses): with the audio
+  // stopped here, the engine is freed and the next play makes it again at whatever rate the device has, with the set's
+  // clips loaded. A pause that keeps the engine would play the pads at the old rate.
+  if (pads_ == &enginePads_) {
+    enginePads_.close();
+    padsStale_ = true;
+  }
 }
 
 void Perform::setBpm(double bpm) {
@@ -116,6 +172,15 @@ int64_t Perform::press(int track, int scene, std::string* error) {
   const session::Cell cell = set.cell(track, scene);
   if (cell.kind == session::CellKind::Empty) {
     if (error) *error = "that cell is empty";
+    return -1;
+  }
+  // A clip's index is its pad in the engine, which has kEnginePads of them. A press on a later clip would launch it
+  // into silence: refuse it with the reason (the same one loadEnginePads() records for the whole set).
+  if (cell.kind == session::CellKind::Clip && (cell.clip < 0 || cell.clip >= kEnginePads)) {
+    if (error) {
+      *error = "that clip is number " + std::to_string(cell.clip) + ": the engine has only " +
+               std::to_string(kEnginePads) + " pads, so it cannot be heard";
+    }
     return -1;
   }
   // A press on a cell is a press on the clock: a grid whose pads wait for a separate play button feels broken, and
@@ -155,9 +220,18 @@ void Perform::advanceBlock(int64_t blockStart, int frames) {
     frameMismatches_.fetch_add(1, std::memory_order_relaxed);
     if (blockStart < now.frame) {
       const bool wasPlaying = transport_.playing();
-      syncClock(wantedBpm_);                                 // the transport starts again at frame 0
+      // Only the clock: this is the audio thread, and syncClock() opens the engine and reads files. The rate is the
+      // transport's own (a device that came back at another rate goes through hostStopped() or setSet()).
+      transport_.init(now.sampleRate, transport_.bpm());       // the transport starts again at frame 0
       if (blockStart > 0) transport_.advance(blockStart);     // and catches up to where the host already is
       if (wasPlaying) transport_.start();                     // the grid restarts with it, from its own zero
+      now = transport_.now();
+    } else {
+      // The clock is BEHIND the host: the device rendered blocks before the clock was anchored (the first play opens
+      // the engine, which takes a moment; a device that resumed without hostStopped() looks the same). Catch the
+      // transport up to the block's frame — from this block on the two are one number again, so a launch's frame names
+      // its host frame. Without it, every launch after a first play would name a frame the engine has already passed.
+      transport_.advance(blockStart - now.frame);
       now = transport_.now();
     }
   }

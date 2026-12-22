@@ -196,6 +196,7 @@ class Ui {
   int selectedScene_ = -1;
   char importPath_[512] = "";   // the footer's path field, kept between frames
   Box saveBox_;                  // the footer's SAVE button, as of the last frame()
+  std::string padErrorSaid_;    // the engine's pad error the log has already said ("" = none yet)
   std::string fileCheckFor_;    // the stored path the footer's file check last ran on ("" = never)
   int fileCheckState_ = 0;      // 0 = not checked, 1 = the file is there, 2 = it is gone
   bool tonePlaying_ = false;

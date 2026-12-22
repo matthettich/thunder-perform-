@@ -249,6 +249,7 @@ void shutdown() {
 
 Ui::Ui(HostCore& host, session::Set set, std::string setFolder)
     : host_(host), perform_(host, std::move(set)), setFolder_(std::move(setFolder)) {
+  perform_.setFolder(setFolder_);   // the set's clips resolve their files against it, and load into the engine from it
   lastMeter_ = nowSeconds();
   bpm_ = perform_.bpm();
   note(perform_.playing() ? "grid: running" : "grid: press a pad or PLAY");
@@ -557,6 +558,13 @@ void Ui::pump() {
 
 void Ui::frame() {
   pump();
+
+  // What the engine's pad pool refused (a clip with no file, a clip past its 256 pads): said once, in the log, where
+  // the launch lines are. A launch on such a clip is refused at the press, so this is the same story, earlier.
+  if (perform_.padError() != padErrorSaid_) {
+    padErrorSaid_ = perform_.padError();
+    if (!padErrorSaid_.empty()) note("pad: " + padErrorSaid_);
+  }
 
   ImGuiIO& io = ImGui::GetIO();
   ImGui::SetNextWindowPos(ImVec2(0, 0));
