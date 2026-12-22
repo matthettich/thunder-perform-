@@ -409,8 +409,41 @@ int main() {
     frame(imp);
     in.AddMouseButtonEvent(0, false);
     frame(imp);
-    check(!imp.importSelected((dir / "media" / "loop.wav").string(), &why),
-          "a picked pad with no clip holds no import either");
+    check(imp.importSelected((dir / "media" / "loop.wav").string(), &why),
+          "an empty pad takes a file as a new clip" + (why.empty() ? std::string() : ": " + why));
+    {
+      const tp::session::Set& s = imp.perform().set();
+      const tp::session::Clip* made = s.clip(s.clipAt(1, 1));
+      check(made && made->name == "loop" && made->frames == 24000, "named after its file, with its length");
+      auto press = [&](const tp::ui::Ui::Box& box) {
+        in.AddMousePosEvent((box.min.x + box.max.x) * 0.5f, (box.min.y + box.max.y) * 0.5f);
+        frame(imp);
+        in.AddMouseButtonEvent(0, true);
+        frame(imp);
+        in.AddMouseButtonEvent(0, false);
+        frame(imp);
+      };
+      imp.perform().hostStopped();   // this Ui's clock was the test's own so far: from here the device drives it
+      check(imp.perform().press(0, 0) >= 0, "a clip is launched");
+      for (int i = 0; i < 1200 && !imp.perform().trackPlaying(0); i++) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        frame(imp);
+      }
+      check(imp.perform().trackPlaying(0), "and plays");
+      const int64_t before = host.frames();
+      press(imp.editBox());
+      press(imp.cellBox(1, 1));
+      check(!imp.perform().trackQueued(1) && !imp.perform().trackPlaying(1), "with EDIT on, a pad press picks and does not launch");
+      press(imp.loopBox());
+      check(made && !imp.perform().set().clip(imp.perform().set().clipAt(1, 1))->loop, "and LOOP in the panel changes that clip");
+      check(imp.resizeGrid(5, 5, &why) && imp.perform().set().trackCount() == 5, "the grid grows");
+      check(imp.perform().mixer().trackCount() == 5, "with a mixer strip for the new track");
+      check(imp.clearSelected(&why) && imp.perform().set().cell(1, 1).kind == tp::session::CellKind::Empty, "CLEAR empties the pad");
+      check(host.running() && host.frames() >= before && imp.perform().trackPlaying(0),
+            "and through every edit the audio ran and the first clip played on");
+      press(imp.editBox());
+      imp.perform().stop();
+    }
 
     // ---- the shell's file dialog and SAVE (decision 28): an import is not lost when the app restarts
     {

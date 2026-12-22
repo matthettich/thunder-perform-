@@ -20,6 +20,7 @@
 #define TP_UI_H
 
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -113,11 +114,15 @@ class Ui {
   // will not load; the set that was open stays open.
   bool loadSet(const std::string& path, std::string* error = nullptr);
   const std::string& setFolder() const { return setFolder_; }
-  // The footer's IMPORT: `path` into the clip on the pad picked last (a pad press selects it). The import runs on a
-  // copy of the set, which the performance then adopts (setSet: the audio stops, the grid restarts) — the launcher
-  // reads the set on the audio thread, so the swap is the safe way to change a clip. The reason is in error() on
+  // The footer's IMPORT: `path` into the clip on the pad picked last (a pad press selects it). An empty pad
+  // gets a new clip named after the file. The audio goes on playing. The reason is in error() on
   // failure. This is the same call the footer's button and Enter key make.
   bool importSelected(const std::string& path, std::string* error = nullptr);
+  // Every change a person makes to the open set goes through here: `change` works on a copy, which the performance
+  // adopts while it plays (Perform::editSet). `what` starts the log line of a refusal.
+  bool edit(const std::function<bool(session::Set*, std::string*)>& change, const char* what, std::string* error = nullptr);
+  bool clearSelected(std::string* error = nullptr);   // empties the picked pad; a clip that plays there stops
+  bool resizeGrid(int tracks, int scenes, std::string* error = nullptr);   // refuses to drop a track or scene with clips
   const std::vector<std::string>& log() const { return log_; }
 
   // The shell's file dialog (see FileChooser), installed once before the first frame. `user` is handed back unchanged
@@ -163,6 +168,8 @@ class Ui {
   Box mixBox(int track, MixControl which) const;
   // Where the footer's SAVE button was drawn (the file the open set came from, written with the faders).
   Box saveBox() const { return saveBox_; }
+  Box editBox() const { return editBox_; }   // the grid's EDIT button
+  Box loopBox() const { return loopBox_; }   // the clip panel's LOOP
 
   void pump();    // host events, pad events and the meter; frame() calls it first, the tests call it themselves
   void frame();   // one frame of the whole window
@@ -195,6 +202,10 @@ class Ui {
   int selectedTrack_ = -1;      // the pad picked last (a press selects it): the footer imports into its clip
   int selectedScene_ = -1;
   char importPath_[512] = "";   // the footer's path field, kept between frames
+  bool editing_ = false;        // EDIT is on: a pad press picks and does not launch
+  float gainDb_ = 0.0f;         // the gain slider while it is dragged
+  bool gainHeld_ = false;
+  Box editBox_, loopBox_;
   Box saveBox_;                  // the footer's SAVE button, as of the last frame()
   std::string padErrorSaid_;    // the engine's pad error the log has already said ("" = none yet)
   std::string fileCheckFor_;    // the stored path the footer's file check last ran on ("" = never)

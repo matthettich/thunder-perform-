@@ -10,6 +10,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstring>
+#include <filesystem>
 #include <thread>
 
 #include "audiofile.h"
@@ -23,6 +24,21 @@ namespace {
 // The longest the control thread waits for the audio side to adopt a pads publish (waitPadsAdopted). Two quanta at
 // 48 kHz are 5.3 ms; this leaves room for a device with a large block.
 constexpr int kAdoptWaitMs = 10;
+
+#if defined(__ANDROID__)
+constexpr uint64_t kPadBytes = 768ull << 20;    // about 35 minutes of stereo at 48 kHz
+#else
+constexpr uint64_t kPadBytes = 2047ull << 20;   // the engine's ceiling is 2 GB
+#endif
+
+// What a pad is made from, so an edit does not read every file again: the file as it is on disk and the gain.
+std::string padKey(const std::string& path, double gainDb) {
+  std::error_code ec;
+  const auto size = std::filesystem::file_size(path, ec);
+  if (ec) return std::string();
+  const auto when = std::filesystem::last_write_time(path, ec).time_since_epoch().count();
+  return path + "|" + std::to_string((unsigned long long)size) + "|" + std::to_string((long long)when) + "|" + std::to_string(gainDb);
+}
 
 constexpr double kPadRootNote = 48.0;   // the note that plays a pad as recorded (live.h, thunder_live_note_on)
 constexpr double kNoEndSecs = 3600.0;   // a legato start in a pad whose length is not known: it runs to the pad's end
@@ -48,6 +64,8 @@ bool EnginePads::open(int sampleRate, std::string* error) {
   o.size = (uint32_t)sizeof o;
   o.sample_rate = (double)rate;
   o.max_block = kMaxBlock;
+  // Room for a whole set's samples (32-bit float in memory): the engine's own default is a phone song's.
+  o.max_pad_bytes = kPadBytes;
   o.flags = 0;   // no MIDI, no effects and no master chain: a pad start needs the pads and the voices only
   char why[256];
   why[0] = 0;
@@ -60,6 +78,7 @@ bool EnginePads::open(int sampleRate, std::string* error) {
   left_.assign((size_t)kMaxBlock, 0.0f);
   right_.assign((size_t)kMaxBlock, 0.0f);
   std::memset(hasAudio_, 0, sizeof hasAudio_);
+  for (std::string& key : padKey_) key.clear();
   for (auto& n : padFrames_) n.store(0, std::memory_order_relaxed);
   loaded_ = 0;
   for (SentStrip& s : sent_) s = SentStrip();
@@ -80,6 +99,7 @@ void EnginePads::close() {
   right_.clear();
   // The engine took its pads with it: the next open() has an empty pool, so loadPads() starts from nothing.
   std::memset(hasAudio_, 0, sizeof hasAudio_);
+  for (std::string& key : padKey_) key.clear();
   loaded_ = 0;
 }
 
@@ -107,6 +127,7 @@ bool EnginePads::loadPads(const session::Set& set, const std::string& setFolder,
     if (!hasAudio_[i]) continue;
     thunder_live_pad_set(L, i, nullptr, nullptr, 0, 1.0);
     hasAudio_[i] = false;
+    padKey_[i].clear();
   }
   // A clip past the engine's 256 pads cannot be heard at all: say which one, rather than loading the ones before it and
   // leaving that clip to launch into silence.
@@ -122,10 +143,17 @@ bool EnginePads::loadPads(const session::Set& set, const std::string& setFolder,
       if (hasAudio_[i]) {
         thunder_live_pad_set(L, i, nullptr, nullptr, 0, 1.0);
         hasAudio_[i] = false;
+        padKey_[i].clear();
       }
       continue;
     }
     const std::string path = session::resolveSetPath(setFolder, clip.audio);
+    const std::string key = padKey(path, clip.gainDb);
+    if (hasAudio_[i] && !key.empty() && key == padKey_[i]) {   // already this file at this gain
+      padFrames_[i].store(clip.lengthFrames(rate_), std::memory_order_relaxed);
+      loaded_++;
+      continue;
+    }
     std::vector<float> left, right;
     session::AudioFileInfo info;
     std::string why;
@@ -149,12 +177,17 @@ bool EnginePads::loadPads(const session::Set& set, const std::string& setFolder,
     }
     padFrames_[i].store(clip.lengthFrames(rate_), std::memory_order_relaxed);
     hasAudio_[i] = true;
+    padKey_[i] = key;
     loaded_++;
   }
   // One snapshot for the whole set: the audio side adopts it at the top of a quantum, so nothing half-loaded is heard.
   const int rc = thunder_live_pads_publish(L);
   if (rc != THUNDER_LIVE_OK) fail("the engine refused the pads snapshot (" + std::to_string(rc) + ")");
   return ok;
+}
+
+void EnginePads::collect() {
+  if (live_) thunder_live_collect(live_);
 }
 
 void EnginePads::waitPadsAdopted() {

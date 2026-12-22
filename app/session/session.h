@@ -116,6 +116,13 @@ struct Set {
   const Clip* clip(int index) const;
   Clip* clip(int index);
 
+  // The grid at another size, every cell that still fits where it was. New tracks and scenes get default names.
+  void resizeGrid(int trackCount, int sceneCount);
+  bool clipInUse(int index) const;   // some cell holds it
+  // A copy without the clips no cell holds (a cleared cell leaves its clip behind, because a clip's index must not
+  // change while the set plays). For the file.
+  Set compacted() const;
+
   // The quantize a clip launches with: its own, or the set's when it inherits.
   Quantize effectiveQuantize(int clipIndex) const;
 };

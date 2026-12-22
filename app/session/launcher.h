@@ -68,11 +68,21 @@ class Launcher {
 
   Launcher();
   explicit Launcher(const Set& set);
+  ~Launcher();
+  Launcher(const Launcher&) = delete;
+  Launcher& operator=(const Launcher&) = delete;
 
   // A copy, so a loaded or edited set can be handed over at any time. Queued launches, playing tracks and any press
   // still waiting in the queue are cleared: a new set is a new performance. Control thread, with the audio thread
   // stopped (the host stops the device first).
   void setSet(const Set& set);
+  // An EDIT of the open set while it plays: the audio thread adopts it at the top of its next block, before it takes any
+  // press made after this call, and what is playing or queued goes on. A clip's index is its identity, so an edit may
+  // change clips and add new ones but must not renumber them. A playing track the edit removed is stopped; a playing
+  // clip follows its new loop flag, and its new length from its next restart. The pressing thread's call. It allocates
+  // and frees here, never on the audio thread.
+  void updateSet(const Set& set);
+  // The pressing thread's copy: what the grid draws. The audio thread reads its own (`live_`).
   const Set& set() const { return set_; }
 
   void reset();
@@ -108,6 +118,9 @@ class Launcher {
   bool playing(int track) const;
   int playingClip(int track) const;   // -1 when the track is silent
   int64_t playingSince(int track) const;
+  // The frame the playing clip's first sample falls on (before playingSince() after a legato launch), so a clip's
+  // position is `now - playingOrigin()`. -1 when the track is silent.
+  int64_t playingOrigin(int track) const;
   // True when the track has a change waiting: in the queue (a press the audio thread has not drained) or in the
   // scheduler (queued for a boundary). A release answers "not queued" at once: it cannot be undone.
   bool queued(int track) const;
@@ -122,15 +135,17 @@ class Launcher {
     int64_t atFrame = 0;
     int clip = -1;
     bool retrigger = false;   // a repeat's next re-trigger, not a fresh press: the event is a Retrigger
-    // A loop's next restart (decision 23), not a press: it is anchored to the clip's own length in frames, so a tempo
-    // change never retimes it and a transport restart never clears it, and it is not reported as a queued press.
-    bool loopRestart = false;
   };
   struct Playing {
     bool active = false;
     int clip = -1;
-    int64_t startFrame = 0;
-    int64_t endFrame = 0;   // 0: no known end (no audio)
+    int64_t startFrame = 0;    // the frame this pass sounded from
+    int64_t originFrame = 0;   // where the clip's first sample falls: startFrame less a legato launch's offset
+    int64_t endFrame = 0;      // a one-shot's end; 0: none known, or the clip loops
+    // The frame a looping clip restarts on (decision 23), -1 when it does not. It is kept apart from the track's queue:
+    // a clip waiting for its line must not take the loop away from the one still playing. It is anchored to the clip's
+    // own length in frames, so a tempo change never moves it.
+    int64_t loopAt = -1;
   };
 
   // One press, as the UI understood it when it made it. The audio thread resolves it again against the authoritative
@@ -151,6 +166,7 @@ class Launcher {
   struct View {
     std::atomic<int> playingClip{-1};
     std::atomic<int64_t> playingSince{-1};
+    std::atomic<int64_t> playingOrigin{-1};
     std::atomic<bool> queuedActive{false};
     std::atomic<bool> queuedStop{false};
     std::atomic<int> queuedClip{-1};
@@ -168,7 +184,8 @@ class Launcher {
   static size_t threadKey();
 
   // The audio thread.
-  void drain();
+  void adopt(int64_t frame);   // takes an updateSet() that is waiting; a removed track's stop is reported at `frame`
+  void drain(uint32_t tail);
   void publish();
   void applyLaunch(int track, int scene, const TimePoint& now, bool press);
   void queueClip(int track, int index, const TimePoint& now, bool press);
@@ -177,8 +194,8 @@ class Launcher {
   void applyRelease(int track, const TimePoint& now);
 
   bool trackOk(int track) const;
-  double gridFor(int clip) const;                 // the clip's quantize, in beats (0 = none)
-  double boundaryFor(int clip, double beat) const;
+  static double gridFor(const Set& set, int clip);   // the clip's quantize, in beats (0 = none)
+  static double boundaryFor(const Set& set, int clip, double beat);
   int64_t frameFor(const TimePoint& now, double beat) const;
 
   // The UI's view of whether a press on this clip would stop it (Toggle) rather than launch it.
@@ -186,11 +203,15 @@ class Launcher {
   bool queuedIsStop(int track) const;
   bool pushEvent(const Event& e);   // false when this block's buffer is full
 
-  Set set_;
-  std::vector<Pending> pending_;
-  std::vector<Playing> playing_;
-  std::vector<bool> held_;
-  std::vector<Playing> before_;   // playing_ as it was at the top of this block: the one-shot end pass needs it
+  Set set_;                         // the pressing thread's
+  Set* live_ = nullptr;             // the audio thread's own copy (never null)
+  std::atomic<Set*> incoming_{nullptr};   // an edit waiting for the audio thread
+  std::atomic<Set*> retired_{nullptr};    // the copy it gave back, freed by the next updateSet()
+  // Fixed arrays: a set that grows while it plays must not allocate here.
+  Pending pending_[kMaxTracks];
+  Playing playing_[kMaxTracks];
+  bool held_[kMaxTracks] = {};
+  Playing before_[kMaxTracks];      // playing_ as it was at the top of this block: the one-shot end pass needs it
   Event events_[kMaxEvents];
   int eventCount_ = 0;
   TimePoint last_;        // the clock advance() last saw: a tempo change is read against it

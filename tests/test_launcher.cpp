@@ -272,6 +272,129 @@ int main() {
     check(anyAt(ev, 96000, EventKind::Retrigger, 6, cl), "at 60 BPM the loop still restarts at frame 96000");
   }
 
+  // ---- a loop goes on while another change waits for its line: a one-bar loop, with a stop four bars away
+  {
+    Rig r;
+    r.set.quantize = Quantize::Bar4;
+    tp::session::Clip bar;
+    bar.frames = 96000;   // one bar at 120 BPM
+    const int c1 = r.set.addClip(0, 0, bar);
+    tp::session::Clip next = bar;
+    const int c2 = r.set.addClip(0, 1, next);
+    r.ready();
+    r.launcher.requestLaunch(0, 0, r.t);
+    r.runTo(48000);
+    r.launcher.requestLaunch(0, 1, r.t);   // queued for bar 5
+    auto ev = r.runTo(384000 + 128);
+    check(anyAt(ev, 96000, EventKind::Retrigger, 0, c1) && anyAt(ev, 192000, EventKind::Retrigger, 0, c1) &&
+              anyAt(ev, 288000, EventKind::Retrigger, 0, c1),
+          "a loop keeps restarting while the next clip waits for its line");
+    check(anyAt(ev, 384000, EventKind::Launch, 0, c2) && !anyAt(ev, 384000, EventKind::Retrigger, 0, c1),
+          "and on that line the new clip takes over, with no restart of the old one");
+    r.launcher.requestStop(0, r.t);
+    ev = r.runTo(768000 + 128);
+    check(anyAt(ev, 672000, EventKind::Retrigger, 0, c2) && anyAt(ev, 768000, EventKind::Stop, 0, -1),
+          "and it loops up to a queued stop as well");
+  }
+
+  // ---- legato after legato: the third clip takes the real position, not the time since the second one's launch
+  {
+    Rig r;
+    r.set.quantize = Quantize::Quarter;
+    tp::session::Clip lg;
+    lg.frames = 192000;
+    lg.legato = true;
+    r.set.addClip(0, 0, lg);
+    r.set.addClip(0, 1, lg);
+    const int third = r.set.addClip(0, 2, lg);
+    r.ready();
+    r.launcher.requestLaunch(0, 0, r.t);
+    r.runTo(20000);
+    r.launcher.requestLaunch(0, 1, r.t);   // lands at 24000, 24000 in
+    r.runTo(70000);
+    r.launcher.requestLaunch(0, 2, r.t);   // lands at 72000
+    auto ev = r.runTo(192000 + 128);
+    bool position = false;
+    for (const auto& e : ev) position |= e.kind == EventKind::Launch && e.clip == third && e.frame == 72000 && e.offset == 72000;
+    check(position, "a chain of legato launches keeps the position (72000 frames in at frame 72000)");
+    check(anyAt(ev, 192000, EventKind::Retrigger, 0, third), "and the loop still closes where the first clip's would have");
+  }
+
+  // ---- an edit while it plays: what sounds goes on, a new clip can be launched at once, a removed track stops
+  {
+    Rig r;
+    r.set.reset(3, 2);
+    r.set.quantize = Quantize::None;
+    tp::session::Clip bar;
+    bar.frames = 96000;
+    const int c1 = r.set.addClip(0, 0, bar);
+    const int c3 = r.set.addClip(2, 0, bar);
+    r.ready();
+    r.launcher.requestLaunch(0, 0, r.t);
+    r.launcher.requestLaunch(2, 0, r.t);
+    r.runTo(48000);
+    Set edited = r.launcher.set();
+    const int fresh = edited.addClip(1, 1, bar);
+    r.launcher.updateSet(edited);
+    check(r.launcher.requestLaunch(1, 1, r.t) >= 0, "a clip added by an edit can be pressed before the next block");
+    auto ev = r.runTo(96000 + 128);
+    check(anyAt(ev, 48000, EventKind::Launch, 1, fresh), "and it launches");
+    check(anyAt(ev, 96000, EventKind::Retrigger, 0, c1) && anyAt(ev, 96000, EventKind::Retrigger, 2, c3),
+          "while the clips that were playing loop on");
+    edited = r.launcher.set();
+    edited.clip(c1)->loop = false;
+    r.launcher.updateSet(edited);
+    ev = r.runTo(192000 + 128);
+    check(anyAt(ev, 192000, EventKind::Stop, 0, -1), "a clip whose loop is turned off plays to its end and stops");
+    Set fewer = r.launcher.set();
+    fewer.tracks.resize(2);
+    fewer.cells.resize(4);   // tracks x scenes, a row per track
+    const int64_t at = r.t.frame;
+    r.launcher.updateSet(fewer);
+    ev = r.runTo(at + 1024);
+    check(anyAt(ev, at, EventKind::Stop, 2, -1), "a playing track that the edit removed is stopped");
+  }
+
+  // ---- a finger that lands while the callback is between reading the clock and draining: its press is stamped one block
+  // ahead of the block that takes it, and that must not look like a restarted transport (which drops every queue)
+  {
+    Rig r;
+    tp::session::Clip bar;
+    bar.frames = 96000;
+    const int c0 = r.set.addClip(0, 0, bar);
+    const int c1 = r.set.addClip(1, 0, bar);
+    r.ready();
+    r.runTo(48000);
+    r.launcher.requestLaunch(0, 0, r.t);
+    r.block();
+    TimePoint ahead = r.t;
+    ahead.frame += 128;
+    ahead.beat += 128.0 / 24000.0;
+    r.launcher.requestLaunch(1, 0, ahead);
+    auto ev = r.runTo(96000 + 128);
+    check(anyAt(ev, 96000, EventKind::Launch, 0, c0), "a press from inside the callback's own window leaves the other queues alone");
+    check(anyAt(ev, 96000, EventKind::Launch, 1, c1), "and lands on its own line");
+  }
+
+  // ---- STOP: nothing is heard, so nothing is shown playing and the next PLAY starts empty
+  {
+    Rig r;
+    tp::session::Clip bar;
+    bar.frames = 96000;
+    r.set.addClip(0, 0, bar);
+    r.ready();
+    r.launcher.requestLaunch(0, 0, r.t);
+    r.runTo(10000);
+    check(r.launcher.playing(0) && r.launcher.playingOrigin(0) == 0, "the clip plays from its first sample");
+    r.t.playing = false;
+    r.block();
+    check(!r.launcher.playing(0), "after STOP the grid shows nothing playing");
+    r.t.playing = true;
+    r.t.beat = 0.0;
+    auto ev = r.runTo(r.t.frame + 200000);
+    check(ev.empty(), "and PLAY does not bring the old clip back by itself");
+  }
+
   // ---- loop off: the clip plays once and reports its Stop at its end
   {
     Rig r;

@@ -1,6 +1,12 @@
 # The app's own tests, next to the code they cover (plan section 0). Each is a small program; ctest runs them.
 find_package(Threads REQUIRED)
 
+# test_ui keeps nine windows (65 KB each, with everything they own) in one function. Windows gives a program 1 MB of
+# stack where the others give 8, and that is the difference between a pass and a crash there.
+if(MSVC)
+  add_link_options(/STACK:8388608)
+endif()
+
 function(tp_test name)
   add_executable(${name} ${name}.cpp)
   target_link_libraries(${name} PRIVATE tp_host Threads::Threads)   # TP_ENGINE_PIN comes from tp_host

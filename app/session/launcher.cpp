@@ -37,21 +37,72 @@ int eventOrder(Launcher::EventKind k) {
 
 Launcher::Launcher() {
   set_.reset();
+  live_ = new Set(set_);
   reset();
 }
 
-Launcher::Launcher(const Set& set) : set_(set) { reset(); }
+Launcher::Launcher(const Set& set) : set_(set), live_(new Set(set)) { reset(); }
+
+Launcher::~Launcher() {
+  delete incoming_.exchange(nullptr, std::memory_order_acquire);
+  delete retired_.exchange(nullptr, std::memory_order_acquire);
+  delete live_;
+}
 
 void Launcher::setSet(const Set& set) {
   set_ = set;
+  delete incoming_.exchange(nullptr, std::memory_order_acquire);   // an edit of the old set
+  *live_ = set;                                                     // the audio thread is stopped (see the header)
   reset();
 }
 
+void Launcher::updateSet(const Set& set) {
+  set_ = set;
+  // Freed first, so the audio thread always finds the slot empty when it hands its old copy back.
+  delete retired_.exchange(nullptr, std::memory_order_acquire);
+  delete incoming_.exchange(new Set(set), std::memory_order_acq_rel);   // an edit the audio thread never took
+}
+
+void Launcher::adopt(int64_t frame) {
+  Set* next = incoming_.exchange(nullptr, std::memory_order_acquire);
+  if (!next) return;
+  const int before = std::min(live_->trackCount(), kMaxTracks);
+  Set* old = live_;
+  live_ = next;
+  retired_.store(old, std::memory_order_release);
+  const int now = std::min(live_->trackCount(), kMaxTracks);
+  for (int t = now; t < before; t++) {   // a removed track: whatever it plays stops, whatever it had queued is gone
+    if (playing_[t].active) {
+      Event e;
+      e.kind = EventKind::Stop;
+      e.track = t;
+      e.frame = frame;
+      pushEvent(e);
+    }
+    playing_[t] = Playing();
+    pending_[t] = Pending();
+    held_[t] = false;
+  }
+  for (int t = 0; t < now; t++) {   // a playing clip takes its new loop flag at the end it is already heading for
+    Playing& p = playing_[t];
+    const Clip* clip = p.active ? live_->clip(p.clip) : nullptr;
+    if (!clip) continue;
+    if (clip->loop && p.endFrame > 0) {
+      p.loopAt = p.endFrame;
+      p.endFrame = 0;
+    } else if (!clip->loop && p.loopAt >= 0) {
+      p.endFrame = p.loopAt;
+      p.loopAt = -1;
+    }
+  }
+}
+
 void Launcher::reset() {
-  pending_.assign((size_t)set_.trackCount(), Pending());
-  playing_.assign((size_t)set_.trackCount(), Playing());
-  held_.assign((size_t)set_.trackCount(), false);
-  before_.assign((size_t)set_.trackCount(), Playing());
+  for (int t = 0; t < kMaxTracks; t++) {
+    pending_[t] = Pending();
+    playing_[t] = before_[t] = Playing();
+    held_[t] = false;
+  }
   eventCount_ = 0;
   last_ = TimePoint();
   pressClock_ = TimePoint();
@@ -65,9 +116,9 @@ void Launcher::reset() {
 
 bool Launcher::trackOk(int track) const { return track >= 0 && track < set_.trackCount(); }
 
-double Launcher::gridFor(int clip) const { return quantizeBeats(set_.effectiveQuantize(clip)); }
+double Launcher::gridFor(const Set& set, int clip) { return quantizeBeats(set.effectiveQuantize(clip)); }
 
-double Launcher::boundaryFor(int clip, double beat) const { return nextBoundary(beat, gridFor(clip)); }
+double Launcher::boundaryFor(const Set& set, int clip, double beat) { return nextBoundary(beat, gridFor(set, clip)); }
 
 int64_t Launcher::frameFor(const TimePoint& now, double beat) const {
   return now.frame + (int64_t)std::llround((beat - now.beat) * framesPerBeat(now));
@@ -151,7 +202,7 @@ int64_t Launcher::requestLaunch(int track, int scene, const TimePoint& now, std:
   p.now = now;
   p.stopIntent = clip->mode == LaunchMode::Toggle && toggleStops(track, c.clip);
   p.estimate = frameFor(now, p.stopIntent ? nextBoundary(now.beat, quantizeBeats(set_.quantize))
-                                         : boundaryFor(c.clip, now.beat));
+                                         : boundaryFor(set_, c.clip, now.beat));
   if (!pushPress(p)) {
     if (error) *error = "the launcher's press queue is full (the audio thread is not draining it)";
     return -1;
@@ -178,7 +229,7 @@ void Launcher::requestScene(int scene, const TimePoint& now, std::vector<int64_t
     for (int t = 0; t < set_.trackCount(); t++) {
       const Cell& c = set_.cell(t, scene);
       int64_t at = -1;
-      if (c.kind == CellKind::Clip && set_.clip(c.clip)) at = frameFor(now, boundaryFor(c.clip, now.beat));
+      if (c.kind == CellKind::Clip && set_.clip(c.clip)) at = frameFor(now, boundaryFor(set_, c.clip, now.beat));
       else if (c.kind == CellKind::Stop) at = frameFor(now, nextBoundary(now.beat, quantizeBeats(set_.quantize)));
       (*frames)[(size_t)t] = at;
     }
@@ -202,9 +253,8 @@ void Launcher::release(int track, const TimePoint& now) {
 
 // ---- the audio thread ---------------------------------------------------------------------------------------------
 
-void Launcher::drain() {
+void Launcher::drain(uint32_t tail) {
   uint32_t head = head_.load(std::memory_order_relaxed);
-  const uint32_t tail = tail_.load(std::memory_order_acquire);
   while (head != tail) {
     // Copied out first, then the slot is handed back: the UI may reuse it as soon as head moves past it.
     const Press p = press_[head & (uint32_t)(kQueueCapacity - 1)];
@@ -221,14 +271,14 @@ void Launcher::drain() {
 }
 
 void Launcher::publish() {
-  const int n = std::min(set_.trackCount(), kMaxTracks);
+  const int n = std::min(live_->trackCount(), kMaxTracks);
   for (int t = 0; t < n; t++) {
     const Playing& playing = playing_[(size_t)t];
     const Pending& pending = pending_[(size_t)t];
     view_[t].playingClip.store(playing.active ? playing.clip : -1, std::memory_order_release);
     view_[t].playingSince.store(playing.active ? playing.startFrame : -1, std::memory_order_release);
-    // A loop's next restart is the scheduler's business, not a press: a running loop must not look queued on the grid.
-    const bool queuedView = pending.active && !pending.loopRestart;
+    view_[t].playingOrigin.store(playing.active ? playing.originFrame : -1, std::memory_order_release);
+    const bool queuedView = pending.active;
     view_[t].queuedActive.store(queuedView, std::memory_order_release);
     view_[t].queuedStop.store(queuedView && pending.stop, std::memory_order_release);
     view_[t].queuedClip.store(queuedView && !pending.stop ? pending.clip : -1, std::memory_order_release);
@@ -237,6 +287,7 @@ void Launcher::publish() {
   for (int t = n; t < kMaxTracks; t++) {
     view_[t].playingClip.store(-1, std::memory_order_release);
     view_[t].playingSince.store(-1, std::memory_order_release);
+    view_[t].playingOrigin.store(-1, std::memory_order_release);
     view_[t].queuedActive.store(false, std::memory_order_release);
     view_[t].queuedStop.store(false, std::memory_order_release);
     view_[t].queuedClip.store(-1, std::memory_order_release);
@@ -245,22 +296,21 @@ void Launcher::publish() {
 }
 
 void Launcher::applyLaunch(int track, int scene, const TimePoint& now, bool press) {
-  if (!trackOk(track) || !set_.inGrid(track, scene)) return;
-  const Cell& c = set_.cell(track, scene);
+  if (!(track >= 0 && track < live_->trackCount()) || !live_->inGrid(track, scene)) return;
+  const Cell& c = live_->cell(track, scene);
   if (c.kind != CellKind::Clip) return;   // a stop cell is queueStop's, and requestLaunch refused it
   queueClip(track, c.clip, now, press);
 }
 
 void Launcher::queueClip(int track, int index, const TimePoint& now, bool press) {
-  const Clip* clip = set_.clip(index);
-  if (!trackOk(track) || !clip) return;
+  const Clip* clip = live_->clip(index);
+  if (!(track >= 0 && track < live_->trackCount()) || !clip) return;
 
   // Toggle: the same press that started it stops it. The stop is queued on the set's grid, so the off lands on a
   // line like the on did. A scene launch does not toggle: it starts every clip in its row (press false).
   if (press && clip->mode == LaunchMode::Toggle && playing_[(size_t)track].active &&
       playing_[(size_t)track].clip == index &&
-      !(pending_[(size_t)track].active && !pending_[(size_t)track].stop && !pending_[(size_t)track].loopRestart &&
-        pending_[(size_t)track].clip == index)) {
+      !(pending_[(size_t)track].active && !pending_[(size_t)track].stop && pending_[(size_t)track].clip == index)) {
     queueStop(track, now);
     return;
   }
@@ -269,21 +319,21 @@ void Launcher::queueClip(int track, int index, const TimePoint& now, bool press)
   // to their length, instead of looping until a release that can never come.
   if (press && (clip->mode == LaunchMode::Gate || clip->mode == LaunchMode::Repeat)) held_[(size_t)track] = true;
 
-  const double at = boundaryFor(index, now.beat);
+  const double at = boundaryFor(*live_, index, now.beat);
   pending_[(size_t)track] = Pending{true, false, at, frameFor(now, at), index};
 }
 
 void Launcher::queueStop(int track, const TimePoint& now) {
-  if (!trackOk(track)) return;
-  const double at = nextBoundary(now.beat, quantizeBeats(set_.quantize));
+  if (!(track >= 0 && track < live_->trackCount())) return;
+  const double at = nextBoundary(now.beat, quantizeBeats(live_->quantize));
   pending_[(size_t)track] = Pending{true, true, at, frameFor(now, at), -1};
   held_[(size_t)track] = false;
 }
 
 void Launcher::applyScene(int scene, const TimePoint& now) {
-  if (scene < 0 || scene >= set_.sceneCount()) return;
-  for (int t = 0; t < set_.trackCount(); t++) {
-    const Cell& c = set_.cell(t, scene);
+  if (scene < 0 || scene >= live_->sceneCount()) return;
+  for (int t = 0; t < live_->trackCount(); t++) {
+    const Cell& c = live_->cell(t, scene);
     // No press: nothing in the row is held down by the scene.
     if (c.kind == CellKind::Clip) queueClip(t, c.clip, now, false);
     else if (c.kind == CellKind::Stop) queueStop(t, now);
@@ -291,18 +341,17 @@ void Launcher::applyScene(int scene, const TimePoint& now) {
 }
 
 void Launcher::applyRelease(int track, const TimePoint& now) {
-  if (!trackOk(track)) return;
+  if (!(track >= 0 && track < live_->trackCount())) return;
   held_[(size_t)track] = false;
 
   const int index = (pending_[(size_t)track].active && !pending_[(size_t)track].stop)
                         ? pending_[(size_t)track].clip
                         : (playing_[(size_t)track].active ? playing_[(size_t)track].clip : -1);
-  const Clip* clip = set_.clip(index);
+  const Clip* clip = live_->clip(index);
   if (!clip) return;
 
   if (clip->mode == LaunchMode::Gate) {
-    // A gate released before its launch landed never starts at all. A loop restart is not a launch: a gate that is
-    // already looping falls through to the stop below instead of losing its restart.
+    // A gate released before its launch landed never starts at all.
     if (pending_[(size_t)track].active && !pending_[(size_t)track].stop && !pending_[(size_t)track].retrigger) {
       pending_[(size_t)track] = Pending();
       return;
@@ -335,17 +384,23 @@ int Launcher::advance(const TimePoint& blockStart, int frames) {
 
   // 0. Every press the UI has made since the last block, in the order it made them, each applied at the moment it
   //    was pressed (not at this block's start): the boundary it aims at is the one the person saw.
-  drain();
+  //    The queue's end is read before an edit is looked for: a press made after updateSet() is then never applied to
+  //    the set from before it.
+  const uint32_t tail = tail_.load(std::memory_order_acquire);
+  adopt(blockStart.frame);
+  drain(tail);
 
   // A transport that restarted (or seeked backwards) has a new musical grid; presses queued for the old one are not
   // carried into it. The drain comes first, so a press made on the old grid is dropped with it: `pressClock_` is the
   // moment the newest press was made, and a block that starts before that moment is a different grid than the press
   // was measured against (a restart, or a seek the UI has already seen).
-  if (blockStart.beat + kEps < last_.beat || blockStart.beat + kEps < pressClock_.beat) {
-    // A loop's restart is anchored to the clip's own frames, not to the musical grid, so it survives the restart: the
-    // clip is still playing, and losing its restart would leave it playing for ever with no further restart.
-    for (Pending& p : pending_)
-      if (!p.loopRestart) p = Pending();
+  // A press may honestly be AHEAD of the block, though: the audio callback reads the clock, moves it on by the block and
+  // then drains, so a finger that lands in between is stamped with the block's end. Only a press further ahead than
+  // that is from another grid (twice the block, so a tempo change in the same block cannot fake one).
+  const double ahead = 2.0 * (double)frames / framesPerBeat(blockStart);
+  if (blockStart.beat + kEps < last_.beat || blockStart.beat + ahead + kEps < pressClock_.beat) {
+    // A playing loop's restart is not in the queue, so it survives: it is anchored to the clip's own frames.
+    for (Pending& p : pending_) p = Pending();
   }
 
   // A tempo change retimes every queued launch from its beat. Inside one tempo a launch is a fixed frame, so the
@@ -355,55 +410,76 @@ int Launcher::advance(const TimePoint& blockStart, int frames) {
   last_ = blockStart;
   if (retime) {
     for (Pending& p : pending_)
-      if (p.active && !p.loopRestart) p.atFrame = frameFor(blockStart, p.atBeat);
+      if (p.active) p.atFrame = frameFor(blockStart, p.atBeat);
   }
   if (!blockStart.playing) {
+    // STOP silences everything (Perform::stop), so nothing is playing any more: the grid must not show a clip nobody
+    // hears, and the next PLAY must not bring it back. A press that waits for that PLAY stays queued.
+    for (Playing& p : playing_) p = Playing();
     publish();
-    return 0;
+    return eventCount_;
   }
 
   // The state the one-shot pass below compares against. Copying the per-track structs, not a vector: before_ and the
   // event buffer are both sized once, in reset(), so this call allocates nothing.
-  for (size_t t = 0; t < playing_.size(); t++) before_[t] = playing_[t];
+  for (int t = 0; t < kMaxTracks; t++) before_[t] = playing_[t];
   bool full = false;
 
   // 1. Everything queued, at the exact frame its beat falls on inside this block.
-  for (int t = 0; t < set_.trackCount(); t++) {
+  for (int t = 0; t < live_->trackCount(); t++) {
     Pending& p = pending_[(size_t)t];
-    // A repeat can owe more than one re-trigger in a long block; loop until the block's end.
-    while (p.active) {
-      int64_t offset = 0;
-      if (p.atFrame > blockStart.frame) {
-        const int64_t d = p.atFrame - blockStart.frame;
-        if (d >= frames) break;
-        offset = d;
-      }
-      const int64_t at = blockStart.frame + offset;
+    // A repeat or a very short loop can owe more than one restart in a long block; go on until the block's end.
+    const int64_t blockEnd = blockStart.frame + frames;
+    for (;;) {
+      Playing& now = playing_[(size_t)t];
+      const bool pressDue = p.active && p.atFrame < blockEnd;
+      const bool loopDue = now.active && now.loopAt >= 0 && now.loopAt < blockEnd;
+      if (!pressDue && !loopDue) break;
 
+      if (loopDue && (!pressDue || now.loopAt < p.atFrame)) {
+        // Decision 23: a loop restarts at its own end, `launch frame + n x length`, as a Retrigger on the pad the host
+        // already has. On the same frame as a queued change, the change wins. Phase 1 does not warp, so a clip whose
+        // length is not a whole number of beats drifts against the transport.
+        const int64_t at = std::max(now.loopAt, blockStart.frame);
+        const Clip* clip = live_->clip(now.clip);
+        const int64_t length = clip ? clip->lengthFrames(blockStart.sampleRate) : 0;
+        Event e;
+        e.kind = length > 0 ? EventKind::Retrigger : EventKind::Stop;   // an edit took its audio away: it ends here
+        e.track = t;
+        e.clip = length > 0 ? now.clip : -1;
+        e.frame = at;
+        if (!pushEvent(e)) { full = true; break; }
+        if (length > 0) {
+          now.startFrame = now.originFrame = at;
+          now.loopAt = at + length;
+        } else {
+          now = Playing();
+        }
+        continue;
+      }
+
+      const int64_t at = std::max(p.atFrame, blockStart.frame);
       if (p.stop) {
         Event e;
         e.kind = EventKind::Stop;
         e.track = t;
         e.frame = at;
         if (!pushEvent(e)) { full = true; break; }   // no room: the stop stays queued for the next block
-        playing_[(size_t)t] = Playing();
+        now = Playing();
         p = Pending();
-        break;
+        continue;
       }
 
-      const Clip* clip = set_.clip(p.clip);
+      const Clip* clip = live_->clip(p.clip);
       if (!clip) {
         p = Pending();
-        break;
+        continue;
       }
       const int64_t length = clip->lengthFrames(blockStart.sampleRate);
       int64_t startOffset = 0;
-      // A loop restart starts the clip at its beginning, whatever position a legato launch took over at.
-      if (clip->legato && !p.loopRestart && playing_[(size_t)t].active && length > 0) {
-        int64_t played = at - playing_[(size_t)t].startFrame;
-        if (played < 0) played = 0;
-        startOffset = played % length;
-      }
+      // Legato takes over the position of the clip it replaces, counted from where that clip's first sample falls: a
+      // clip that itself came in by legato hands on its real position, not the time since its launch.
+      if (clip->legato && now.active && length > 0) startOffset = std::max<int64_t>(0, at - now.originFrame) % length;
 
       Event e;
       e.kind = p.retrigger ? EventKind::Retrigger : EventKind::Launch;
@@ -415,15 +491,17 @@ int Launcher::advance(const TimePoint& blockStart, int frames) {
 
       // A held Repeat is the exception to the loop flag: its own quantize grid governs while the finger is down, so
       // a loop end falling between two of those lines is not reported separately (decision 23).
-      const double grid = gridFor(p.clip);
+      const double grid = gridFor(*live_, p.clip);
       const bool gridRepeats = clip->mode == LaunchMode::Repeat && held_[(size_t)t] && grid > 0.0;
       const bool loops = clip->loop && length > 0 && !gridRepeats;
 
-      playing_[(size_t)t].active = true;
-      playing_[(size_t)t].clip = p.clip;
-      playing_[(size_t)t].startFrame = at;
+      now.active = true;
+      now.clip = p.clip;
+      now.startFrame = at;
+      now.originFrame = at - startOffset;
+      now.loopAt = loops ? now.originFrame + length : -1;
       // A loop's end is its next restart, never a stop, so step 2's one-shot pass must not see one here.
-      playing_[(size_t)t].endFrame = length > 0 && !loops ? at + (length - startOffset) : 0;
+      now.endFrame = length > 0 && !loops ? now.originFrame + length : 0;
 
       if (gridRepeats) {
         p.atBeat = p.atBeat + grid;
@@ -431,26 +509,14 @@ int Launcher::advance(const TimePoint& blockStart, int frames) {
         p.retrigger = true;   // the next one restarts a clip that is already playing
         continue;
       }
-      if (loops) {
-        // Decision 23: a loop restarts at its own end, `launch frame + n x length`, and that restart is a Retrigger on
-        // the pad the host already has. Phase 1 does not warp, so a clip whose length is not a whole number of beats
-        // drifts against the transport; that is the honest state of an unwarped launcher, and the grid shows each
-        // length in beats. The frame is fixed: it follows the clip's length, so a tempo change must not move it.
-        p.atBeat = 0.0;   // unused: this restart is anchored to frames, not to the musical grid
-        p.atFrame = at + (length - startOffset);
-        p.retrigger = true;
-        p.loopRestart = true;
-        continue;
-      }
       p = Pending();
-      break;
     }
     if (full) break;
   }
 
   // 2. A one-shot clip that reached its end inside this block. A launch at or before the end already replaced it,
   // so that end is not reported (the new clip owns the track from the same frame). A full buffer defers all of it.
-  for (int t = 0; t < set_.trackCount() && !full; t++) {
+  for (int t = 0; t < live_->trackCount() && !full; t++) {
     const Playing& old = before_[(size_t)t];
     if (!old.active || old.endFrame <= 0) continue;
     const int64_t end = old.endFrame;
@@ -489,6 +555,10 @@ int Launcher::playingClip(int track) const {
 
 int64_t Launcher::playingSince(int track) const {
   return playing(track) ? view_[track].playingSince.load(std::memory_order_acquire) : -1;
+}
+
+int64_t Launcher::playingOrigin(int track) const {
+  return playing(track) ? view_[track].playingOrigin.load(std::memory_order_acquire) : -1;
 }
 
 bool Launcher::queuedIsStop(int track) const {

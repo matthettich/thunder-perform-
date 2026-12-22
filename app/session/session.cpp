@@ -296,6 +296,40 @@ int Set::addClip(int track, int scene, Clip clip) {
   return c.clip;
 }
 
+void Set::resizeGrid(int trackCount, int sceneCount) {
+  const int nt = std::min(kMaxTracks, std::max(1, trackCount));
+  const int ns = std::min(kMaxScenes, std::max(1, sceneCount));
+  std::vector<Cell> grid((size_t)(nt * ns));
+  for (int t = 0; t < std::min(nt, this->trackCount()); t++)
+    for (int s = 0; s < std::min(ns, this->sceneCount()); s++) grid[(size_t)(t * ns + s)] = cell(t, s);
+  const int hadTracks = this->trackCount(), hadScenes = this->sceneCount();
+  tracks.resize((size_t)nt);
+  scenes.resize((size_t)ns);
+  for (int t = hadTracks; t < nt; t++) tracks[(size_t)t].name = "Track " + std::to_string(t + 1);
+  for (int s = hadScenes; s < ns; s++) scenes[(size_t)s].name = "Scene " + std::to_string(s + 1);
+  cells = std::move(grid);
+}
+
+bool Set::clipInUse(int index) const {
+  for (const Cell& c : cells)
+    if (c.kind == CellKind::Clip && c.clip == index) return true;
+  return false;
+}
+
+Set Set::compacted() const {
+  Set out = *this;
+  out.clips.clear();
+  std::vector<int> moved(clips.size(), -1);
+  for (size_t i = 0; i < clips.size(); i++) {
+    if (!clipInUse((int)i)) continue;
+    moved[i] = (int)out.clips.size();
+    out.clips.push_back(clips[i]);
+  }
+  for (Cell& c : out.cells)
+    if (c.kind == CellKind::Clip && c.clip >= 0 && (size_t)c.clip < moved.size()) c.clip = moved[(size_t)c.clip];
+  return out;
+}
+
 const Clip* Set::clip(int index) const {
   return index >= 0 && (size_t)index < clips.size() ? &clips[(size_t)index] : nullptr;
 }

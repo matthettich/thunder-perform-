@@ -3,6 +3,8 @@
 // per block and the one place an event becomes an engine pad start.
 #include "perform.h"
 
+#include <algorithm>
+
 #include "audiofile.h"   // setFolderFor: a stored clip path resolves against the set's folder
 
 namespace tp {
@@ -58,6 +60,47 @@ bool Perform::setSet(const session::Set& set, std::string* error) {
   return true;
 }
 
+bool Perform::editSet(const session::Set& set, std::string* error) {
+  std::string why;
+  if (!set.valid(&why)) {
+    if (error) *error = why.empty() ? "the edited set is not valid" : why;
+    return false;
+  }
+  // The samples first: the launcher only learns of a clip once the audio side has its pad, so its first launch is heard.
+  padsStale_ = true;
+  if (loadEnginePads(set) && host_.running()) enginePads_.waitPadsAdopted();
+  mixer_.resize(set);
+  launcher_.updateSet(set);
+  if (error) error->clear();
+  return true;
+}
+
+int Perform::freeClip(const session::Set& set) const {
+  for (int i = 0; i < (int)set.clips.size(); i++) {
+    if (set.clipInUse(i)) continue;
+    bool busy = false;
+    for (int t = 0; t < session::kMaxTracks && !busy; t++) busy = playingClip(t) == i || queuedClip(t) == i;
+    if (!busy) return i;
+  }
+  return (int)set.clips.size();
+}
+
+double Perform::tapTempo(double seconds) {
+  const int rate = transport_.now().sampleRate;
+  const double bpm = transport_.tap((int64_t)(seconds * (double)rate));
+  if (bpm > 0.0) setBpm(bpm);
+  return bpm;
+}
+
+double Perform::clipProgress(int track) const {
+  const session::Clip* clip = launcher_.set().clip(launcher_.playingClip(track));
+  const int64_t length = clip ? clip->lengthFrames(transport_.now().sampleRate) : 0;
+  const int64_t origin = launcher_.playingOrigin(track);
+  if (length <= 0 || origin < 0) return -1.0;
+  const int64_t at = std::max<int64_t>(0, transport_.frame() - origin) % length;
+  return (double)at / (double)length;
+}
+
 bool Perform::loadSet(const std::string& path, std::string* error) {
   session::Set loaded;
   if (!session::loadSet(path, &loaded, error)) return false;
@@ -79,7 +122,7 @@ bool Perform::saveSet(const std::string& path, std::string* error) const {
   session::Set copy = launcher_.set();
   copy.bpm = transport_.bpm();
   mixer_.store(&copy);
-  return session::saveSet(copy, path, error);
+  return session::saveSet(copy.compacted(), path, error);
 }
 
 // ---- transport -----------------------------------------------------------------------------------------------------
@@ -105,14 +148,14 @@ void Perform::syncClock(double bpm) {
   if (published && host_.running()) enginePads_.waitPadsAdopted();
 }
 
-bool Perform::loadEnginePads() {
+bool Perform::loadEnginePads(const session::Set& set) {
   // Once per set and per engine: the engine's pads are staged on the control side and adopted as one snapshot, so this
   // can run with the audio playing (the first play opens the engine before it gets here). True when it published them,
   // which is when the caller must wait for the adoption before a launch can be queued (waitPadsAdopted).
   if (!padsStale_ || pads_ != &enginePads_ || !enginePads_.ready()) return false;
   padsStale_ = false;
   std::string why;
-  if (enginePads_.loadPads(launcher_.set(), mediaFolder_, &why)) padError_.clear();
+  if (enginePads_.loadPads(set, mediaFolder_, &why)) padError_.clear();
   else padError_ = why.empty() ? "a clip's audio did not load" : why;
   return true;
 }

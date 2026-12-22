@@ -194,6 +194,53 @@ const char* curveShort(session::CrossfaderCurve curve) {
   return "CP";
 }
 
+// A new clip's colour, by track (the starter set's own four first).
+const char* const kTrackColours[] = {"#ffb020", "#40d080", "#5aa8ff", "#ff70b0", "#b080ff", "#40d0d0", "#ff8050", "#a0c040"};
+
+const char* modeShort(session::LaunchMode m) {
+  switch (m) {
+    case session::LaunchMode::Trigger: return "TRIGGER";
+    case session::LaunchMode::Gate: return "GATE";
+    case session::LaunchMode::Toggle: return "TOGGLE";
+    case session::LaunchMode::Repeat: return "REPEAT";
+  }
+  return "TRIGGER";
+}
+
+const char* quantizeShort(session::Quantize q) {
+  switch (q) {
+    case session::Quantize::Inherit: return "SET";
+    case session::Quantize::None: return "OFF";
+    case session::Quantize::Sixteenth: return "1/16";
+    case session::Quantize::Eighth: return "1/8";
+    case session::Quantize::Quarter: return "1/4";
+    case session::Quantize::Half: return "1/2";
+    case session::Quantize::Bar1: return "1 BAR";
+    case session::Quantize::Bar2: return "2 BARS";
+    case session::Quantize::Bar4: return "4 BARS";
+    case session::Quantize::Bar8: return "8 BARS";
+  }
+  return "OFF";
+}
+
+// A drop-down of launch quantizes. True when a person picked another one. A clip's list starts at SET (the set's own).
+bool quantizeCombo(const char* id, const char* label, float width, bool withInherit, session::Quantize* q) {
+  bool changed = false;
+  ImGui::SetNextItemWidth(width);
+  const std::string shown = std::string(label) + quantizeShort(*q);
+  if (ImGui::BeginCombo(id, shown.c_str(), ImGuiComboFlags_NoArrowButton | ImGuiComboFlags_HeightLargest)) {
+    for (int i = withInherit ? -1 : 0; i <= (int)session::Quantize::Bar8; i++) {
+      const session::Quantize one = (session::Quantize)i;
+      if (ImGui::Selectable(quantizeShort(one), one == *q)) {
+        changed = one != *q;
+        *q = one;
+      }
+    }
+    ImGui::EndCombo();
+  }
+  return changed;
+}
+
 // `text` cut to fit `maxWidth` in `font` at `size`, with an ellipsis when it did not fit.
 std::string fit(const std::string& text, ImFont* font, float size, float maxWidth) {
   if (maxWidth <= 0.0f || font->CalcTextSizeA(size, FLT_MAX, 0.0f, text.c_str()).x <= maxWidth) return text;
@@ -283,44 +330,91 @@ bool Ui::loadSet(const std::string& path, std::string* error) {
   return true;
 }
 
-bool Ui::importSelected(const std::string& path, std::string* error) {
+bool Ui::edit(const std::function<bool(session::Set*, std::string*)>& change, const char* what, std::string* error) {
   auto fail = [&](const std::string& why) {
     error_ = why;
-    note("import: " + why);
+    note(std::string(what) + ": " + why);
     if (error) *error = why;
     return false;
   };
-  if (selectedTrack_ < 0 || selectedScene_ < 0) return fail("press a pad first; the import goes into the pad you pressed last");
-  if (path.find_first_not_of(" \t") == std::string::npos) return fail("type a path to a file first");
-  const session::Set& cur = perform_.set();
-  const session::Cell cell = cur.cell(selectedTrack_, selectedScene_);
-  if (cell.kind != session::CellKind::Clip) return fail("that pad holds no clip to import into");
-  const session::Clip* clip = cur.clip(cell.clip);
-  if (!clip) return fail("that clip is missing from the set");
-  // The launcher reads the set on the audio thread, so the import happens on a copy and the performance adopts it:
-  // the audio stops and starts again around the swap, exactly as loading a set does.
-  session::Set copy = cur;
-  copy.bpm = perform_.bpm();   // a tempo change since the load belongs to the performance, not to the import
-  // The faders live in Perform::mixer(), not in the launcher's copy of the set (decision 32), so the copy carries them
-  // across the swap: an import must not put a fader back where it was when the set was opened.
-  perform_.mixer().store(&copy);
-  session::Clip* targetClip = copy.clip(cell.clip);
-  if (!targetClip) return fail("that clip is missing from the set");
+  session::Set copy = perform_.set();
   std::string why;
-  if (!session::importClipAudio(targetClip, setFolder_, path, &why)) {
-    return fail(why.empty() ? "the file did not import" : why);
-  }
-  if (!perform_.setSet(copy, &why)) return fail(why.empty() ? "the imported set did not start" : why);
-  bpm_ = perform_.bpm();
+  if (!change(&copy, &why)) return fail(why.empty() ? "nothing changed" : why);
+  if (!perform_.editSet(copy, &why)) return fail(why.empty() ? "the edit was refused" : why);
   error_.clear();
+  if (error) error->clear();
+  return true;
+}
+
+bool Ui::importSelected(const std::string& path, std::string* error) {
+  const int track = selectedTrack_, scene = selectedScene_;
+  const bool done = edit([&](session::Set* set, std::string* why) {
+    if (track < 0 || scene < 0) { *why = "press a pad first; the import goes into the pad you pressed last"; return false; }
+    if (path.find_first_not_of(" \t") == std::string::npos) { *why = "type a path to a file first"; return false; }
+    if (!set->inGrid(track, scene)) { *why = "that pad is no longer in the grid"; return false; }
+    session::Cell cell = set->cell(track, scene);
+    if (cell.kind == session::CellKind::Stop) { *why = "that pad is a stop; clear it first"; return false; }
+    session::Clip clip;
+    if (cell.kind == session::CellKind::Clip && set->clip(cell.clip)) clip = *set->clip(cell.clip);
+    const bool fresh = cell.kind != session::CellKind::Clip;
+    if (!session::importClipAudio(&clip, setFolder_, path, why)) {
+      if (why->empty()) *why = "the file did not import";
+      return false;
+    }
+    if (!fresh) {
+      *set->clip(cell.clip) = clip;
+      return true;
+    }
+    // An empty cell takes a new clip, named after its file, in its track's colour.
+    const size_t slash = path.find_last_of("/\\");
+    const std::string file = slash == std::string::npos ? path : path.substr(slash + 1);
+    clip.name = file.substr(0, file.find_last_of('.'));
+    clip.color = kTrackColours[(size_t)track % (sizeof kTrackColours / sizeof kTrackColours[0])];
+    cell.kind = session::CellKind::Clip;
+    cell.clip = perform_.freeClip(*set);
+    if (cell.clip >= perform::kEnginePads) { *why = "the set is full: 256 clips"; return false; }
+    if ((size_t)cell.clip < set->clips.size()) set->clips[(size_t)cell.clip] = clip;
+    else set->clips.push_back(clip);
+    set->setCell(track, scene, cell);
+    return true;
+  }, "import", error);
+  if (!done) return false;
   fileCheckFor_.clear();   // the stored path may have changed; the footer re-checks it
-  const session::Clip* now = perform_.set().clip(cell.clip);
+  const session::Clip* now = perform_.set().clip(perform_.set().clipAt(track, scene));
   char b[192];
   std::snprintf(b, sizeof b, "imported '%s' - %lld frames at %d Hz", now ? now->name.c_str() : "?",
                 now ? (long long)now->frames : 0, now ? now->rate : 0);
   note(b);
-  if (error) error->clear();
   return true;
+}
+
+bool Ui::clearSelected(std::string* error) {
+  const int track = selectedTrack_, scene = selectedScene_;
+  const int clip = perform_.set().clipAt(track, scene);
+  const bool playing = clip >= 0 && perform_.playingClip(track) == clip;
+  const bool done = edit([&](session::Set* set, std::string* why) {
+    if (!set->inGrid(track, scene)) { *why = "press a pad first"; return false; }
+    set->setCell(track, scene, session::Cell());
+    return true;
+  }, "clear", error);
+  if (done && playing) perform_.stopTrack(track);   // a cleared clip does not play on with no pad to show it
+  return done;
+}
+
+bool Ui::resizeGrid(int tracks, int scenes, std::string* error) {
+  return edit([&](session::Set* set, std::string* why) {
+    if (tracks < 1 || tracks > session::kMaxTracks) { *why = "a set has 1 to 32 tracks"; return false; }
+    if (scenes < 1 || scenes > session::kMaxScenes) { *why = "a set has 1 to 256 scenes"; return false; }
+    // Taking one away must not take clips with it unseen.
+    for (int t = 0; t < set->trackCount(); t++)
+      for (int s = 0; s < set->sceneCount(); s++)
+        if ((t >= tracks || s >= scenes) && set->cell(t, s).kind == session::CellKind::Clip) {
+          *why = t >= tracks ? "the last track still has clips; clear them first" : "the last scene still has clips; clear them first";
+          return false;
+        }
+    set->resizeGrid(tracks, scenes);
+    return true;
+  }, "grid", error);
 }
 
 void Ui::setFileChooser(FileChooser chooser, void* user) {
@@ -535,6 +629,7 @@ void Ui::notePads() {
 }
 
 void Ui::pump() {
+  perform_.collect();
   const double now = nowSeconds();
   const double dt = std::min(0.25, std::max(0.0, now - lastMeter_));
   lastMeter_ = now;
@@ -589,10 +684,6 @@ void Ui::frame() {
     dl->AddRectFilled(ImVec2(markEnd.x + S(8), markEnd.y - caretH),
                       ImVec2(markEnd.x + S(8) + caretH * 0.62f, markEnd.y), kPink);
     ImGui::PopFont();
-    std::string sub = std::string("A NATIVE CLIP LAUNCHER  ·  PHASE 1  ·  ") + gDisplay.platform +
-                      "  ·  ENGINE " + host_.options().enginePin;
-    for (char& ch : sub) ch = (char)std::toupper((unsigned char)ch);
-    ImGui::TextDisabled("%s", sub.c_str());
     ImGui::Dummy(ImVec2(0, S(4)));
     ImGui::Separator();
     ImGui::Dummy(ImVec2(0, S(6)));
@@ -626,9 +717,11 @@ void Ui::frame() {
     ImGui::TextUnformatted(pos);
     ImGui::PopFont();
 
-    // The engine's tone: the phase 0 proof that the audio path works, not a clip and not the grid.
-    ImGui::SameLine(width - S(96));
-    if (ImGui::Button(tonePlaying_ ? "TONE ON" : "TONE", ImVec2(S(96), bh))) toggleTone();
+    // The engine's test tone: it proves the audio path with no clip and no grid. A narrow window has no room for it.
+    if (width > S(500)) {
+      ImGui::SameLine(width - S(96));
+      if (ImGui::Button(tonePlaying_ ? "TONE ON" : "TONE", ImVec2(S(96), bh))) toggleTone();
+    }
   }
 
   // ---- tempo
@@ -644,6 +737,31 @@ void Ui::frame() {
     if (ImGui::SliderInt("##bpm", &bpm, (int)session::kMinBpm, (int)session::kMaxBpm, "%d BPM")) setBpm((double)bpm);
     ImGui::SameLine();
     if (ImGui::Button("+", ImVec2(bw, bh))) setBpm(bpm_ + 1.0);
+
+    // TAP, the two nudges (held: a little slower, a little faster, to slide against another player) and the set's launch
+    // quantize. Beside the tempo where there is room, under it on a phone's cover.
+    const float gap = ImGui::GetStyle().ItemSpacing.x;
+    const bool wide = width > S(980);
+    if (wide) ImGui::SameLine(0.0f, S(24));
+    const float each = wide ? S(76) : (width - 3.0f * gap) / 4.0f;
+    if (ImGui::Button("TAP", ImVec2(each, bh))) {
+      if (perform_.tapTempo(nowSeconds()) > 0.0) bpm_ = perform_.bpm();
+    }
+    ImGui::SameLine();
+    ImGui::Button("<<", ImVec2(each, bh));
+    const bool slower = ImGui::IsItemActive();
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("hold: a little slower");
+    ImGui::SameLine();
+    ImGui::Button(">>", ImVec2(each, bh));
+    const bool faster = ImGui::IsItemActive();
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("hold: a little faster");
+    perform_.setNudge(slower ? 0.96 : faster ? 1.04 : 1.0);
+    ImGui::SameLine();
+    session::Quantize q = set.quantize;
+    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(S(8), (bh - ImGui::GetFontSize()) * 0.5f));
+    if (quantizeCombo("##setq", wide ? "LAUNCH " : "", wide ? S(150) : each, false, &q))
+      edit([&](session::Set* s, std::string*) { s->quantize = q; return true; }, "quantize");
+    ImGui::PopStyleVar();
   }
 
   ImGui::Dummy(ImVec2(0, S(10)));
@@ -654,14 +772,14 @@ void Ui::frame() {
     const int scenes = set.sceneCount();
     const float gap = S(4);
     const float sceneW = std::min(S(112), std::max(S(38), width * 0.14f));
-    const float cellW = std::max(S(44), (width - sceneW - gap * (float)(tracks - 1)) / (float)tracks);
+    const float cellW = std::max(S(44), (width - sceneW - gap * (float)tracks) / (float)tracks);
     // The mixer band's rows are fixed heights, and the grid is sized before the band is drawn: measure the band here,
     // take it out of the grid's room, and the two cannot disagree about what fits.
     const float mixRowH = ImGui::GetFrameHeight();   // one slider
     const float mixBtnH = S(28);
     const float mixBandH = S(12) + 2.0f * (mixRowH + S(4)) + mixBtnH + S(10) + mixRowH;
     // The grid takes what is left after the mixer band, the meter, the state lines, the import footer and the log.
-    const float reserve = S(268) + mixBandH + S(16);
+    const float reserve = (width > S(760) ? S(262) : S(286)) + mixBandH + S(16);
     const float room = std::max(S(120), ImGui::GetContentRegionAvail().y - reserve);
     const float cellH = std::min(S(78), std::max(S(38), room / (float)(scenes + 2) - gap));
     const float headerH = std::min(S(18), cellH * 0.42f);
@@ -724,22 +842,21 @@ void Ui::frame() {
         ImGui::SetCursorScreenPos(p);
         ImGui::PushID(10000 + s * 64 + t);
         ImGui::InvisibleButton("##pad", size);
-        const bool activated = ImGui::IsItemActivated();
-        const bool deactivated = ImGui::IsItemDeactivated();
+        const bool activated = ImGui::IsItemActivated() && !editing_;
+        const bool deactivated = ImGui::IsItemDeactivated() && !editing_;
         const bool hovered = ImGui::IsItemHovered();
+        // EDIT, or the right mouse button: choose the pad for the panel below without launching it.
+        const bool chosen = (editing_ && ImGui::IsItemActivated()) || (hovered && ImGui::IsMouseClicked(1));
         ImGui::PopID();
-        if (activated) {   // the pad the footer's import goes into
+        if (activated || chosen) {   // the pad the footer's import goes into
           selectedTrack_ = t;
           selectedScene_ = s;
         }
-        if (t == selectedTrack_ && s == selectedScene_)   // a pink hairline: this is the pad the footer edits
-          dl->AddRect(p, ImVec2(p.x + cellW, p.y + cellH), kPink, 0.0f, 0, S(2));
-
         const ImVec2 q(p.x + size.x, p.y + size.y);
         if (cell.kind == session::CellKind::Empty) {
           if (hovered) dl->AddRectFilled(p, q, kPanel);
           dl->AddRect(p, q, kDim);
-          if (activated) note("that cell is empty");
+          if (t == selectedTrack_ && s == selectedScene_) dl->AddRect(p, q, kPink, 0.0f, 0, S(2));
           continue;
         }
         if (cell.kind == session::CellKind::Stop) {
@@ -775,6 +892,12 @@ void Ui::frame() {
         }
         dl->AddRectFilled(p, q, fill);
         dl->AddRect(p, q, kInk);
+        if (playing) {   // how far through the clip it is
+          const double at = perform_.clipProgress(t);
+          if (at >= 0.0) dl->AddRectFilled(ImVec2(p.x, q.y - S(5)), ImVec2(p.x + size.x * (float)at, q.y), kInk);
+        }
+        if (t == selectedTrack_ && s == selectedScene_)
+          dl->AddRect(ImVec2(p.x + S(2), p.y + S(2)), ImVec2(q.x - S(2), q.y - S(2)), playing ? kInk : kPink, 0.0f, 0, S(2));
         if (!playing) dl->AddRectFilled(ImVec2(p.x + S(8), p.y + S(6)), ImVec2(p.x + S(8) + S(22), p.y + S(6) + S(4)), tint);
 
         if (clip) {
@@ -792,6 +915,12 @@ void Ui::frame() {
       }
     }
 
+    // The corner under the scenes: EDIT turns the pads into a way to choose one, without launching it.
+    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(S(2), S(2)));
+    ImGui::SetCursorScreenPos(ImVec2(origin.x, origin.y + headerH + gap + (float)scenes * (cellH + gap)));
+    if (stateButton("EDIT", editing_, kInk, kInverse, ImVec2(sceneW, stopH))) editing_ = !editing_;
+    editBox_ = rectOf(ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
+
     // The stop row: one per track, under its column.
     for (int t = 0; t < tracks; t++) {
       const ImVec2 p(origin.x + sceneW + gap + (float)t * (cellW + gap),
@@ -803,6 +932,7 @@ void Ui::frame() {
         if (perform_.stopTrack(t) < 0) note("the stop was refused");
       }
     }
+    ImGui::PopStyleVar();
 
     // ---- the mixer band: a strip per track on the grid's columns, then the crossfader ---------------------------
     //
@@ -923,42 +1053,93 @@ void Ui::frame() {
     }
   }
 
-  // ---- the import footer: a path in, onto the pad picked last (decision 26: the stored file is re-checked here,
-  // where a person can act on the answer, and nowhere on the audio path)
+  // ---- the clip panel: the pad picked last, its file and how it launches (decision 26: the stored file is re-checked
+  // here, where a person can act on the answer, and nowhere on the audio path)
   {
-    const session::Cell sel = (selectedTrack_ >= 0 && selectedScene_ >= 0) ? set.cell(selectedTrack_, selectedScene_)
-                                                                         : session::Cell{};
+    const bool picked = set.inGrid(selectedTrack_, selectedScene_);
+    const session::Cell sel = picked ? set.cell(selectedTrack_, selectedScene_) : session::Cell{};
     const session::Clip* target = sel.kind == session::CellKind::Clip ? set.clip(sel.clip) : nullptr;
+    const float gap = ImGui::GetStyle().ItemSpacing.x * 0.5f;
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(gap, S(6)));
+
+    std::string title = !picked ? std::string("PICK A PAD TO EDIT ITS CLIP")
+                                : set.tracks[(size_t)selectedTrack_].name + " / " + set.scenes[(size_t)selectedScene_].name + "  ·  ";
+    if (picked) title += target ? target->name : sel.kind == session::CellKind::Stop ? "stop" : "empty";
     if (target) {
-      ImGui::TextDisabled("IMPORT INTO");
-      ImGui::SameLine();
-      ImGui::TextUnformatted((set.tracks[(size_t)selectedTrack_].name + " / " + target->name).c_str());
-    } else {
-      ImGui::TextDisabled(selectedTrack_ < 0 ? "IMPORT: PRESS A PAD TO CHOOSE THE CLIP"
-                                             : "IMPORT: THAT PAD HOLDS NO CLIP");
-    }
-    if (target && !target->audio.empty()) {
-      // The stored file's state, re-checked only when the selected clip (or its stored path) changes — never per
-      // frame, and never on the audio thread. A missing file is said here, where the fix (pick it again) is one
-      // button away; the set still opens and the pad still does what the set says.
-      const std::string resolved = session::resolveSetPath(setFolder_, target->audio);
+      // The stored file's state, re-checked only when the selected clip (or its stored path) changes, never per frame.
+      const std::string resolved = target->audio.empty() ? std::string() : session::resolveSetPath(setFolder_, target->audio);
       if (fileCheckFor_ != resolved) {
         fileCheckFor_ = resolved;
-        fileCheckState_ = fileExists(resolved.c_str()) ? 1 : 2;
+        fileCheckState_ = resolved.empty() ? 0 : fileExists(resolved.c_str()) ? 1 : 2;
       }
-      if (fileCheckState_ == 1) {
-        ImGui::TextDisabled("file: %s", target->audio.c_str());
-      } else {
-        errorLine(dl, width, "file missing: " + target->audio);
+      if (target->audio.empty()) title += "  ·  no file yet";
+      else if (fileCheckState_ == 2) title += "  ·  FILE MISSING: " + target->audio;
+      else if (target->rate > 0) {
+        char secs[32];
+        std::snprintf(secs, sizeof secs, "  ·  %.2f s", (double)target->frames / (double)target->rate);
+        title += secs;
       }
-    } else if (target) {
-      ImGui::TextDisabled("no file stored yet");
+    }
+    if (fileCheckState_ == 2 && target && !target->audio.empty()) errorLine(dl, width, title);
+    else ImGui::TextUnformatted(fit(title, gFont, bodySize, width).c_str());
+
+    // How it launches: mode, quantize, legato, loop, gain. Greyed out with nothing to act on, so the panel never jumps.
+    {
+      const session::Clip shown = target ? *target : session::Clip();
+      auto change = [&](const std::function<void(session::Clip*)>& f) {
+        const int index = sel.clip;
+        edit([&](session::Set* s, std::string*) {
+          session::Clip* c = s->clip(index);
+          if (c) f(c);
+          return c != nullptr;
+        }, "clip");
+      };
+      const float each = std::min(S(110), (width - 3.0f * gap) / 4.0f);
+      ImGui::BeginDisabled(target == nullptr);
+      ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(S(6), S(8)));
+      ImGui::SetNextItemWidth(each);
+      if (ImGui::BeginCombo("##mode", modeShort(shown.mode), ImGuiComboFlags_NoArrowButton)) {
+        for (int i = 0; i <= (int)session::LaunchMode::Repeat; i++) {
+          const session::LaunchMode m = (session::LaunchMode)i;
+          if (ImGui::Selectable(modeShort(m), m == shown.mode) && m != shown.mode) change([m](session::Clip* c) { c->mode = m; });
+        }
+        ImGui::EndCombo();
+      }
+      ImGui::SameLine();
+      session::Quantize q = shown.quantize;
+      if (quantizeCombo("##clipq", "Q ", each, true, &q)) change([q](session::Clip* c) { c->quantize = q; });
+      ImGui::SameLine();
+      const float h = ImGui::GetFrameHeight();
+      if (stateButton("LEGATO", shown.legato, kInk, kInverse, ImVec2(each, h))) change([](session::Clip* c) { c->legato = !c->legato; });
+      ImGui::SameLine();
+      if (stateButton("LOOP", shown.loop, kInk, kInverse, ImVec2(each, h))) change([](session::Clip* c) { c->loop = !c->loop; });
+      loopBox_ = rectOf(ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
+      // The gain is applied when the finger lets go: it is baked into the samples, so a drag would rebuild them each frame.
+      if (width > S(760)) ImGui::SameLine();
+      if (!gainHeld_) gainDb_ = (float)shown.gainDb;
+      ImGui::SetNextItemWidth(each * 2.0f + gap);
+      ImGui::SliderFloat("##gain", &gainDb_, -24.0f, 12.0f, "GAIN %.1f dB");
+      gainHeld_ = ImGui::IsItemActive();
+      if (ImGui::IsItemDeactivatedAfterEdit()) {
+        const double g = std::round((double)gainDb_ * 10.0) / 10.0;
+        change([g](session::Clip* c) { c->gainDb = g; });
+      }
+      ImGui::EndDisabled();
+      ImGui::SameLine();
+      ImGui::BeginDisabled(!picked);
+      if (sel.kind == session::CellKind::Empty) {
+        if (ImGui::Button("MAKE STOP", ImVec2(each, h)))
+          edit([&](session::Set* s, std::string*) { s->setStopCell(selectedTrack_, selectedScene_); return true; }, "stop pad");
+      } else if (ImGui::Button("CLEAR", ImVec2(each, h))) {
+        clearSelected();
+      }
+      ImGui::EndDisabled();
+      ImGui::PopStyleVar();
     }
     const float button = S(96);
     // "..." and not "BROWSE": a shell that has a dialog spends 52 points here, which still leaves the field its 120 at
     // the Fold's 344-wide cover (content width 304: 136 + 52 + 96 + two gaps).
     const float browse = chooser_ ? S(52) : 0.0f;
-    const float gap = ImGui::GetStyle().ItemSpacing.x;
     ImGui::SetNextItemWidth(std::max(S(120), width - button - browse - gap * (chooser_ ? 2.0f : 1.0f)));
     const bool entered = ImGui::InputTextWithHint("##importpath", "path to a .wav file", importPath_,
                                                   sizeof importPath_, ImGuiInputTextFlags_EnterReturnsTrue);
@@ -973,7 +1154,7 @@ void Ui::frame() {
       if (ImGui::IsItemHovered()) ImGui::SetTooltip("browse for a WAV");
       ImGui::SameLine();
     }
-    ImGui::BeginDisabled(target == nullptr);
+    ImGui::BeginDisabled(!picked || sel.kind == session::CellKind::Stop);
     const bool clicked = ImGui::Button("IMPORT", ImVec2(button, 0));
     ImGui::EndDisabled();
     if (entered || clicked) {
@@ -1007,6 +1188,21 @@ void Ui::frame() {
       const std::string clipped = fit(shown, gFont, smallSize, width - open - button - gap * 2.0f);
       ImGui::TextDisabled("%s", clipped.c_str());
     }
+
+    // The grid's size: a track or a scene more, or the last one less.
+    {
+      const float each = std::min(S(110), (width - 3.0f * gap) / 4.0f);
+      ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(S(4), S(8)));
+      if (ImGui::Button("+ TRACK", ImVec2(each, 0))) resizeGrid(set.trackCount() + 1, set.sceneCount());
+      ImGui::SameLine();
+      if (ImGui::Button("- TRACK", ImVec2(each, 0))) resizeGrid(set.trackCount() - 1, set.sceneCount());
+      ImGui::SameLine();
+      if (ImGui::Button("+ SCENE", ImVec2(each, 0))) resizeGrid(set.trackCount(), set.sceneCount() + 1);
+      ImGui::SameLine();
+      if (ImGui::Button("- SCENE", ImVec2(each, 0))) resizeGrid(set.trackCount(), set.sceneCount() - 1);
+      ImGui::PopStyleVar();
+    }
+    ImGui::PopStyleVar();
   }
 
   ImGui::Dummy(ImVec2(0, S(2)));
@@ -1033,8 +1229,8 @@ void Ui::frame() {
                           (unsigned long long)host_.frames());
     }
     char setLine[192];
-    std::snprintf(setLine, sizeof setLine, "set %s  ·  %d tracks x %d scenes  ·  %d launches", set.name.c_str(),
-                  set.trackCount(), set.sceneCount(), (int)perform_.padEventsApplied());
+    std::snprintf(setLine, sizeof setLine, "set %s  ·  %d tracks x %d scenes  ·  %d launches  ·  engine %s", set.name.c_str(),
+                  set.trackCount(), set.sceneCount(), (int)perform_.padEventsApplied(), host_.options().enginePin.c_str());
     ImGui::TextDisabled("%s", fit(setLine, gFont, bodySize, width).c_str());
     if (!error_.empty()) errorLine(dl, width, error_);
   }

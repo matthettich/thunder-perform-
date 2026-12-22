@@ -68,6 +68,21 @@ class MixerState {
     set->crossfaderCurve = crossfaderCurve();
   }
 
+  // The grid grew or shrank while it plays: the strips that stay keep their live values, new ones take the set's.
+  void resize(const Set& set) {
+    const int had = trackCount();
+    const int n = std::min(kMaxTracks, std::max(0, set.trackCount()));
+    for (int t = had; t < n; t++) {
+      const Track& track = set.tracks[(size_t)t];
+      volume_[(size_t)t].store(clampVolume(track.volume), std::memory_order_relaxed);
+      pan_[(size_t)t].store(clampVolume(track.pan), std::memory_order_relaxed);
+      mute_[(size_t)t].store(track.mute ? 1 : 0, std::memory_order_relaxed);
+      solo_[(size_t)t].store(track.solo ? 1 : 0, std::memory_order_relaxed);
+      assign_[(size_t)t].store((int)track.crossfader, std::memory_order_relaxed);
+    }
+    trackCount_.store(n, std::memory_order_release);
+  }
+
   // A fresh mixer of `tracks` tracks, at the set's defaults.
   void reset(int tracks) {
     master_.store(kUnityVolume, std::memory_order_relaxed);

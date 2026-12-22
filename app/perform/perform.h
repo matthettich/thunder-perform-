@@ -118,6 +118,7 @@ class EnginePads final : public PadOutput, public PadRender {
   bool loadPads(const session::Set& set, const std::string& setFolder, std::string* error = nullptr);
   // The pads with audio the last loadPads() left in the engine.
   int loadedPads() const { return loaded_; }
+  void collect();   // control thread, now and then: frees the sample buffers the engine has finished with
   // Control thread, with the audio running: waits (at most kAdoptWaitMs) until the audio side has adopted the pads a
   // loadPads() published. The engine applies a quantum's commands BEFORE it adopts that quantum's pads, so a pad start
   // queued in the same quantum as the publish would play a pad the engine does not have yet. Two quanta are waited for:
@@ -153,6 +154,7 @@ class EnginePads final : public PadOutput, public PadRender {
   std::atomic<bool> snapMixer_{true};   // the next values are set at once and not faded to (a new engine, a new set)
   std::atomic<int64_t> padFrames_[kEnginePads] = {};   // each pad's length in the device's frames: a legato start's end
   std::vector<float> left_, right_;   // the engine's own buffers, sized in open(): nothing is allocated after it
+  std::string padKey_[kEnginePads];   // what each pad was made from (file, size, date, gain): the same key is not read again
   bool hasAudio_[kEnginePads] = {};   // the pads loadPads() gave samples to (a clip that lost its file must lose its pad)
   int loaded_ = 0;
   std::atomic<bool> stopAll_{false};  // the UI asked for it: the audio thread's next block stops the engine's voices
@@ -179,6 +181,13 @@ class Perform final : private BlockSink {
   // mixer takes the new set's values (the set is the file, so a swap is where its mixer values win), and the audio
   // starts again if it was running. False (with a reason) when it could not be started again.
   bool setSet(const session::Set& set, std::string* error = nullptr);
+  // An EDIT of the open set while it plays: the audio goes on, what is playing and queued goes on, the tempo and the
+  // faders stay where they are (a new track's come from the set). New or changed clip files are read here, on the
+  // calling thread, and are in the engine before the grid can launch them. An edit must not renumber clips: use
+  // freeClip() for a new one. False, with a reason, when the set is not valid (nothing changed).
+  bool editSet(const session::Set& set, std::string* error = nullptr);
+  // The index a new clip may take in `set`: one no cell holds and no track is playing, or a new one at the end.
+  int freeClip(const session::Set& set) const;
   bool loadSet(const std::string& path, std::string* error = nullptr);
   // The set as a file, with the tempo the transport is at (a tempo change since the load belongs to the performance)
   // and the mixer's live values (decision 32: a fader is not an edit of the set, so saving is where it is written).
@@ -203,6 +212,10 @@ class Perform final : private BlockSink {
   bool playing() const { return transport_.playing(); }
   double bpm() const { return transport_.bpm(); }          // a request: applied at the next block
   void setBpm(double bpm);
+  // A tap at `seconds` on any steady clock (the audio may not be running yet): the tempo the taps give, set at once, or
+  // 0 while there are too few.
+  double tapTempo(double seconds);
+  void setNudge(double factor) { transport_.setNudge(factor); }   // while held: 1 is off
   double beat() const { return transport_.beat(); }        // quarter notes since the transport started
   int64_t frame() const { return transport_.frame(); }
   const session::Transport& transport() const { return transport_; }
@@ -227,9 +240,12 @@ class Perform final : private BlockSink {
   int playingClip(int track) const { return launcher_.playingClip(track); }
   bool trackQueued(int track) const { return launcher_.queued(track); }
   int queuedClip(int track) const { return launcher_.queuedClip(track); }
+  // Where the playing clip is, 0 .. 1 of its length, or -1 when the track is silent or the clip has no length.
+  double clipProgress(int track) const;
 
   // The engine the grid's pads start, or null when a shell or a test passed another PadOutput. Control thread: its
   // engine handle is where a clip's audio goes.
+  void collect() { enginePads_.collect(); }   // UI thread, once a frame (EnginePads::collect)
   EnginePads* enginePads() { return pads_ == &enginePads_ ? &enginePads_ : nullptr; }
 
   // The folder the open set's stored audio paths resolve against ("" when it was not loaded from a file). Setting it
@@ -258,7 +274,8 @@ class Perform final : private BlockSink {
  private:
   void onBlock(int64_t blockStart, int frames) override { advanceBlock(blockStart, frames); }
   void syncClock(double bpm);
-  bool loadEnginePads();                 // control thread: the set's clips into the engine; true when it published them
+  bool loadEnginePads() { return loadEnginePads(launcher_.set()); }
+  bool loadEnginePads(const session::Set& set);                 // control thread: the set's clips into the engine; true when it published them
   void pushPad(const PadEvent& event);   // audio thread
   session::TimePoint clockNow() const { return transport_.now(); }
 
