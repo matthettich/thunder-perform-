@@ -89,8 +89,7 @@ void Launcher::adopt(const TimePoint& at) {
   if (!next) return;
   const int before = std::min(live_->trackCount(), kMaxTracks);
   Set* old = live_;
-  live_ = next;
-  retired_.store(old, std::memory_order_release);
+  live_ = next;   // `old` is read below and handed back last: from then on the pressing thread may free it
   const int now = std::min(live_->trackCount(), kMaxTracks);
   for (int t = now; t < before; t++) {   // a removed track: whatever it plays stops, whatever it had queued is gone
     if (playing_[t].active) {
@@ -115,11 +114,21 @@ void Launcher::adopt(const TimePoint& at) {
       p.endFrame = p.loopAt;
       p.loopAt = -1;
     }
-    // It starts or stops following the tempo, or its own tempo was corrected: it goes on from the same place in the file.
+    // It starts or stops following the tempo, its own tempo was corrected, or another part of the file is the clip now:
+    // it goes on from the same place in the FILE, or from as far into the new part when that place is outside it.
+    const Clip* was = old->clip(p.clip);
     const double beats = clip->syncedBeats();
     const int64_t own = clip->lengthFrames(at.sampleRate);
-    if (beats == p.clipBeats || own <= 0 || !at.playing) continue;
-    const double played = p.clipBeats > 0.0 ? (at.beat - p.originBeat) / p.clipBeats : (double)(at.frame - p.originFrame) / (double)own;
+    const bool cut = was && was->frames == clip->frames && (was->start != clip->start || was->regionEnd() != clip->regionEnd());
+    if ((beats == p.clipBeats && !cut) || own <= 0 || !at.playing) continue;
+    const int64_t had = was ? was->lengthFrames(at.sampleRate) : own;
+    double played = p.clipBeats > 0.0 ? (at.beat - p.originBeat) / p.clipBeats
+                                      : (double)(at.frame - p.originFrame) / (double)std::max<int64_t>(1, had);
+    if (cut) {
+      const double place = (double)was->start + played * (double)was->regionFrames();
+      played = (place - (double)clip->start) / (double)clip->regionFrames();
+      played -= std::floor(played);
+    }
     p.clipBeats = beats;
     if (beats > 0.0) {
       p.originBeat = at.beat - played * beats;
@@ -132,6 +141,7 @@ void Launcher::adopt(const TimePoint& at) {
     p.resync = true;
     p.resyncedAt = at.frame - kResyncFrames;   // at once: a person pressed a button
   }
+  retired_.store(old, std::memory_order_release);
 }
 
 void Launcher::reset() {

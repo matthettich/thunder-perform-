@@ -11,7 +11,7 @@ frame it was launched on, and the mixer band changes what is heard. **Start from
 |---|---|---|---|
 | 0 | Repo, engine submodule, native UI, CI, test tone | 100% | Built; the Fold test is still Matt's |
 | 1 | Grid, scenes, launch rules, mixer, crossfader, audio clips | 90% | Built; the Fold test and the review doc are left |
-| 2 | Stretch, tempo detection, warp markers, clip editor | 35% | Tempo found on import, clips follow the set by speed (pitch moves too); no stretch, markers or editor |
+| 2 | Stretch, tempo detection, warp markers, clip editor | 50% | Tempo found on import, clips follow the set by speed (pitch moves too), start / end on the wave; no stretch or warp markers |
 | 3 | DJ EQ / filter, sends, FX, cue output | 0% | |
 | 4 | MIDI Learn, controller profiles | 0% | |
 | 5 | STEM module (Thunder Plus `beta` + `native`) | 0% | |
@@ -24,11 +24,9 @@ frame it was launched on, and the mixer band changes what is heard. **Start from
 1. **Phase 1, last step:** the grid under real fingers on the Fold (two pads at once), and `docs/REVIEW-PHASE-1.md`.
 2. **Phase 2, tempo on real loops:** detection has only heard synthesized ones. Import a dozen real loops, note what it
    gets wrong, and correct `tempo.cpp` from that.
-3. **Phase 2, a file that does not start on its beat:** `TempoAnalysis::firstDownbeatFrame` is found and not used yet. It
-   needs a start point on the clip (and then an end point: the first piece of the clip editor).
-4. **Phase 2, stretch (Signalsmith, MIT).** A design is needed before code: the engine's track strips take the engine's
+3. **Phase 2, stretch (Signalsmith, MIT).** A design is needed before code: the engine's track strips take the engine's
    own voices, so a stretched clip rendered here needs either an input into those strips (an engine PR) or its own mixer.
-5. Then warp markers and the clip editor.
+4. Then warp markers, and zoom in the wave (a long file is hard to cut to the hundredth on a phone).
 
 ## The engine
 

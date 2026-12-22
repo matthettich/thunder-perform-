@@ -755,3 +755,17 @@ pitch moves with it, like a record.
 **Why speed before stretch.** It needs nothing new from the engine and makes a set of loops playable today. Stretching
 (pitch kept) needs a sound path the engine's track strips do not have for audio rendered by this app, and that is a
 design of its own.
+
+## 37. A clip can be a part of its file
+
+**Decision.** `Clip::start` and `Clip::end` (the file's own frames; an end of 0 is the file's end). Only that part becomes
+the engine's pad, so its length, its loop, its beats and legato are all simply the clip's, and the launcher knows nothing
+of files. An edge cut inside the sound is faded over 32 frames in and 96 out, so a pass does not click.
+
+- **Moving an edge while the clip plays** keeps the place in the file, or, when that place is now outside, the same way
+  into the new part.
+- **EDIT shows the wave in the mixer band's place.** A phone has room for one of them. The nearer edge comes to the
+  finger; the end lands on whole beats when the tempo is known (Shift leaves it free); a change is applied on release,
+  because it rebuilds the clip's samples.
+- **TRIM is a button, not automatic.** It uses the detected first downbeat and loop length, which is a guess on anything
+  but a clean loop, and a file must never be cut without being asked.

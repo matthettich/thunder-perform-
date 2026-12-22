@@ -458,6 +458,33 @@ int main() {
     check(anyAt(ev, 32000 + 72000, EventKind::Retrigger, 0, c), "and the three beats left take three beats of the set");
   }
 
+  // ---- the clip's part of the file is moved while it plays: it goes on from the same place in the file
+  {
+    Rig r;
+    tp::session::Clip loop;
+    loop.frames = 200000;
+    loop.bpm = 120.0;   // a beat is 24000 frames
+    loop.sync = true;
+    loop.setRegion(4000, 100000);   // four beats
+    const int c = r.set.addClip(0, 0, loop);
+    r.ready();
+    check(loop.beats() == 4.0 && loop.lengthFrames(48000) == 96000, "a clip is as long as its part of the file");
+    r.launcher.requestLaunch(0, 0, r.t);
+    r.runTo(48000);   // at file frame 52000
+    Set edited = r.launcher.set();
+    edited.clip(c)->setRegion(28000, 76000);   // two beats, a beat later
+    r.launcher.updateSet(edited);
+    auto ev = r.runTo(72000 + 128);
+    bool went = false;
+    for (const auto& e : ev) went |= e.kind == EventKind::Resync && e.frame == 48000 && std::llabs(e.offset - 24000) < 8;
+    check(went, "moving the start and end keeps the place in the file (24000 into the new part)");
+    check(anyAt(ev, 72000, EventKind::Retrigger, 0, c), "and it loops at the new end");
+    tp::session::Clip odd;
+    odd.frames = 1000;
+    odd.setRegion(990, 995);
+    check(odd.start >= 0 && odd.regionFrames() >= tp::session::Clip::kMinRegion && odd.regionEnd() <= 1000, "a part is kept inside the file");
+  }
+
   // ---- STOP: nothing is heard, so nothing is shown playing and the next PLAY starts empty
   {
     Rig r;

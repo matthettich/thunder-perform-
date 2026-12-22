@@ -141,6 +141,7 @@ int main(int argc, char** argv) {
   std::string out = "ui.ppm";
   std::string setPath;
   bool playing = false;
+  std::string import;
   double seconds = 0.6;
   int width = 1280, height = 800;
   for (int i = 1; i < argc; i++) {
@@ -148,10 +149,11 @@ int main(int argc, char** argv) {
     if (a == "--out" && i + 1 < argc) out = argv[++i];
     else if (a == "--set" && i + 1 < argc) setPath = argv[++i];
     else if (a == "--playing") playing = true;
+    else if (a == "--import" && i + 1 < argc) import = argv[++i];   // into the second scene's first pad, with EDIT on
     else if (a == "--seconds" && i + 1 < argc) seconds = std::atof(argv[++i]);
     else if (a == "--size" && i + 2 < argc) { width = std::atoi(argv[++i]); height = std::atoi(argv[++i]); }
     else if (a == "--help" || a == "-h") {
-      std::printf("usage: %s --out shot.ppm [--playing] [--seconds N] [--size W H] [--set FILE.tpset]\n", argv[0]);
+      std::printf("usage: %s --out shot.ppm [--playing] [--seconds N] [--size W H] [--set FILE.tpset] [--import AUDIO]\n", argv[0]);
       return 0;
     }
   }
@@ -178,6 +180,12 @@ int main(int argc, char** argv) {
   if (!setPath.empty()) {
     std::string why;
     if (!ui.loadSet(setPath, &why)) std::fprintf(stderr, "set did not load: %s\n", why.c_str());
+  }
+  if (!import.empty()) {
+    std::string why;
+    ui.select(0, 1);
+    if (!ui.importSelected(import, &why)) std::fprintf(stderr, "no import: %s\n", why.c_str());
+    ui.setEditing(true);
   }
   ui.start();
   if (playing) {

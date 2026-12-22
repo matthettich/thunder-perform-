@@ -558,6 +558,13 @@ void mixerIsHeard() {
   const Level gained = level(quiet, true, false, nullptr, nullptr);
   check(close(gained.l, file * std::pow(10.0, -6.0 / 20.0)), "a clip's own gain of -6 dB is heard" + say(gained));
 
+  // A part of the file: 0.4 s of it is 19200 frames, played once from frame 1024. The second half of the reading window
+  // (19200 .. 38400) then holds only its last 1024 frames.
+  tp::session::Set part = set;
+  part.clips[0].setRegion(24000, 43200);
+  const Level cut = level(part, true, false, nullptr, nullptr);
+  check(cut.l > 0.0 && std::fabs(cut.l - file * std::sqrt(1024.0 / 19200.0)) < file * 0.02, "only the clip's part of its file is played" + say(cut));
+
   const Level half = level(set, true, false, nullptr, [](Mix& m) { m.setVolume(0, 112); });
   check(close(half.l, file * 0.25), "a fader moved to 112 while the clip plays is -12 dB" + say(half));
   const Level up = level(set, true, false, nullptr, [](Mix& m) { m.setVolume(0, 255); });

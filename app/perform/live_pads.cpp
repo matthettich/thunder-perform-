@@ -32,12 +32,13 @@ constexpr uint64_t kPadBytes = 2047ull << 20;   // the engine's ceiling is 2 GB
 #endif
 
 // What a pad is made from, so an edit does not read every file again: the file as it is on disk and the gain.
-std::string padKey(const std::string& path, double gainDb) {
+std::string padKey(const std::string& path, const session::Clip& clip) {
   std::error_code ec;
   const auto size = std::filesystem::file_size(path, ec);
   if (ec) return std::string();
   const auto when = std::filesystem::last_write_time(path, ec).time_since_epoch().count();
-  return path + "|" + std::to_string((unsigned long long)size) + "|" + std::to_string((long long)when) + "|" + std::to_string(gainDb);
+  return path + "|" + std::to_string((unsigned long long)size) + "|" + std::to_string((long long)when) + "|" + std::to_string(clip.gainDb) + "|" +
+         std::to_string((long long)clip.start) + "|" + std::to_string((long long)clip.end);
 }
 
 constexpr double kPadRootNote = 48.0;   // the note that plays a pad as recorded (live.h, thunder_live_note_on)
@@ -148,7 +149,7 @@ bool EnginePads::loadPads(const session::Set& set, const std::string& setFolder,
       continue;
     }
     const std::string path = session::resolveSetPath(setFolder, clip.audio);
-    const std::string key = padKey(path, clip.gainDb);
+    const std::string key = padKey(path, clip);
     if (hasAudio_[i] && !key.empty() && key == padKey_[i]) {   // already this file at this gain
       padFrames_[i].store(clip.lengthFrames(rate_), std::memory_order_relaxed);
       loaded_++;
@@ -160,6 +161,21 @@ bool EnginePads::loadPads(const session::Set& set, const std::string& setFolder,
     if (!session::readAudioSamples(path, &left, &right, &info, &why)) {
       fail(why.empty() ? clip.audio + ": the samples did not load" : why);
       continue;
+    }
+    // Only the clip's part of the file becomes the pad, so its length, its loop and its beats are the pad's own. An edge
+    // cut inside the sound gets a fade too short to hear as one: without it every pass would click.
+    const int64_t have = (int64_t)left.size();
+    const int64_t from = std::min(clip.start, have), to = std::max(from, std::min(clip.regionEnd(), have));
+    if (from > 0 || to < have) {
+      for (std::vector<float>* side : {&left, &right}) {
+        if (side->empty()) continue;
+        side->erase(side->begin() + (std::ptrdiff_t)to, side->end());
+        side->erase(side->begin(), side->begin() + (std::ptrdiff_t)from);
+        const size_t n = side->size();
+        const size_t in = from > 0 ? std::min<size_t>(32, n / 2) : 0, out = to < have ? std::min<size_t>(96, n / 2) : 0;
+        for (size_t k = 0; k < in; k++) (*side)[k] *= (float)k / (float)in;
+        for (size_t k = 0; k < out; k++) (*side)[n - 1 - k] *= (float)k / (float)out;
+      }
     }
     // The clip's own gain goes into its samples here, once. A mono file also gets +3 dB: the engine pans a mono voice
     // with an equal-power law (-3 dB in each side at the centre), and a clip has to play at its file's level whether
