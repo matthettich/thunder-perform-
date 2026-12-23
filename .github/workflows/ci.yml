@@ -88,6 +88,15 @@ jobs:
           (cd out && sha256sum *.apk | tee SHA256.txt)
           unzip -l out/*.apk | grep -E 'lib/arm64-v8a/|AndroidManifest' | head -20
           "$ANDROID_HOME/build-tools/35.0.0/aapt2" dump badging out/*.apk | grep -E 'package:|sdkVersion|native-code' || true
+      # A build signed with any other key would not install over the one on the phone (docs/DECISIONS.md 49).
+      - name: The APK is signed with the test key
+        run: |
+          set -eo pipefail
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs out/*.apk | tee certs.txt
+          if ! grep -qi 'fdbe42959cae2226640045219c6e00256fbb2cf2ee1bbbec3bda87022eadad5b' certs.txt; then
+            echo "::error::the APK is not signed with app/platform/android/ci-debug.keystore"
+            exit 1
+          fi
       - uses: actions/upload-artifact@v4
         with:
           name: apk-android

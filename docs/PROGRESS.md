@@ -63,5 +63,5 @@ The rolling Android build, from the last green push:
 
 ## Needs Matt
 
-- The Fold: install the test build and follow `docs/REVIEW-PHASE-0.md`, then press around the grid.
+- The Fold: **uninstall the old test build once** (its key changed with every build, decision 49), then install the new one and follow `docs/REVIEW-PHASE-0.md`, then press around the grid.
 - GitHub Pages for the old web app can be turned off (repo settings).

@@ -170,6 +170,7 @@ endif()
 if(WIN32 AND THUNDER_BUILD_SHELLS)
   add_executable(ThunderPerform WIN32
     platform/win/main_win.cpp
+    platform/win/icon.rc
     "${imgui_SOURCE_DIR}/backends/imgui_impl_win32.cpp"
     "${imgui_SOURCE_DIR}/backends/imgui_impl_dx11.cpp")
   # comdlg32: GetOpenFileNameW/GetSaveFileNameW, the shell's file dialogs (decision 28).
@@ -183,13 +184,16 @@ if(APPLE AND THUNDER_BUILD_SHELLS)
   enable_language(OBJCXX)
   add_executable(ThunderPerform MACOSX_BUNDLE
     platform/mac/main_mac.mm
+    icons/icon.icns
     "${imgui_SOURCE_DIR}/backends/imgui_impl_osx.mm"
     "${imgui_SOURCE_DIR}/backends/imgui_impl_metal.mm")
   # GameController: imgui_impl_osx lights up gamepad navigation through GCController.
   target_link_libraries(ThunderPerform PRIVATE tp_ui
     "-framework Cocoa" "-framework Metal" "-framework MetalKit" "-framework QuartzCore" "-framework GameController")
   target_compile_options(ThunderPerform PRIVATE -fobjc-arc -Wno-deprecated-declarations)
+  set_source_files_properties(icons/icon.icns PROPERTIES MACOSX_PACKAGE_LOCATION Resources)
   set_target_properties(ThunderPerform PROPERTIES
+    MACOSX_BUNDLE_ICON_FILE icon.icns
     OUTPUT_NAME "Thunder Perform"
     MACOSX_BUNDLE_BUNDLE_NAME "Thunder Perform"
     MACOSX_BUNDLE_GUI_IDENTIFIER "com.matthettich.thunderperform"

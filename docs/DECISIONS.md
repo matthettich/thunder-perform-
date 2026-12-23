@@ -931,3 +931,14 @@ The audit that led to this is `GUI-AUDIT.md`.
   says so. A set that was changed is never touched.
 - **The right mouse button** opens a control's menu, as in Thunder Plus: the value to type in the unit it is shown in, RESET,
   LEARN MIDI, FORGET. On a pad it picks the pad, as before.
+
+## 49. Every Android test build has the same key, and the app has its own icon
+
+**Decision.** `app/platform/android/ci-debug.keystore` signs every debug APK, and CI fails if one is signed with another.
+
+- **Why.** Each CI runner used to make its own debug key, so no test build could be installed over the last one: Android
+  said "something went wrong" on Matt's phone. **A build from before this has to be uninstalled once.**
+- **It is public on purpose,** as Thunder Plus's own is: anyone can sign with it, so it is for test builds only. A release
+  gets a private key from repository secrets, and that will mean one more uninstall.
+- **The icon** is Thunder Plus's two dogs over a grid of clips in the skin's pink and green. `tools/make-icon.py` draws it for
+  all three platforms from the engine submodule's art.

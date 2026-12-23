@@ -221,7 +221,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
 
   ImGui_ImplWin32_EnableDpiAwareness();
 
-  WNDCLASSEXW wc = {sizeof(wc), CS_CLASSDC, wndProc, 0, 0, instance, nullptr, nullptr, nullptr, nullptr,
+  WNDCLASSEXW wc = {sizeof(wc), CS_CLASSDC, wndProc, 0, 0, instance, LoadIconW(instance, MAKEINTRESOURCEW(1)), nullptr, nullptr, nullptr,
                     L"ThunderPerform", nullptr};
   RegisterClassExW(&wc);
   RECT area = {0, 0, 1280, 800};
