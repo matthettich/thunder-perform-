@@ -136,6 +136,10 @@ void initGraphics(android_app* app) {
   gInitialized = true;
 }
 
+// The finger that is ImGui's mouse, by its pointer id; -1 when there is none. ImGui has one mouse and its Android backend
+// drops every finger after the first, so the others go to the Ui, which knows what it drew where (Ui::finger).
+int32_t gFirst = -1;
+
 void shutdownGraphics() {
   if (!gInitialized) return;
   // The UI object belongs to the surface (it re-reads the display's size every frame); the host and the audio it
@@ -188,10 +192,6 @@ void handleCommand(android_app* app, int32_t command) {
       break;
   }
 }
-
-// The finger that is ImGui's mouse, by its pointer id; -1 when there is none. ImGui has one mouse and its Android backend
-// drops every finger after the first, so the others go to the Ui, which knows what it drew where (Ui::finger).
-int32_t gFirst = -1;
 
 int32_t handleInput(android_app*, AInputEvent* event) {
   if (AInputEvent_getType(event) != AINPUT_EVENT_TYPE_MOTION || AMotionEvent_getPointerCount(event) == 0 || !gUi ||
