@@ -228,6 +228,10 @@ class Perform final : private BlockSink {
   bool saveSet(const std::string& path, std::string* error = nullptr) const;
 
   // ---- the mixer ------------------------------------------------------------------------------------------------
+  // Beat repeat, held down (Launcher::setRepeat): in beats, 0 lets go.
+  void setRepeat(int track, double beats) { launcher_.setRepeat(track, beats); }
+  double repeat(int track) const { return launcher_.repeat(track); }
+
   // The live mixer: volume, pan, mute, solo and crossfader side per track, plus the crossfader and its curve. The UI
   // writes it while the audio runs (a fader drag may not stop the device), and the gain rules live in it, so the UI
   // and a later engine read one answer (docs/DECISIONS.md item 28).

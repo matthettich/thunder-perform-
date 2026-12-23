@@ -141,6 +141,7 @@ void shutdownGraphics() {
   // The UI object belongs to the surface (it re-reads the display's size every frame); the host and the audio it
   // owns are not the surface's: they live for the process.
   gUi.reset();
+  gFirst = -1;
   ImGui_ImplOpenGL3_Shutdown();
   ImGui_ImplAndroid_Shutdown();
   tp::ui::shutdown();
@@ -188,7 +189,63 @@ void handleCommand(android_app* app, int32_t command) {
   }
 }
 
-int32_t handleInput(android_app*, AInputEvent* event) { return ImGui_ImplAndroid_HandleInputEvent(event); }
+// The finger that is ImGui's mouse, by its pointer id; -1 when there is none. ImGui has one mouse and its Android backend
+// drops every finger after the first, so the others go to the Ui, which knows what it drew where (Ui::finger).
+int32_t gFirst = -1;
+
+int32_t handleInput(android_app*, AInputEvent* event) {
+  if (AInputEvent_getType(event) != AINPUT_EVENT_TYPE_MOTION || AMotionEvent_getPointerCount(event) == 0 || !gUi ||
+      (AInputEvent_getSource(event) & AINPUT_SOURCE_TOUCHSCREEN) != AINPUT_SOURCE_TOUCHSCREEN ||
+      AMotionEvent_getToolType(event, 0) != AMOTION_EVENT_TOOL_TYPE_FINGER)
+    return ImGui_ImplAndroid_HandleInputEvent(event);   // keys, a mouse, a pen
+  using Touch = tp::ui::Ui::Touch;
+  ImGuiIO& io = ImGui::GetIO();
+  const int32_t action = AMotionEvent_getAction(event);
+  const size_t index = (size_t)((action & AMOTION_EVENT_ACTION_POINTER_INDEX_MASK) >> AMOTION_EVENT_ACTION_POINTER_INDEX_SHIFT);
+  const int32_t id = AMotionEvent_getPointerId(event, index);
+  const float x = AMotionEvent_getX(event, index), y = AMotionEvent_getY(event, index);
+  io.AddMouseSourceEvent(ImGuiMouseSource_TouchScreen);
+  switch (action & AMOTION_EVENT_ACTION_MASK) {
+    case AMOTION_EVENT_ACTION_DOWN:
+    case AMOTION_EVENT_ACTION_POINTER_DOWN:
+      if ((action & AMOTION_EVENT_ACTION_MASK) == AMOTION_EVENT_ACTION_DOWN) {   // a new gesture: nothing is held from the last
+        gUi->finger(0, Touch::Cancel, 0.0f, 0.0f);
+        gFirst = -1;
+      }
+      if (gFirst < 0) {
+        gFirst = id;
+        io.AddMousePosEvent(x, y);
+        io.AddMouseButtonEvent(0, true);
+      } else {
+        gUi->finger(id, Touch::Down, x, y);
+      }
+      return 1;
+    case AMOTION_EVENT_ACTION_UP:
+    case AMOTION_EVENT_ACTION_POINTER_UP:
+      if (id == gFirst) {
+        gFirst = -1;
+        io.AddMousePosEvent(x, y);
+        io.AddMouseButtonEvent(0, false);
+      } else {
+        gUi->finger(id, Touch::Up, x, y);
+      }
+      return 1;
+    case AMOTION_EVENT_ACTION_MOVE:   // one event for all of them
+      for (size_t i = 0; i < AMotionEvent_getPointerCount(event); i++) {
+        const int32_t each = AMotionEvent_getPointerId(event, i);
+        if (each == gFirst) io.AddMousePosEvent(AMotionEvent_getX(event, i), AMotionEvent_getY(event, i));
+        else gUi->finger(each, Touch::Move, AMotionEvent_getX(event, i), AMotionEvent_getY(event, i));
+      }
+      return 1;
+    case AMOTION_EVENT_ACTION_CANCEL:   // the system took the touch (a gesture, a call)
+      gUi->finger(0, Touch::Cancel, 0.0f, 0.0f);
+      if (gFirst >= 0) io.AddMouseButtonEvent(0, false);
+      gFirst = -1;
+      return 1;
+    default:
+      return 0;
+  }
+}
 
 }  // namespace
 

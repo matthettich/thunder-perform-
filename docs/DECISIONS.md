@@ -804,3 +804,25 @@ knob moves its **dry / wet**: at flat they are fully dry and the sound passes un
   Matt's OK). Move the pin when that is merged: the phone needs it.
 - **Two slots a track are left** for effects held down with a finger. The engine's delay and reverbs cost far more than a
   filter even when dry, so they should not sit on every track.
+
+## 40. Beat repeat is the launcher's, held down, and the clip goes on under it
+
+**Decision.** `Launcher::setRepeat(track, beats)` plays the grid step the finger came down in again on every line, as
+`Resync` events, until it is let go. The clip's own place runs on in silence, so letting go lands where it would have been.
+
+- **The part is the step already under the finger**, not the next one: the first repeat is at most one step away.
+- **Another size while held keeps the part** and changes only the grid. A clip launched under a held repeat is taken from
+  its start. A stop, and a one-shot's own end, end it.
+- **Not the engine's `retrig` effect:** it depends on the engine's transport, records before it repeats and costs a slot.
+  This costs one note a repeat and is as exact as a launch.
+- A part near a clip's end is moved back so that all of it fits. A cut is the engine's own crossfade, a few milliseconds.
+
+## 41. Every finger after the first goes to the Ui itself
+
+**Decision.** ImGui has one mouse and its Android backend drops every other finger, so two pads at once could not work.
+The Android shell gives ImGui the first finger and hands the rest to `Ui::finger`, which acts on what the last frame drew
+there: pads, scenes, stops, faders, EQ, mute, solo, repeat and the band's tabs. A finger holds what it came down on.
+
+- **The clip panel, the tempo bar and EDIT stay one-finger.** They are not played with two hands.
+- A first finger that lifts while others stay down frees ImGui's mouse for the next finger to land.
+- A touch screen on Windows still reaches the app as a mouse: `WM_POINTER` can call the same function later.

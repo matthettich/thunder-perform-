@@ -36,6 +36,9 @@ double beatAt(const TimePoint& t, int64_t frame) { return t.beat + (double)(fram
 // restart it is not worth one.
 constexpr int64_t kResyncFrames = 2048;
 
+// The first line of a `grid` that is really after `beat`: a beat a rounding short of a line is on it.
+double lineAfter(double beat, double grid) { return (std::floor(beat / grid + 1e-6) + 1.0) * grid; }
+
 int eventOrder(Launcher::EventKind k) {
   switch (k) {
     case Launcher::EventKind::Stop: return 0;
@@ -82,6 +85,41 @@ void Launcher::place(Playing* p, const TimePoint& now) {
   p->originFrame = now.frame + (int64_t)std::llround((p->originBeat - now.beat) * framesPerBeat(now));
   if (p->loopAt >= 0) p->loopAt = endAt;
   else if (p->endFrame > 0) p->endFrame = endAt;
+}
+
+void Launcher::followRepeat(int t, const TimePoint& now) {
+  Roll& roll = roll_[(size_t)t];
+  Playing& p = playing_[(size_t)t];
+  const double want = (double)repeatWant_[(size_t)t].load(std::memory_order_acquire);
+  if (!p.active) {   // nothing to repeat yet: a clip that starts under a held button is taken up at its launch
+    roll = Roll();
+    return;
+  }
+  if (!(want > 0.0)) {
+    if (roll.sounding) {   // back to where the clip would have been, now
+      p.resync = true;
+      p.resyncedAt = now.frame - kResyncFrames;
+    }
+    roll = Roll();
+    return;
+  }
+  if (roll.beats == want) {
+    // The beat jumped (a seek, a tempo tap): the next line is the next one from here. A line a frame ago is this one.
+    if (roll.nextBeat < now.beat - 1.0 / framesPerBeat(now) || roll.nextBeat > now.beat + want + 1e-6) roll.nextBeat = lineAfter(now.beat, want);
+    return;
+  }
+  const bool fresh = !(roll.beats > 0.0);
+  roll.beats = want;
+  roll.nextBeat = lineAfter(now.beat, want);
+  if (!fresh) return;   // another size of the same part
+  // The part is the grid step the finger came down in, so the first repeat is at most one step away.
+  const Clip* clip = live_->clip(p.clip);
+  const int64_t own = clip ? clip->lengthFrames(now.sampleRate) : 0;
+  const double beat = roll.nextBeat - want;
+  double from = p.clipBeats > 0.0 ? (beat - p.originBeat) / p.clipBeats
+                                  : own > 0 ? (double)(frameFor(now, beat) - p.originFrame) / (double)own : 0.0;
+  if (from < 0.0) from = p.looped ? from + 1.0 : 0.0;
+  roll.from = std::min(1.0, std::max(0.0, from));
 }
 
 void Launcher::adopt(const TimePoint& at) {
@@ -149,6 +187,7 @@ void Launcher::reset() {
     pending_[t] = Pending();
     playing_[t] = before_[t] = Playing();
     held_[t] = false;
+    roll_[t] = Roll();
   }
   eventCount_ = 0;
   last_ = TimePoint();
@@ -474,6 +513,7 @@ int Launcher::advance(const TimePoint& blockStart, int frames) {
     // STOP silences everything (Perform::stop), so nothing is playing any more: the grid must not show a clip nobody
     // hears, and the next PLAY must not bring it back. A press that waits for that PLAY stays queued.
     for (Playing& p : playing_) p = Playing();
+    for (Roll& r : roll_) r = Roll();
     publish();
     return eventCount_;
   }
@@ -496,7 +536,9 @@ int Launcher::advance(const TimePoint& blockStart, int frames) {
     Pending& p = pending_[(size_t)t];
     // A repeat or a very short loop can owe more than one restart in a long block; go on until the block's end.
     const int64_t blockEnd = blockStart.frame + frames;
-    if (Playing& now = playing_[(size_t)t]; now.active && now.resync && blockStart.frame - now.resyncedAt >= kResyncFrames) {
+    Roll& roll = roll_[(size_t)t];
+    followRepeat(t, blockStart);
+    if (Playing& now = playing_[(size_t)t]; now.active && now.resync && !roll.sounding && blockStart.frame - now.resyncedAt >= kResyncFrames) {
       const Clip* clip = live_->clip(now.clip);
       const int64_t own = clip ? clip->lengthFrames(blockStart.sampleRate) : 0;
       const int64_t next = std::max(now.loopAt, now.endFrame);
@@ -521,7 +563,29 @@ int Launcher::advance(const TimePoint& blockStart, int frames) {
       Playing& now = playing_[(size_t)t];
       const bool pressDue = p.active && p.atFrame < blockEnd;
       const bool loopDue = now.active && now.loopAt >= 0 && now.loopAt < blockEnd;
-      if (!pressDue && !loopDue) break;
+      const Clip* rolled = now.active && roll.beats > 0.0 ? live_->clip(now.clip) : nullptr;
+      const int64_t rolledLength = rolled ? rolled->lengthFrames(blockStart.sampleRate) : 0;
+      const int64_t rollAt = rolledLength > 0 ? std::max(blockStart.frame, frameFor(blockStart, roll.nextBeat)) : blockEnd;
+      const bool rollDue = rollAt < blockEnd && !(now.endFrame > 0 && rollAt >= now.endFrame);   // a one-shot still ends
+      if (!pressDue && !loopDue && !rollDue) break;
+
+      // A repeat of the held part: before the loop's own restart on the same frame, after a press.
+      if (rollDue && (!pressDue || rollAt < p.atFrame) && (!loopDue || rollAt <= now.loopAt)) {
+        const double part = now.clipBeats > 0.0 ? roll.beats / now.clipBeats * (double)rolledLength : roll.beats * framesPerBeat(blockStart);
+        const double from = std::min(roll.from * (double)rolledLength, (double)rolledLength - part);   // all of it fits
+        Event e;
+        e.kind = EventKind::Resync;
+        e.track = t;
+        e.clip = now.clip;
+        e.frame = rollAt;
+        e.offset = std::min(rolledLength - 1, (int64_t)std::llround(std::max(0.0, from)));
+        if (now.clipBeats > 0.0) e.rate = followRate(blockStart, rolled->bpm);
+        if (!pushEvent(e)) { full = true; break; }
+        roll.nextBeat += roll.beats;
+        roll.sounding = true;
+        now.resync = false;
+        continue;
+      }
 
       if (loopDue && (!pressDue || now.loopAt < p.atFrame)) {
         // Decision 23: a loop restarts at its own end, `launch frame + n x length`, as a Retrigger on the pad the host
@@ -537,8 +601,10 @@ int Launcher::advance(const TimePoint& blockStart, int frames) {
         e.frame = at;
         const double beats = clip ? clip->syncedBeats() : 0.0;
         if (beats > 0.0) e.rate = followRate(blockStart, clip->bpm);
-        if (!pushEvent(e)) { full = true; break; }
+        // Under a repeat the loop goes round in silence.
+        if (!(roll.sounding && length > 0) && !pushEvent(e)) { full = true; break; }
         if (length > 0) {
+          now.looped = true;
           now.startFrame = now.originFrame = at;
           now.loopAt = at + length;
           now.resync = false;
@@ -566,6 +632,7 @@ int Launcher::advance(const TimePoint& blockStart, int frames) {
         e.frame = at;
         if (!pushEvent(e)) { full = true; break; }   // no room: the stop stays queued for the next block
         now = Playing();
+        roll = Roll();
         p = Pending();
         continue;
       }
@@ -619,7 +686,14 @@ int Launcher::advance(const TimePoint& blockStart, int frames) {
       now.originBeat = startBeat - (beats > 0.0 ? offsetBeats : (double)startOffset / framesPerBeat(blockStart));
       now.resync = false;
       now.resyncedAt = at;
+      now.looped = false;
       if (beats > 0.0) place(&now, blockStart);
+      if (roll.beats > 0.0 || repeatWant_[(size_t)t].load(std::memory_order_acquire) > 0.0f) {   // a held repeat takes the new clip
+        roll.beats = (double)repeatWant_[(size_t)t].load(std::memory_order_acquire);
+        roll.from = length > 0 ? (double)startOffset / (double)length : 0.0;
+        roll.nextBeat = roll.beats > 0.0 ? lineAfter(startBeat, roll.beats) : 0.0;
+        roll.sounding = false;
+      }
 
       if (gridRepeats) {
         p.atBeat = p.atBeat + grid;
