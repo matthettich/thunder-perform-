@@ -1013,3 +1013,13 @@ stretching, the cue and saving needed nothing new.
 - **On Windows the app now runs in UTF-8** (`platform/win/utf8.manifest`), so a song or a user name outside the system's code
   page is found. That was wrong for sounds too.
 - **Tried with `ELECTRO`:** 224 beats at 131 BPM, about 30 s to render on two desktop cores.
+
+## 55. A sliced or synced instrument is chopped as the page chops it
+
+**Decision.** `app/song/chop` is the page's `loopSecs` and `findHits`, number for number. Each pad that such an instrument plays
+hands the render its loop length and hits; the engine slices and stretches from there.
+
+- **It listens to what the page listens to:** the pad as rendered, with its pad effects, at the playing rate, left side only.
+- **Checked against the page's own code,** run by `tools/chop-reference.mjs`. Run it again when the engine's pin moves.
+- **A SoundFont pad cannot be chopped:** it is played note by note and has no loop. It is listed on the clip.
+- `kRendererVersion` is 2: songs rendered before this are made again.
