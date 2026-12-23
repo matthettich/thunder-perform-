@@ -360,6 +360,7 @@ bool Ui::importSelected(const std::string& path, std::string* error) {
     if (cell.kind == session::CellKind::Clip && set->clip(cell.clip)) clip = *set->clip(cell.clip);
     clip.bpm = 0.0;   // the old file's; the new one is listened to below
     clip.sync = false;
+    clip.start = clip.end = 0;
     const bool fresh = cell.kind != session::CellKind::Clip;
     if (!session::importClipAudio(&clip, setFolder_, path, why)) {
       if (why->empty()) *why = "the file did not import";
@@ -393,13 +394,14 @@ bool Ui::importSelected(const std::string& path, std::string* error) {
   return true;
 }
 
-void Ui::detectTempo(int index, bool follow) {
+void Ui::detectTempo(int index, bool follow, bool trim) {
   const session::Clip* clip = perform_.set().clip(index);
   if (!clip || clip->audio.empty()) return;
   Found job;
   job.clip = index;
   job.audio = clip->audio;
   job.follow = follow;
+  job.trim = trim;
   const std::string path = session::resolveSetPath(setFolder_, clip->audio);
   detecting_++;
   std::thread([job, path, inbox = inbox_]() mutable {
@@ -412,6 +414,9 @@ void Ui::detectTempo(int index, bool follow) {
       if (t.confidence > 0.3f) {   // white noise scores about 0.1
         job.bpm = t.bpm;
         job.exact = t.exactLoop;
+        job.downbeat = t.firstDownbeatFrame;
+        job.loopBeats = t.loopBeats;
+        job.rate = info.rate;
       }
     }
     std::lock_guard<std::mutex> hold(inbox->lock);
@@ -420,13 +425,16 @@ void Ui::detectTempo(int index, bool follow) {
 }
 
 void Ui::takeTempos() {
-  if (detecting_ == 0) return;
   std::vector<Found> found;
   {
     std::lock_guard<std::mutex> hold(inbox_->lock);
     found.swap(inbox_->found);
   }
   for (const Found& f : found) {
+    if (f.clip < 0) {   // a picture, not a tempo
+      peaks_[f.audio] = f.peaks;
+      continue;
+    }
     detecting_--;
     const session::Clip* clip = perform_.set().clip(f.clip);
     if (!clip || clip->audio != f.audio) continue;   // it has another file by now
@@ -438,12 +446,163 @@ void Ui::takeTempos() {
       session::Clip* c = set->clip(f.clip);
       c->bpm = f.bpm;
       if (f.follow && f.exact) c->sync = true;
+      if (f.trim && !f.exact && f.loopBeats > 0) {
+        c->setRegion(f.downbeat, f.downbeat + (int64_t)std::llround((double)f.loopBeats * 60.0 / f.bpm * (double)f.rate));
+        c->sync = true;
+      } else if (f.trim) {
+        c->setRegion(0, 0);
+      }
       return true;
     }, "tempo");
     char b[160];
     std::snprintf(b, sizeof b, "tempo: '%s' is %.2f BPM", perform_.set().clip(f.clip)->name.c_str(), f.bpm);
     note(b);
   }
+}
+
+bool Ui::setRegion(int64_t start, int64_t end, std::string* error) {
+  const int index = perform_.set().clipAt(selectedTrack_, selectedScene_);
+  return edit([&](session::Set* set, std::string* why) {
+    session::Clip* c = set->clip(index);
+    if (!c || c->frames <= 0) { *why = "pick a clip that has a file first"; return false; }
+    c->setRegion(start, end);
+    return true;
+  }, "start / end", error);
+}
+
+void Ui::askPeaks(const std::string& audio) {
+  if (audio.empty() || peaks_.count(audio)) return;
+  peaks_[audio];   // asked for
+  const std::string path = session::resolveSetPath(setFolder_, audio);
+  std::thread([audio, path, inbox = inbox_] {
+    Found picture;
+    picture.audio = audio;
+    std::vector<float> left, right;
+    session::AudioFileInfo info;
+    std::string why;
+    if (session::readAudioSamples(path, &left, &right, &info, &why) && !left.empty()) {
+      picture.peaks.assign((size_t)kPeaks * 2, 0.0f);
+      const size_t n = left.size();
+      for (size_t i = 0; i < n; i++) {
+        const size_t k = (size_t)((unsigned long long)i * kPeaks / n) * 2;
+        const float v = right.size() == n ? 0.5f * (left[i] + right[i]) : left[i];
+        if (!std::isfinite(v)) continue;
+        picture.peaks[k] = std::min(picture.peaks[k], v);
+        picture.peaks[k + 1] = std::max(picture.peaks[k + 1], v);
+      }
+    }
+    std::lock_guard<std::mutex> hold(inbox->lock);
+    inbox->found.push_back(std::move(picture));
+  }).detach();
+}
+
+void Ui::waveBand(float left, float top, float width, float height) {
+  ImDrawList* dl = ImGui::GetWindowDrawList();
+  const float gap = S(4);
+  const float btnH = S(28);
+  const float smallSize = ImGui::GetFontSize() * 0.82f;
+  const ImVec2 a(left, top), b(left + width, top + height - btnH - gap);
+  waveBox_ = Box();
+  dl->AddRect(a, b, kInk);
+  const session::Clip* clip = perform_.set().clip(perform_.set().clipAt(selectedTrack_, selectedScene_));
+  if (clip && (clip->audio.empty() || clip->frames <= 0)) clip = nullptr;
+  if (!clip) {
+    dl->AddText(gFont, smallSize, ImVec2(a.x + S(10), a.y + S(10)), kMuted, "EDIT: press a pad that has a file to see its wave");
+  }
+  const double frames = clip ? (double)clip->frames : 1.0;
+  // A grid of its beats, counted from its start; the edges snap to it when the tempo is known.
+  const double beat = clip && clip->bpm > 0.0 ? 60.0 / clip->bpm * (double)clip->rate : 0.0;
+  if (clip) {
+    askPeaks(clip->audio);
+    const float w = b.x - a.x, mid = (a.y + b.y) * 0.5f, half = (b.y - a.y) * 0.5f - S(3);
+    auto xOf = [&](double frame) { return a.x + (float)(frame / frames) * w; };
+    auto frameOf = [&](float x) { return (int64_t)((double)std::min(1.0f, std::max(0.0f, (x - a.x) / w)) * frames); };
+
+    ImGui::SetCursorScreenPos(a);
+    ImGui::InvisibleButton("##wave", ImVec2(w, b.y - a.y));
+    waveBox_ = rectOf(a, b);
+    if (ImGui::IsItemActivated()) {   // the nearer edge comes to the finger
+      const int64_t at = frameOf(ImGui::GetIO().MousePos.x);
+      dragStart_ = clip->start;
+      dragEnd_ = clip->regionEnd();
+      dragEdge_ = std::llabs(at - dragStart_) <= std::llabs(at - dragEnd_) ? 1 : 2;
+    }
+    if (dragEdge_ && ImGui::IsItemActive()) {
+      int64_t at = frameOf(ImGui::GetIO().MousePos.x);
+      if (dragEdge_ == 1) {
+        dragStart_ = std::min(at, dragEnd_ - session::Clip::kMinRegion);
+      } else {
+        // The end lands on whole beats from the start; Shift, or an unknown tempo, leaves it free.
+        if (beat > 0.0 && !ImGui::GetIO().KeyShift)
+          at = dragStart_ + (int64_t)std::llround(std::max(1.0, std::round((double)(at - dragStart_) / beat)) * beat);
+        dragEnd_ = std::max(std::min(at, clip->frames), dragStart_ + session::Clip::kMinRegion);
+      }
+    } else if (dragEdge_) {   // let go: applied once, because it rebuilds the clip's samples
+      dragEdge_ = 0;
+      if (dragStart_ != clip->start || dragEnd_ != clip->regionEnd()) {
+        setRegion(dragStart_, dragEnd_);
+        clip = perform_.set().clip(perform_.set().clipAt(selectedTrack_, selectedScene_));
+        if (!clip) return;
+      }
+    }
+    const int64_t from = dragEdge_ ? dragStart_ : clip->start, to = dragEdge_ ? dragEnd_ : clip->regionEnd();
+
+    const std::vector<float>& peaks = peaks_[clip->audio];
+    const float x0 = xOf((double)from), x1 = xOf((double)to);
+    dl->AddRectFilled(ImVec2(x0, a.y + 1.0f), ImVec2(x1, b.y - 1.0f), IM_COL32(255, 45, 135, 36));
+    if (beat > 0.0 && (double)(x1 - x0) / ((double)(to - from) / beat) > (double)S(3)) {
+      int n = 0;
+      for (double f = (double)from; f < (double)to; f += beat, n++)
+        dl->AddLine(ImVec2(xOf(f), a.y), ImVec2(xOf(f), a.y + (n % 4 ? S(5) : S(12))), kMuted);
+    }
+    if (!peaks.empty()) {
+      const int columns = std::max(1, (int)w);
+      for (int x = 0; x < columns; x++) {
+        const int k0 = std::min(kPeaks - 1, x * kPeaks / columns), k1 = std::min(kPeaks, std::max(k0 + 1, (x + 1) * kPeaks / columns));
+        float lo = 0.0f, hi = 0.0f;
+        for (int k = k0; k < k1; k++) {
+          lo = std::min(lo, peaks[(size_t)k * 2]);
+          hi = std::max(hi, peaks[(size_t)k * 2 + 1]);
+        }
+        const float px = a.x + (float)x + 0.5f;
+        dl->AddLine(ImVec2(px, mid - std::min(1.0f, hi) * half - 0.5f), ImVec2(px, mid - std::max(-1.0f, lo) * half + 0.5f),
+                    px >= x0 && px <= x1 ? kInk : kMuted);
+      }
+    } else {
+      dl->AddText(gFont, smallSize, ImVec2(a.x + S(10), mid), kMuted, "reading the file...");
+    }
+    dl->AddRectFilled(ImVec2(x0 - S(1), a.y), ImVec2(x0 + S(2), b.y), kPink);
+    dl->AddRectFilled(ImVec2(x1 - S(2), a.y), ImVec2(x1 + S(1), b.y), kPink);
+    if (perform_.playingClip(selectedTrack_) == perform_.set().clipAt(selectedTrack_, selectedScene_)) {
+      const double at = perform_.clipProgress(selectedTrack_);
+      if (at >= 0.0) dl->AddLine(ImVec2(xOf((double)from + at * (double)(to - from)), a.y), ImVec2(xOf((double)from + at * (double)(to - from)), b.y), kPink, S(2));
+    }
+  }
+
+  // Finer than a finger: the start in hundredths of a second (the whole part moves with it), the end in beats.
+  const float each = (width - 5.0f * gap) / 6.0f;
+  const int64_t fine = clip ? std::max<int64_t>(1, clip->rate / 100) : 1;
+  const int64_t step = beat > 0.0 ? (int64_t)std::llround(beat) : fine;
+  ImGui::BeginDisabled(!clip);
+  ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(S(2), S(2)));
+  float x = left;
+  auto button = [&](const char* label, const char* tip) {
+    ImGui::SetCursorScreenPos(ImVec2(x, b.y + gap));
+    x += each + gap;
+    const bool hit = ImGui::Button(label, ImVec2(each, btnH));
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tip);
+    return hit && clip;
+  };
+  const int64_t from = clip ? clip->start : 0, to = clip ? clip->regionEnd() : 0;
+  if (button("< IN", "start a hundredth of a second earlier") && from > 0) setRegion(std::max<int64_t>(0, from - fine), to - std::min(from, fine));
+  if (button("IN >", "start a hundredth of a second later")) setRegion(from + fine, to + fine);
+  if (button("< OUT", "one beat shorter")) setRegion(from, std::max(from + session::Clip::kMinRegion, to - step));
+  if (button("OUT >", "one beat longer")) setRegion(from, to + step);
+  if (button(detecting() ? "..." : "TRIM", "find the whole beats in the file and use those") && !detecting())
+    detectTempo(perform_.set().clipAt(selectedTrack_, selectedScene_), false, true);
+  if (button("ALL", "the whole file")) setRegion(0, 0);
+  ImGui::PopStyleVar();
+  ImGui::EndDisabled();
 }
 
 bool Ui::clearSelected(std::string* error) {
@@ -998,11 +1157,17 @@ void Ui::frame() {
     //
     // The values are Perform::mixer()'s (decision 32), not the set's: a fader is moved while the audio runs, and the
     // launcher reads the set on the audio thread. The set is written back on a save and on an import's swap.
-    {
-      for (auto& row : mixBox_) {
-        for (Ui::Box& box : row) box = Ui::Box();
-      }
+    // With EDIT on, the picked clip's wave takes its place: a phone has room for one of the two.
+    for (auto& row : mixBox_) {
+      for (Ui::Box& box : row) box = Ui::Box();
+    }
+    if (editing_) {
+      waveBand(origin.x, gridBottom + S(12), width, mixBandH - S(12));
+      ImGui::SetCursorScreenPos(ImVec2(origin.x, gridBottom + mixBandH + S(10)));
+    } else {
+      dragEdge_ = 0;
 
+      waveBox_ = Box();
       session::MixerState& mix = perform_.mixer();
       const float labelW = sceneW;
       const float volY = gridBottom + S(12);   // the labels sit beside their controls, so no row is spent on them
@@ -1136,7 +1301,7 @@ void Ui::frame() {
       else if (fileCheckState_ == 2) title += "  ·  FILE MISSING: " + target->audio;
       else if (target->rate > 0) {
         char secs[32];
-        std::snprintf(secs, sizeof secs, "  ·  %.2f s", (double)target->frames / (double)target->rate);
+        std::snprintf(secs, sizeof secs, "  ·  %.2f s", (double)target->regionFrames() / (double)target->rate);
         title += secs;
         if (target->bpm > 0.0) {
           std::snprintf(secs, sizeof secs, target->beats() == std::floor(target->beats()) ? "  ·  %.0f beats" : "  ·  %.2f beats", target->beats());
@@ -1203,7 +1368,14 @@ void Ui::frame() {
       // tempo is worked out by ear or by machine. FIND listens again.
       const bool known = target && target->bpm > 0.0;
       ImGui::BeginDisabled(!known);
-      if (stateButton("SYNC", shown.sync, kGreen, kInverse, ImVec2(each, h))) change([](session::Clip* c) { c->sync = !c->sync; });
+      // Off, by speed (the pitch moves with it), stretched (it does not).
+      if (stateButton(!shown.sync ? "SYNC" : shown.keepPitch ? "STRETCH" : "SPEED", shown.sync, kGreen, kInverse, ImVec2(each, h)))
+        change([](session::Clip* c) {
+          if (!c->sync) c->sync = true, c->keepPitch = false;
+          else if (!c->keepPitch) c->keepPitch = true;
+          else c->sync = c->keepPitch = false;
+        });
+      if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("follow the set's tempo: off, by speed, stretched (keeps the pitch)");
       syncBox_ = rectOf(ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
       ImGui::SameLine();
       if (!clipBpmHeld_) clipBpm_ = (float)shown.bpm;

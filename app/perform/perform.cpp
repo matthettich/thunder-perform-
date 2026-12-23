@@ -4,6 +4,7 @@
 #include "perform.h"
 
 #include <algorithm>
+#include <chrono>
 
 #include "audiofile.h"   // setFolderFor: a stored clip path resolves against the set's folder
 
@@ -83,6 +84,18 @@ int Perform::freeClip(const session::Set& set) const {
     if (!busy) return i;
   }
   return (int)set.clips.size();
+}
+
+void Perform::collect() {
+  enginePads_.collect();
+  const double now = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+  const double tempo = bpm();
+  if (tempo != stretchBpm_) {
+    stretchBpm_ = tempo;
+    stretchSince_ = now;
+  }
+  stretching_ = enginePads_.takeStretched([this](int clip) { launcher_.requestResync(clip); });
+  if (now - stretchSince_ >= 0.2) enginePads_.stretchFor(launcher_.set(), mediaFolder_, tempo);
 }
 
 double Perform::tapTempo(double seconds) {

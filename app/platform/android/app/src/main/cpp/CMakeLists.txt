@@ -53,6 +53,7 @@ add_library(thunderperform SHARED
   "${REPO}/app/session/vendor/dr_impl.c"
   "${REPO}/app/session/vendor/vorbis_impl.c"
   "${REPO}/app/session/tempo.cpp"
+  "${REPO}/app/session/stretch.cpp"
   "${REPO}/app/host/host.cpp"
   "${REPO}/app/host/audio.cpp"
   "${imgui_SOURCE_DIR}/backends/imgui_impl_android.cpp"
@@ -68,6 +69,7 @@ target_include_directories(thunderperform PRIVATE
   "${REPO}/app/perform"
   "${REPO}/app/session"
   "${REPO}/thunder-plus/io/vendor/miniaudio"
+  "${REPO}/app/session/vendor/signalsmith"
   "${REPO}/thunder-plus/native/core/include"
   "${ANDROID_NDK}/sources/android/native_app_glue")
 # The set file's numbers are read and written with the engine submodule's vendored fast_float (decision 22), the same

@@ -21,6 +21,7 @@
 
 #include <cstdint>
 #include <functional>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -126,7 +127,9 @@ class Ui {
   bool clearSelected(std::string* error = nullptr);   // empties the picked pad; a clip that plays there stops
   // Listens to a clip's file for its tempo, on a thread of its own; a later frame puts the answer on the clip. An import
   // does this by itself. `follow`: a file that is a whole number of beats long is set to follow the set's tempo.
-  void detectTempo(int clip, bool follow);
+  void detectTempo(int clip, bool follow, bool trim = false);
+  // The part of the file that is the picked clip, in the file's frames (Clip::setRegion); 0, 0 is the whole file.
+  bool setRegion(int64_t start, int64_t end, std::string* error = nullptr);
   bool detecting() const { return detecting_ > 0; }
   bool resizeGrid(int tracks, int scenes, std::string* error = nullptr);   // refuses to drop a track or scene with clips
   const std::vector<std::string>& log() const { return log_; }
@@ -175,6 +178,9 @@ class Ui {
   // Where the footer's SAVE button was drawn (the file the open set came from, written with the faders).
   Box saveBox() const { return saveBox_; }
   Box editBox() const { return editBox_; }   // the grid's EDIT button
+  void setEditing(bool on) { editing_ = on; }   // the EDIT button
+  void select(int track, int scene) { selectedTrack_ = track; selectedScene_ = scene; }   // as a pad press picks it
+  Box waveBox() const { return waveBox_; }   // the wave EDIT shows; an edge is dragged on it
   Box syncBox() const { return syncBox_; }   // the clip panel's SYNC
   Box loopBox() const { return loopBox_; }   // the clip panel's LOOP
 
@@ -215,6 +221,11 @@ class Ui {
     std::string audio;   // the stored path that was listened to: an answer for a clip that has another file is dropped
     double bpm = 0.0;
     bool exact = false, follow = false;
+    bool trim = false;                 // TRIM: make the clip the whole beats from the first downbeat
+    int64_t downbeat = 0;
+    int loopBeats = 0;
+    int rate = 48000;
+    std::vector<float> peaks;          // low, high for each of kPeaks slices: the picture of the file
   };
   struct Inbox {
     std::mutex lock;
@@ -223,6 +234,13 @@ class Ui {
   std::shared_ptr<Inbox> inbox_ = std::make_shared<Inbox>();
   int detecting_ = 0;
   void takeTempos();
+  static constexpr int kPeaks = 1024;
+  void askPeaks(const std::string& audio);
+  void waveBand(float left, float top, float width, float height);   // EDIT: the picked clip's wave, in the mixer's place
+  std::map<std::string, std::vector<float>> peaks_;   // by stored path; an empty one is on its way (or cannot be read)
+  int dragEdge_ = 0;            // 1 the start, 2 the end, while a finger holds one
+  int64_t dragStart_ = 0, dragEnd_ = 0;
+  Box waveBox_;
   float clipBpm_ = 0.0f;        // the tempo field while it is dragged
   bool clipBpmHeld_ = false;
   Box syncBox_;

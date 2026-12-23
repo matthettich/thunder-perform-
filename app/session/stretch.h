@@ -1,0 +1,19 @@
+// A clip's samples at another length with the same pitch (decision 38). Offline: it makes the whole clip at once, on a
+// worker thread, and the engine then plays the result like any other pad.
+#ifndef TP_SESSION_STRETCH_H
+#define TP_SESSION_STRETCH_H
+
+#include <cstdint>
+#include <vector>
+
+namespace tp {
+namespace session {
+
+// `left` / `right` (right empty: mono) become `outFrames` frames, in place. `loop`: the end runs into the start, so the
+// sound is made as if it went round, and the seam is as smooth as the file's own. False (nothing changed) when there is
+// nothing to do it with: no samples, a length below one frame, or a change of more than 8 times either way.
+bool stretchSamples(std::vector<float>* left, std::vector<float>* right, int rate, int64_t outFrames, bool loop);
+
+}  // namespace session
+}  // namespace tp
+#endif

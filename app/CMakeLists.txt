@@ -65,7 +65,8 @@ add_library(tp_session STATIC
   session/audiodecode.cpp
   session/vendor/dr_impl.c
   session/vendor/vorbis_impl.c
-  session/tempo.cpp)
+  session/tempo.cpp
+  session/stretch.cpp)
 target_include_directories(tp_session PUBLIC session)
 # stb_vorbis.c is the engine's prepared copy: its folder only, no link to the engine (session/vendor/vorbis_config.h).
 target_include_directories(tp_session SYSTEM PRIVATE
@@ -82,6 +83,8 @@ endif()
 target_include_directories(tp_session SYSTEM PRIVATE
   "${CMAKE_CURRENT_SOURCE_DIR}/../thunder-plus/native/core/third_party")
 target_compile_features(tp_session PUBLIC cxx_std_17)
+# signalsmith-stretch and its FFT (MIT), headers only; SYSTEM: no warnings of ours.
+target_include_directories(tp_session SYSTEM PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/session/vendor/signalsmith")
 if(WIN32)   # the shell includes <windows.h>, whose min / max macros break std::min in any header after it (mixer.h)
   target_compile_definitions(tp_session PUBLIC NOMINMAX)
 endif()

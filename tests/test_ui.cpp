@@ -441,6 +441,7 @@ int main() {
       check(imp.clearSelected(&why) && imp.perform().set().cell(1, 1).kind == tp::session::CellKind::Empty, "CLEAR empties the pad");
       check(host.running() && host.frames() >= before && imp.perform().trackPlaying(0),
             "and through every edit the audio ran and the first clip played on");
+      frame(imp);   // the grid was resized: EDIT has moved
       press(imp.editBox());
       imp.perform().stop();
 
@@ -469,16 +470,35 @@ int main() {
         const tp::session::Clip* heard = imp.perform().set().clip(imp.perform().set().clipAt(1, 1));
         check(heard && std::fabs(heard->bpm - 100.0) < 0.05 && heard->sync && heard->beats() == 8.0,
               "it finds 100 BPM and 8 beats, and the loop follows the set (" + std::to_string(heard ? heard->bpm : 0.0) + ")");
+        press(imp.syncBox());   // SPEED, STRETCH, off
         press(imp.syncBox());
         heard = imp.perform().set().clip(imp.perform().set().clipAt(1, 1));
         check(heard && !heard->sync && heard->bpm > 0.0, "SYNC turns that off and keeps the tempo");
         press(imp.syncBox());
+        // EDIT shows the wave; its end is dragged to the middle and lands on a whole beat, then ALL-by-call puts it back
+        press(imp.editBox());
+        frame(imp);
+        const tp::ui::Ui::Box wave = imp.waveBox();
+        const float y = (wave.min.y + wave.max.y) * 0.5f;
+        in.AddMousePosEvent(wave.max.x - 3.0f, y);
+        frame(imp);
+        in.AddMouseButtonEvent(0, true);
+        frame(imp);
+        in.AddMousePosEvent(wave.min.x + (wave.max.x - wave.min.x) * 0.51f, y);
+        frame(imp);
+        in.AddMouseButtonEvent(0, false);
+        frame(imp);
+        frame(imp);
+        heard = imp.perform().set().clip(imp.perform().set().clipAt(1, 1));
+        check(heard && heard->start == 0 && heard->end == 4 * beat && heard->beats() == 4.0,
+              "the end dragged on the wave snaps to 4 beats (" + std::to_string(heard ? (long long)heard->end : -1) + ")");
+        press(imp.editBox());
         const std::string kept = (dir / "tempo.tpset").string();
         tp::session::Set back;
         check(imp.perform().saveSet(kept, &why) && tp::session::loadSet(kept, &back, &why), "the set saves with it");
         bool stored = false;
-        for (const tp::session::Clip& c : back.clips) stored |= c.name == "clicks" && c.sync && std::fabs(c.bpm - 100.0) < 0.05;
-        check(stored, "and the file keeps the tempo and SYNC");
+        for (const tp::session::Clip& c : back.clips) stored |= c.name == "clicks" && c.sync && std::fabs(c.bpm - 100.0) < 0.05 && c.end == 4 * beat;
+        check(stored, "and the file keeps the tempo, SYNC and the end");
       }
     }
 

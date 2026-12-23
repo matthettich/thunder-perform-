@@ -160,14 +160,22 @@ void crossfaderGains(double position, CrossfaderCurve curve, double* a, double* 
 
 int64_t Clip::lengthFrames(int deviceRate) const {
   if (frames <= 0 || rate <= 0 || deviceRate <= 0) return 0;
-  const long double n = (long double)frames * (long double)deviceRate / (long double)rate;
+  const long double n = (long double)regionFrames() * (long double)deviceRate / (long double)rate;
   if (n > 9.0e15L) return 0;   // decades of audio: a corrupt file, not a clip
   return (int64_t)std::llround(n);
 }
 
+void Clip::setRegion(int64_t from, int64_t to) {
+  if (to <= 0 || to > frames) to = frames;
+  from = std::max<int64_t>(0, std::min(from, frames - kMinRegion));
+  to = std::min(frames, std::max(to, from + kMinRegion));
+  start = from;
+  end = to == frames ? 0 : to;
+}
+
 double Clip::beats() const {
   if (!(bpm > 0.0) || !std::isfinite(bpm) || frames <= 0 || rate <= 0) return 0.0;
-  const double n = (double)frames / (double)rate * bpm / 60.0;
+  const double n = (double)regionFrames() / (double)rate * bpm / 60.0;
   const double whole = std::round(n);
   return whole >= 1.0 && std::fabs(n - whole) <= 0.02 ? whole : n;
 }
@@ -245,6 +253,8 @@ bool Set::valid(std::string* error) const {
   for (size_t i = 0; i < clips.size(); i++) {
     const Clip& c = clips[i];
     if (c.frames < 0) return bad("clip " + std::to_string(i) + ": a negative length");
+    if (c.start < 0 || c.end < 0 || (c.frames > 0 && c.regionEnd() <= c.start))
+      return bad("clip " + std::to_string(i) + ": its start and end are not a part of the file");
     if (c.rate < kMinRate || c.rate > kMaxRate) return bad("clip " + std::to_string(i) + ": the rate is out of range");
     if (!std::isfinite(c.bpm) || c.bpm < 0.0 || c.bpm > 1000.0) return bad("clip " + std::to_string(i) + ": the tempo must be 0 .. 1000");
     if (!std::isfinite(c.gainDb)) return bad("clip " + std::to_string(i) + ": the gain is not finite");
@@ -401,6 +411,8 @@ std::string toJson(const Set& set) {
     o.set("color", json::Value::of(c.color));
     o.set("audio", json::Value::of(c.audio));
     o.set("frames", json::Value::of((double)c.frames));
+    o.set("start", json::Value::of((double)c.start));
+    o.set("end", json::Value::of((double)c.end));
     o.set("rate", json::Value::of(c.rate));
     o.set("gainDb", json::Value::of(c.gainDb));
     o.set("quantize", json::Value::of(std::string(quantizeName(c.quantize))));
@@ -409,6 +421,7 @@ std::string toJson(const Set& set) {
     o.set("loop", json::Value::of(c.loop));
     o.set("bpm", json::Value::of(c.bpm));
     o.set("sync", json::Value::of(c.sync));
+    o.set("keepPitch", json::Value::of(c.keepPitch));
     clips.array.push_back(std::move(o));
   }
   root.set("clips", std::move(clips));
@@ -524,6 +537,10 @@ bool fromJson(const std::string& text, Set* out, std::string* error) {
       if (!std::isfinite(frames) || frames < 0.0 || frames > 9.0e15)
         return bad("clip " + std::to_string(i) + ": the length is out of range");
       c.frames = (int64_t)std::llround(frames);
+      const double from = numOr(o.find("start"), 0.0), to = numOr(o.find("end"), 0.0);
+      if (std::isfinite(from) && std::isfinite(to) && from >= 0.0 && to >= 0.0 && from < 9.0e15 && to < 9.0e15 &&
+          c.frames > 0 && (from > 0.0 || to > 0.0))
+        c.setRegion((int64_t)std::llround(from), (int64_t)std::llround(to));   // kept inside the file
       c.rate = clampInt(numOr(o.find("rate"), 48000), kMinRate, kMaxRate);
       c.gainDb = numOr(o.find("gainDb"), 0.0);
       if (const json::Value* q = o.find("quantize")) {
@@ -539,6 +556,7 @@ bool fromJson(const std::string& text, Set* out, std::string* error) {
       c.loop = flagOr(o.find("loop"), true);
       c.bpm = numOr(o.find("bpm"), 0.0);
       c.sync = flagOr(o.find("sync"), false);
+      c.keepPitch = flagOr(o.find("keepPitch"), false);
       set.clips.push_back(std::move(c));
     }
   }

@@ -69,19 +69,29 @@ struct Clip {
   std::string audio;         // the file, relative to the set's media folder ("media/sweep.wav"; empty until imported)
   int64_t frames = 0;        // frames in the file, at `rate`
   int rate = 48000;          // the file's own rate
+  int64_t start = 0;         // the part of the file that is the clip, in the file's frames: from `start` ...
+  int64_t end = 0;           // ... up to `end`; 0: to the file's end
   double gainDb = 0.0;
   Quantize quantize = Quantize::Inherit;   // per-clip override (plan section 4)
   LaunchMode mode = LaunchMode::Trigger;
   bool legato = false;
   double bpm = 0.0;          // the file's own tempo; 0: not known
   bool sync = false;         // follow the set's tempo (by speed, so by pitch too: decision 36); needs `bpm`
+  bool keepPitch = false;    // with `sync`: stretched to the tempo and not sped up to it (decision 38)
   bool loop = true;          // a playing clip restarts at its own length (decision 23); off: it plays once, to its end
+
+  int64_t regionEnd() const { return end > 0 && end < frames ? end : frames; }
+  int64_t regionFrames() const { return regionEnd() > start ? regionEnd() - start : 0; }
+  // Sets the part, kept inside the file and at least kMinRegion frames long.
+  static constexpr int64_t kMinRegion = 256;
+  void setRegion(int64_t from, int64_t to);
 
   // The clip's length in the device's frames (no warping: a rate conversion only). 0 when it has no audio.
   int64_t lengthFrames(int deviceRate) const;
-  // The file's length in beats at its own tempo, a whole number when it is within a fiftieth of one. 0: tempo unknown.
+  // The clip's length in beats at its own tempo, a whole number when it is within a fiftieth of one. 0: tempo unknown.
   double beats() const;
   // beats() for a clip that follows the set's tempo, 0 for one that plays at its own speed.
+  bool stretched() const { return keepPitch && syncedBeats() > 0.0; }
   double syncedBeats() const { return sync ? beats() : 0.0; }
 };
 
