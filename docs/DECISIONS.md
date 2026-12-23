@@ -799,8 +799,8 @@ knob moves its **dry / wet**: at flat they are fully dry and the sound passes un
   through a ring of their own, from the window's frame (`EnginePads::followEq`), at most 16 a block; what does not fit
   goes with the next frame.
 - **Cost.** A track that plays pays for its filters; a silent one sleeps after a second. Eight playing tracks: about 30 %
-  of one core here with the engine as pinned, about 6 % with matthettich/thunder-plus#984 (same output, waiting for
-  Matt's OK). Move the pin when that is merged: the phone needs it.
+  of one core here before matthettich/thunder-plus#984, about 7 % with it (same output). The pin has it since
+  22 December 2026 (`6b309ff2`).
 - **The two slots after these** are the track's delay and reverb (decision 43).
 
 ## 40. Beat repeat is the launcher's, held down, and the clip goes on under it
