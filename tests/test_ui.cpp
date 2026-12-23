@@ -514,7 +514,8 @@ int main() {
           check(imp.perform().repeat(1) == 0.5 && imp.perform().repeat(0) == 0.125, "a second finger holds a repeat of its own");
           const tp::ui::Ui::CellBox pad = imp.cellBox(1, 1);
           imp.finger(8, T::Down, (pad.min.x + pad.max.x) * 0.5f, (pad.min.y + pad.max.y) * 0.5f);
-          check(imp.perform().trackQueued(1), "a third finger launches a pad");
+          // (or already playing: the audio thread may have taken the press before this line reads it)
+          check(imp.perform().trackQueued(1) || imp.perform().trackPlaying(1), "a third finger launches a pad");
           frame(imp);
           check(imp.perform().repeat(1) == 0.5, "and the frame after keeps what the fingers hold");
           imp.finger(8, T::Up, 0.0f, 0.0f);
