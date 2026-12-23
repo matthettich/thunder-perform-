@@ -800,7 +800,9 @@ knob moves its **dry / wet**: at flat they are fully dry and the sound passes un
   goes with the next frame.
 - **Cost.** A track that plays pays for its filters; a silent one sleeps after a second. Eight playing tracks: about 30 %
   of one core here before matthettich/thunder-plus#984, about 7 % with it (same output). The pin has it since
-  22 December 2026 (`6b309ff2`).
+  22 December 2026 (`6b309ff2`). Measured again with `thunder_perform_bench`, engine and launcher together, on another
+  machine: flat 28.4 % before and 9.5 % after, EQ and filter 31.5 and 11.5 %, with delay and reverb 32.2 and 11.6 %, all eight
+  filters swept 32.1 and 15.2 %. The phone itself has not been measured.
 - **The two slots after these** are the track's delay and reverb (decision 43).
 
 ## 40. Beat repeat is the launcher's, held down, and the clip goes on under it
@@ -881,8 +883,49 @@ again so that the beats are evenly spaced, and **the clip keeps its length**. It
 - **With STRETCH the warp and the change of tempo are one pass** of the stretcher, so the pitch holds still throughout.
   With SPEED, and for the moment before the stretched samples are in, the pitch moves as much as the playing did.
 - **WARP puts a marker on every beat the detector hears** and takes whole bars from the first downbeat. On synthesized drums
-  that drift by 7 % either way each marker is on its hit. **Real recordings have not been tried**, and a tempo that only
+  that drift by 7 % either way each marker is on its hit. The end of a file that was cut on a beat counts as one. **Real recordings have not been tried**, and a tempo that only
   ever climbs was once heard at double (/2 puts that right: it halves the markers' beats).
 - **On the wave,** markers can be dragged when they are far enough apart to be hit; zoom in for that. Anywhere else a drag
   moves the view. The edges of a warped clip sit on its beats (Shift: anywhere).
 - Up to 8192 markers a clip, stored as `frame, beat, frame, beat, ...`.
+
+## 47. A controller is learned on the screen, and its map is part of the set
+
+**Decision.** MIDI (beside PLAY) turns every control into a picture of itself: press one, move something on the controller,
+and that moves it from then on. The map is `Set::midi`, so SAVE keeps it. STORE keeps it as the controller's own too
+(`controller.tpmidi` in the app's folder), and a set that has no map takes that one.
+
+- **What can be mapped:** pads, scenes, stops, PLAY, TAP, the nudges, volume, pan, mute, solo, the three EQ bands, the filter,
+  delay, reverb, the four beat repeats, the crossfader and CUE. By place: a pad's note belongs to the slot, not to the clip.
+- **A knob has to meet its fader first** (PICKUP), so nothing jumps after a page or a finger has moved it. JUMP and three
+  kinds of endless encoder are one button away. A note can take a fader as well: an EQ band or a volume goes out while it is
+  held, a send comes all the way in, and back to where it was after.
+- **One knob may move several controls:** learning it for a second one leaves the first. FORGET takes one away.
+- **Every controller that is plugged in is heard, as one.** Two that send the same note on the same channel are the same.
+- **Messages are taken by the window, once a frame,** because presses belong to its thread (`Launcher`). A launch with a
+  quantize is as exact as one from a finger. With quantize NONE it is up to a frame late, about 16 ms at worst.
+- **Unplugging lets go** of the pads, repeats and nudges that were held. So do MIDI, a new set, and leaving the app on the
+  phone, where the controller is not listened to while the app is away.
+- **The inputs:** CoreMIDI, WinMM, and AMidi with a second small Java class (`MidiPorts`), since only Java can find the
+  devices. No library was added.
+
+**Not yet:** on Windows a controller waits while a file dialog is open or the window is dragged. A device taken out and put
+back within a second is not noticed there. No lights on the controller, no 14-bit controllers other than pitch bend.
+
+## 48. The window is laid out from its edges in, in Thunder Plus's cells
+
+**Decision.** One bar on top (two rows on a phone), one panel and one line of news at the bottom, the mixer above them, and
+the grid takes all that is left. Nothing is below the window's edge at any size `test_ui` tries, from 344 x 882 to 1920 x 1080.
+The audit that led to this is `GUI-AUDIT.md`.
+
+- **Cells.** A hairline box with a small label over a bold value, on ink when it is on: Thunder Plus's transport bar. ImGui
+  still does the pressing (`cellButton`, `dragCell`, `drawFader` draw over ordinary widgets), so keys, typing and tests work.
+- **What is played is big; what is set up is behind a tab.** The panel is about the picked CLIP or the SET: its file, the
+  grid's size, the test tone and the log. MIDI and CUE take it while they are on.
+- **More tracks or scenes than fit are pages,** turned at the grid's corners, never smaller than a finger. The wheel moves
+  the scenes. A controller reaches every pad, on the page or not.
+- **A phone on its side** has the grid and the mixer; EDIT, CUE and MIDI put the panel in the mixer's place.
+- **Values are musical:** dB, percent, L / R; not the engine's 0 .. 255. A double click resets any fader, as in Thunder Plus.
+- **The first set makes a sound.** Loops are written into the app's folder (`demo/`, made by `demo.cpp`, no sample of anybody's):
+  twelve bars at 120 BPM, and a TEST row at 90, 140 and 174 BPM with a drummer who drifts, for STRETCH, FIND and WARP. They are put on the starter set's pads, with the crossfader in the middle. A clip with no file is hatched and
+  says so. A set that was changed is never touched.

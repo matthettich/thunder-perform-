@@ -125,9 +125,9 @@ int main() {
     check(m.FontGlobalScale == 0.5f, "a points display draws the atlas at 1/d");
     const std::string sizes = "fonts: " + std::to_string(m.Fonts->Fonts.Size) + " -> " +
                               std::to_string(m.Fonts->Fonts[0]->FontSize) + " px, " +
-                              std::to_string(m.Fonts->Fonts[1]->FontSize) + " px";
-    check(m.Fonts->Fonts.Size == 2 && m.Fonts->Fonts[0]->FontSize == 30.0f && m.Fonts->Fonts[1]->FontSize == 54.0f,
-          "a 15 pt body and a 27 pt heading are a 30 px and a 54 px atlas at d=2 (" + sizes + ")");
+                              std::to_string(m.Fonts->Fonts[2]->FontSize) + " px";
+    check(m.Fonts->Fonts.Size == 3 && m.Fonts->Fonts[0]->FontSize == 30.0f && m.Fonts->Fonts[2]->FontSize == 50.0f,
+          "a 15 pt body and a 25 pt heading are a 30 px and a 50 px atlas at d=2 (" + sizes + ")");
   }
   {
     tp::ui::Display win;
@@ -140,8 +140,8 @@ int main() {
     check(w.FontGlobalScale == 1.0f, "a pixels display draws the atlas as it is");
     const std::string sizes = "fonts: " + std::to_string(w.Fonts->Fonts.Size) + " -> " +
                               std::to_string(w.Fonts->Fonts[0]->FontSize) + " px, " +
-                              std::to_string(w.Fonts->Fonts[1]->FontSize) + " px";
-    check(w.Fonts->Fonts.Size == 2 && w.Fonts->Fonts[0]->FontSize == 30.0f && w.Fonts->Fonts[1]->FontSize == 54.0f,
+                              std::to_string(w.Fonts->Fonts[2]->FontSize) + " px";
+    check(w.Fonts->Fonts.Size == 3 && w.Fonts->Fonts[0]->FontSize == 30.0f && w.Fonts->Fonts[2]->FontSize == 50.0f,
           "and asks for 15 px x d, not 15 px x d x d (" + sizes + ")");
   }
 
@@ -218,7 +218,7 @@ int main() {
     frame(ui, 2);
     bool sawLaunch = false;
     for (const std::string& line : ui.log()) {
-      if (line.find("DRUMS / Intro Beat @") != std::string::npos) sawLaunch = true;
+      if (line.find("DRUMS / Intro Beat") != std::string::npos) sawLaunch = true;
     }
     check(sawLaunch, "and the launch is in the log with its frame");
     check(ui.perform().padEventsDropped() == 0, "no pad event was dropped");
@@ -1065,6 +1065,7 @@ int main() {
       frame(ui);
     };
 
+    saver.showSet(true);   // SAVE is on the panel's SET tab
     frame(saver);
     check(saver.saveBox().valid, "the footer says where it drew SAVE");
     check(saver.setPath().empty(), "a starter set has no file yet");
@@ -1095,6 +1096,227 @@ int main() {
           "and holds the fader's value, not the one the set was opened with (" +
               std::to_string(after.tracks[0].volume) + ")");
 
+    fs::remove_all(dir, ec);
+  }
+
+  // ---- the window at the sizes it is used at: every control is inside it, and no two pads or strips overlap
+  {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    const fs::path dir = fs::temp_directory_path(ec) / "tp-ui-size-test";
+    fs::remove_all(dir, ec);
+    fs::create_directories(dir, ec);
+    ImGuiIO& in = ImGui::GetIO();
+    const ImVec2 was = in.DisplaySize;
+    struct Size { float w, h; int tracks, scenes; };
+    for (const Size z : {Size{1280, 800, 4, 4}, Size{373, 900, 4, 4}, Size{344, 882, 8, 8}, Size{900, 760, 8, 8}, Size{900, 373, 4, 4}, Size{1920, 1080, 32, 40}, Size{960, 600, 8, 16}}) {
+      const std::string at = std::to_string((int)z.w) + " x " + std::to_string((int)z.h) + ": ";
+      in.DisplaySize = ImVec2(z.w, z.h);
+      in.AddMousePosEvent(-1.0f, -1.0f);
+      tp::ui::Ui ui(host);
+      if (z.tracks != 4) ui.resizeGrid(z.tracks, z.scenes);
+      using Mix = tp::ui::Ui::MixControl;
+      const auto inside = [&](const tp::ui::Ui::Box& b) { return b.valid && b.min.x >= 0.0f && b.min.y >= 0.0f && b.max.x <= z.w + 0.5f && b.max.y <= z.h; };
+      frame(ui, 2);
+      const bool side = z.h < 480.0f;   // a phone on its side: no panel until it is asked for
+      check(inside(ui.midiBox()) && inside(ui.cueBox()) && inside(ui.editBox()), at + "the bar is inside the window");
+      if (!side) check(inside(ui.loopBox()) && inside(ui.syncBox()) && inside(ui.panelTab(1)), at + "and the panel");
+      if (!side) check(ui.loopBox().min.y >= ui.panelTab(1).max.y && ui.panelTab(1).min.y >= ui.mixBox(0, Mix::Crossfader).max.y, at + "below the mixer");
+      int seenTracks = 0, seenScenes = 0;
+      bool ok = true;
+      for (int t = 0; t < z.tracks; t++) {
+        if (!ui.cellBox(t, 0).valid) continue;
+        seenTracks++;
+        ok = ok && inside(ui.stopBox(t)) && ui.stopBox(t).max.y <= ui.mixBox(t, Mix::Volume).min.y;
+        for (Mix c : {Mix::Volume, Mix::Pan, Mix::Mute, Mix::Solo, Mix::Assign}) ok = ok && inside(ui.mixBox(t, c)) && ui.mixBox(t, c).max.x <= ui.cellBox(t, 0).max.x + 1.0f;
+      }
+      for (int s = 0; s < z.scenes; s++) {
+        if (!ui.cellBox(0, s).valid) continue;
+        seenScenes++;
+        ok = ok && inside(ui.cellBox(0, s)) && ui.cellBox(0, s).max.y <= ui.stopBox(0).min.y;
+      }
+      check(ok && seenTracks > 0 && seenScenes > 0, at + "so are the grid and the mixer (" + std::to_string(seenTracks) + " tracks and " + std::to_string(seenScenes) + " scenes at a time)");
+      check(ui.cellBox(0, 0).max.y - ui.cellBox(0, 0).min.y >= 24.0f, at + "with pads a finger can hit");
+      if (seenTracks < z.tracks) {   // the corner turns the page
+        const tp::ui::Ui::Box edge = ui.editBox();
+        in.AddMousePosEvent((edge.min.x + edge.max.x) * 0.5f, ui.cellBox(0, 0).min.y - 12.0f);
+        frame(ui);
+        in.AddMouseButtonEvent(0, true);
+        frame(ui);
+        in.AddMouseButtonEvent(0, false);
+        frame(ui, 2);
+        check(!ui.cellBox(0, 0).valid && ui.cellBox(seenTracks, 0).valid && ui.mixBox(seenTracks, Mix::Volume).valid && !ui.mixBox(0, Mix::Volume).valid, at + "the next tracks are a press away");
+      }
+      ui.showSet(true);
+      frame(ui, 2);
+      if (side) {
+        check(!ui.saveBox().valid, at + "no panel until it is asked for");
+        ui.showSet(false);
+        ui.setEditing(true);
+        frame(ui, 2);
+        check(inside(ui.loopBox()) && ui.cellBox(0, 0).valid && ui.stopBox(0).max.y <= ui.loopBox().min.y, at + "and then it takes the mixer's place");
+      } else {
+        check(inside(ui.saveBox()), at + "and SAVE");
+      }
+    }
+    in.DisplaySize = was;
+
+    // The first set has sounds as soon as there is a folder for them, and they are left alone from then on.
+    tp::ui::Ui ui(host);
+    ui.setProfileFolder(dir.string());
+    const tp::session::Set& demo = ui.perform().set();
+    bool all = true;
+    for (size_t i = 0; i < demo.clips.size() && i < 12; i++) all = all && fs::file_size(demo.clips[i].audio, ec) == 192044 && demo.clips[i].sync && demo.clips[i].beats() == 4.0;
+    check(all && demo.clips.size() == 16 && demo.sceneCount() == 5 && ui.perform().padError().empty(), "demo: twelve loops of one bar are on the pads");
+    // The test row: what the app hears in a file is what the pad says, and WARP finds the drummer's beats.
+    for (int t = 0; t < 4; t++) {
+      const tp::session::Clip c = *demo.clip(demo.clipAt(t, 4));
+      ui.select(t, 4);
+      ui.detectTempo(demo.clipAt(t, 4), false, false, t == 3);
+      for (int i = 0; i < 1000 && ui.detecting(); i++) {
+        ui.pump();
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+      }
+      const tp::session::Clip heard = *demo.clip(demo.clipAt(t, 4));
+      const double ratio = t < 3 ? heard.bpm / c.bpm : heard.bpm / 104.0;
+      check(std::abs(ratio - 1.0) < 0.02 || std::abs(ratio - 2.0) < 0.04 || std::abs(ratio - 0.5) < 0.01, "demo: " + c.name + " is heard at " + std::to_string(heard.bpm));
+      if (t == 3) check(heard.warped() && heard.beats() == 8.0, "demo: and evened out over " + std::to_string(heard.beats()) + " beats");
+    }
+    ui.edit([](tp::session::Set* s, std::string*) { s->quantize = tp::session::Quantize::None; return true; }, "test");
+    host.takePeak();
+    ui.perform().press(0, 1);
+    float peak = 0.0f;
+    for (int i = 0; i < 200 && peak < 0.05f; i++) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(5));
+      ui.perform().collect();
+      peak = std::max(peak, host.takePeak());
+    }
+    check(peak >= 0.05f, "demo: and a press is heard (" + std::to_string(peak) + ")");
+    ui.stopGrid();
+    fs::remove_all(dir, ec);
+  }
+
+  // ---- a controller: a control is picked on the screen, the controller is moved, and from then on it moves the control
+  {
+    using tp::session::MidiTarget;
+    using Mix = tp::ui::Ui::MixControl;
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    const fs::path dir = fs::temp_directory_path(ec) / "tp-ui-midi-test";
+    fs::remove_all(dir, ec);
+    fs::create_directories(dir, ec);
+    const std::string wav = (dir / "bar.wav").string();
+    writeWav(wav, 96000);
+
+    tp::ui::Ui ui(host);
+    ui.setProfileFolder(dir.string());
+    std::string why;
+    ui.select(0, 0);
+    check(ui.importSelected(wav, &why), "midi: a clip to launch " + why);
+    ui.edit([](tp::session::Set* s, std::string*) {
+      s->quantize = tp::session::Quantize::None;
+      s->clip(s->clipAt(0, 0))->mode = tp::session::LaunchMode::Gate;
+      return true;
+    }, "test");
+    ImGuiIO& in = ImGui::GetIO();
+    const auto click = [&](const tp::ui::Ui::Box& box) {
+      in.AddMousePosEvent((box.min.x + box.max.x) * 0.5f, (box.min.y + box.max.y) * 0.5f);
+      frame(ui);
+      in.AddMouseButtonEvent(0, true);
+      frame(ui);
+      in.AddMouseButtonEvent(0, false);
+      frame(ui);
+    };
+    const auto send = [&](int status, int a, int b) { ui.midiMessage({(uint8_t)status, (uint8_t)a, (uint8_t)b}); };
+    const auto until = [&](const std::function<bool()>& done) {
+      for (int i = 0; i < 400 && !done(); i++) {
+        frame(ui);
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+      }
+      return done();
+    };
+    frame(ui);
+    tp::session::MixerState& mix = ui.perform().mixer();
+    ui.start();
+    click(ui.midiBox());
+    check(ui.mapping(), "midi: the MIDI button turns mapping on");
+
+    const auto learn = [&](MidiTarget t, int track, int index, int status, int a, int b) {
+      click(ui.targetBox(t, track, index));
+      const bool right = ui.picked() && ui.picked()->target == t && ui.picked()->track == track && ui.picked()->index == index;
+      check(right, std::string("midi: a press picks ") + tp::session::midiTargetName(t));
+      send(status, a, b);
+    };
+    learn(MidiTarget::Pad, 0, 0, 0x90, 36, 100);
+    check(ui.perform().playingClip(0) < 0 && !ui.perform().trackQueued(0), "midi: and does not launch it");
+    learn(MidiTarget::Scene, 0, 1, 0x90, 37, 100);
+    learn(MidiTarget::Stop, 1, 0, 0x90, 38, 100);
+    learn(MidiTarget::Volume, 1, 0, 0xb0, 20, 5);
+    learn(MidiTarget::Mute, 1, 0, 0x90, 39, 100);
+    learn(MidiTarget::Crossfader, 0, 0, 0xb0, 21, 5);
+    learn(MidiTarget::Play, 0, 0, 0x90, 40, 100);
+    learn(MidiTarget::NudgeUp, 0, 0, 0x90, 41, 100);
+    click(ui.mixBox(1, Mix::Page));   // the tabs still turn the page
+    learn(MidiTarget::Filter, 0, 0, 0xb0, 22, 5);
+    learn(MidiTarget::Low, 0, 0, 0xb0, 23, 5);
+    click(ui.mixBox(2, Mix::Page));
+    learn(MidiTarget::Repeat, 0, 3, 0x90, 42, 100);
+    click(ui.mixBox(2, Mix::Page));
+    learn(MidiTarget::Reverb, 0, 0, 0xb0, 24, 5);
+    check(ui.perform().set().midi.size() == 12, "midi: twelve controls are mapped (" + std::to_string(ui.perform().set().midi.size()) + ")");
+    check(mix.volume(1) == 224 && !mix.mute(1) && ui.perform().playing(), "midi: and none of them moved while it was learned");
+    click(ui.targetBox(MidiTarget::Reverb, 0, 0));
+    click(ui.midiModeBox());
+    check(ui.perform().set().midi.back().mode == tp::session::MidiMode::Jump, "midi: the mode button changes the picked one");
+    check(ui.storeMidi(&why), "midi: the map is stored " + why);
+    click(ui.midiBox());
+    check(!ui.mapping(), "midi: and off again");
+
+    send(0x90, 36, 90);
+    check(until([&] { return ui.perform().playingClip(0) >= 0; }), "midi: the note launches its pad, on a page that shows something else");
+    send(0x90, 42, 90);
+    check(ui.perform().repeat(0) == 0.125, "midi: a repeat is held");
+    frame(ui, 3);
+    check(ui.perform().repeat(0) == 0.125, "midi: and stays held from frame to frame");
+    ui.midiMessage({0x90, 42, 0});
+    ui.midiMessage({0x90, 42, 90});
+    send(0x80, 42, 0);
+    check(ui.perform().repeat(0) == 0.0, "midi: until it is let go");
+    send(0x80, 36, 0);
+    check(until([&] { return ui.perform().playingClip(0) < 0; }), "midi: a gate clip stops when the note does");
+
+    send(0xb0, 20, 112);
+    check(mix.volume(1) == tp::session::MixerState::kUnityVolume, "midi: a knob finds 0 dB");
+    send(0xb0, 20, 60);
+    check(mix.volume(1) == 120, "midi: and moves the fader (" + std::to_string(mix.volume(1)) + ")");
+    send(0x90, 39, 100);
+    send(0x80, 39, 0);
+    check(mix.mute(1), "midi: a mute stays on after the lift");
+    send(0xb0, 21, 0);
+    send(0xb0, 21, 127);
+    check(mix.crossfader() == 1.0, "midi: the crossfader goes over");
+    send(0xb0, 22, 64);
+    check(mix.filter(0) == 0, "midi: a knob in the middle is the filter's off");
+    send(0xb0, 22, 0);
+    check(mix.filter(0) == -1000, "midi: and closes it");
+    send(0xb0, 23, 127);
+    send(0xb0, 23, 0);
+    check(mix.eq(0, 0) == 0, "midi: a band goes out");
+    send(0xb0, 24, 127);
+    check(mix.send(0, 1) == 255, "midi: and the reverb jumps in");
+
+    send(0x90, 36, 90);
+    until([&] { return ui.perform().playingClip(0) >= 0; });
+    ui.setMidiInput(nullptr);   // the controller goes away with a pad held
+    check(until([&] { return ui.perform().playingClip(0) < 0; }), "midi: a pad held on a controller that goes away is let go");
+    send(0x90, 40, 100);
+    check(!ui.perform().playing(), "midi: PLAY / STOP stops");
+
+    ui.resizeGrid(4, 4);
+    tp::ui::Ui other(host);
+    other.setProfileFolder(dir.string());
+    check(other.perform().set().midi == ui.perform().set().midi, "midi: a set without a map takes the stored one");
+    frame(ui);
     fs::remove_all(dir, ec);
   }
 

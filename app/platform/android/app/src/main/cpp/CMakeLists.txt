@@ -34,13 +34,16 @@ add_custom_command(OUTPUT "${TP_FONT_GEN}/tp_font_bold.h"
 add_custom_target(tp_fonts DEPENDS "${TP_FONT_GEN}/tp_font_regular.h" "${TP_FONT_GEN}/tp_font_bold.h")
 
 # One shared library: the NativeActivity entry point, the document picker's JNI side, the UI, the performance, the
-# host, the session, the engine, and ImGui with its two backends. The app has exactly one Java class (ThunderActivity,
-# which forwards the picker's activity result; docs/DECISIONS.md 29) and no page: everything else is native. The desktop
+# host, the session, the engine, and ImGui with its two backends. The app has two small Java classes (ThunderActivity,
+# which forwards the picker's activity result, docs/DECISIONS.md 29; and MidiPorts for MIDI devices) and no page: everything else is native. The desktop
 # builds these as separate static libraries (app/CMakeLists.txt); here they are the same sources compiled once into the
 # one library the APK carries, so an Android-only break cannot be a link line the desktop has and this file does not.
 add_library(thunderperform SHARED
   main_android.cpp
   saf.cpp
+  "${REPO}/app/midi/midi_android.cpp"
+  "${REPO}/app/session/midi.cpp"
+  "${REPO}/app/session/demo.cpp"
   "${REPO}/app/ui/ui.cpp"
   "${REPO}/app/perform/perform.cpp"
   "${REPO}/app/perform/live_pads.cpp"
@@ -67,6 +70,7 @@ target_include_directories(thunderperform PRIVATE
   "${TP_FONT_GEN}"
   "${REPO}/app/host"
   "${REPO}/app/ui"
+  "${REPO}/app/midi"
   "${REPO}/app/perform"
   "${REPO}/app/session"
   "${REPO}/thunder-plus/io/vendor/miniaudio"
@@ -102,4 +106,4 @@ set_target_properties(thunderperform PROPERTIES LINK_FLAGS "-u ANativeActivity_o
 target_link_libraries(thunderperform PRIVATE
   tp_imgui
   thunder_core
-  log android EGL GLESv3 dl aaudio)
+  log android EGL GLESv3 dl aaudio amidi)

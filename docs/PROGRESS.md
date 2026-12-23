@@ -13,11 +13,13 @@ frame it was launched on, and the mixer band changes what is heard. **Start from
 | 1 | Grid, scenes, launch rules, mixer, crossfader, audio clips | 95% | Built and reviewed (`REVIEW-PHASE-1.md`); the Fold test is left |
 | 2 | Stretch, tempo detection, warp markers, clip editor | 95% | Tempo found on import, clips follow the set by speed or stretched, start / end, warp markers and zoom on the wave; trying real recordings is left |
 | 3 | DJ EQ / filter, sends, FX, cue output | 90% | EQ with kills, filter, held beat repeat, delay and reverb on every track, a cue on 3 / 4 or split; trying the cue on a real interface is left |
-| 4 | MIDI Learn, controller profiles | 0% | |
+| 4 | MIDI Learn, controller profiles | 85% | Every control on the grid and the mixer can be learned, kept in the set and as one stored map (decision 47); trying it with a real controller is left, on all three platforms |
 | 5 | STEM module (Thunder Plus `beta` + `native`) | 0% | |
 | 6 | Rendered Thunder Plus clips, stem faders | 0% | |
 | 7 | Live Thunder Plus clips | 0% | |
 | 8 | Ableton Link, sample browser, soak tests, alpha | 0% | |
+
+**The window** was redrawn in Thunder Plus's own cells (decision 48, `GUI-AUDIT.md`), and the set the app opens with has sounds.
 
 ## What comes next, in order
 
@@ -26,6 +28,7 @@ frame it was launched on, and the mixer band changes what is heard. **Start from
    gets wrong, and correct `tempo.cpp` from that.
 3. **Phase 2, WARP on real recordings:** the same, with a live drummer and an old record.
 4. **Phase 3, the cue on a real interface** (outputs 3 / 4 have only been tested as numbers).
+5. **Phase 4, a real controller** on the Mac, Windows and the Fold (USB): plug in, unplug while a pad is held, plug back in.
 
 ## The engine
 
@@ -38,7 +41,7 @@ clip start is `thunder_live_note_on_x`, a stop is `thunder_live_stop_track`, the
 ```
 git submodule update --init --depth 1
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo
-cmake --build build && ctest --test-dir build --output-on-failure    # 14 programs
+cmake --build build && ctest --test-dir build --output-on-failure    # 15 programs
 ./build/app/thunder_perform_shot --out /tmp/ui.ppm --playing --seconds 3 --size 1280 800    # the window as a picture
 ```
 
@@ -53,6 +56,8 @@ The rolling Android build, from the last green push:
 - Never edit the open set in place: change a copy and give it to `Perform::editSet` (it goes on playing) or `setSet` (a
   new set: the audio restarts). In the window, everything goes through `Ui::edit`.
 - A clip's index is its identity while the set plays: an edit never renumbers clips (`Perform::freeClip` picks one).
+- The grid shows as many tracks and scenes as fit; the corner cells turn the page. A box (`Ui::cellBox`, `mixBox`) of a track that is not on the page is not valid.
+- With MIDI on, no control acts: a press picks it. A mapped knob does nothing until it has met its fader (PICKUP).
 - The Android CMake root lists `app/` sources by hand: add new files there too.
 - The engine's command ring has one producer, the audio thread. The UI thread never sends the engine a command.
 

@@ -1,6 +1,7 @@
 // The Android app: a NativeActivity whose window is drawn with OpenGL ES 3 through Dear ImGui, with the shared host
-// (engine + AAudio) in the same process. No web view and no page: the UI is app/ui/ui.cpp, compiled in. The one Java
-// class is ThunderActivity, which forwards the document picker's Activity result to native code (saf.cpp, decision 29).
+// (engine + AAudio) in the same process. No web view and no page: the UI is app/ui/ui.cpp, compiled in. The Java is
+// ThunderActivity, which forwards the document picker's Activity result to native code (saf.cpp, decision 29), and
+// MidiPorts, which opens MIDI devices (app/midi/midi_android.cpp).
 //
 // The activity is `app.thunderperform.ThunderActivity`, a subclass of `android.app.NativeActivity` that adds nothing
 // else: Android starts this process, and the native_app_glue loop below owns the window's lifecycle. Folding the Fold
@@ -25,6 +26,7 @@
 #include "imgui.h"
 #include "imgui_impl_android.h"
 #include "imgui_impl_opengl3.h"
+#include "midi_in.h"
 #include "saf.h"
 #include "ui.h"
 
@@ -46,6 +48,7 @@ bool gInitialized = false;
 
 std::unique_ptr<tp::HostCore> gHost;
 std::unique_ptr<tp::ui::Ui> gUi;
+std::unique_ptr<tp::midi::Input> gMidi;   // lives with the Ui, which is detached from it before either goes
 
 // The display's density, so the UI is finger-sized on a phone and not tiny on a tablet.
 float windowDensity(android_app* app) {
@@ -78,6 +81,15 @@ std::string autosavePath(android_app* app) {
   return set.empty() ? set : set.substr(0, set.find_last_of('/') + 1) + "autosave.tpset";
 }
 
+// The folder for the app's own files: where the set is (saf.cpp).
+std::string profileFolder(android_app* app) {
+  const std::string set = tp::android::setPath(app);
+  if (set.empty()) return set;
+  const std::string folder = set.substr(0, set.find_last_of('/'));
+  ::mkdir(folder.c_str(), 0700);   // usually there already, not on every phone at a first start
+  return folder;
+}
+
 // The Ui and the performance in it live as long as the activity, not as long as its window: a look at another app must
 // not cost what was not saved, nor stop the set that is open. It needs ImGui, so the first window makes it.
 void openUi(android_app* app) {
@@ -85,6 +97,9 @@ void openUi(android_app* app) {
   // The document picker answers through an Activity result, so the Ui asks the shell for one and this shell's answer is
   // the Storage Access Framework (saf.cpp, decision 29).
   tp::android::install(*gUi, app);
+  gUi->setProfileFolder(profileFolder(app));
+  gMidi = tp::midi::openInput(app);
+  gUi->setMidiInput(gMidi.get());
   // The set this app keeps (decision 30): SAVE writes this file. What was open when the app was last left is newer when
   // it was not saved. A first start has neither and keeps the starter set. A file that will not load leaves what is open
   // and says so in the log: refusing to start over one bad file would leave the phone with no way back into the app.
@@ -204,10 +219,16 @@ void handleCommand(android_app* app, int32_t command) {
         const std::string path = autosavePath(app);
         if (!path.empty() && !gUi->autosave(path, &why)) __android_log_print(ANDROID_LOG_WARN, kTag, "autosave: %s", why.c_str());
       }
+      if (gUi) gUi->setMidiInput(nullptr);   // a pad pressed on a controller must not start the audio of an app that is away
       if (gHost) gHost->stop();
       if (gUi) gUi->onHostStopped();
       break;
     case APP_CMD_RESUME:
+      if (gUi && gMidi) {
+        tp::session::MidiMessage missed;   // what was played on the controller meanwhile is over
+        while (gMidi->read(&missed)) {}
+        gUi->setMidiInput(gMidi.get());
+      }
       if (gUi && gWasPlaying) gUi->start();   // one that stood still stays so: the next pad or PLAY opens the audio
       break;
     default:
@@ -289,6 +310,8 @@ void android_main(android_app* app) {
       if (app->destroyRequested) {
         shutdownGraphics();
         gHost->stop();
+        if (gUi) gUi->setMidiInput(nullptr);
+        gMidi.reset();
         gUi.reset();
         return;
       }

@@ -18,12 +18,14 @@
 
 #include <cstdio>
 #include <cstdlib>
+#include <memory>
 #include <string>
 
 #include "host.h"
 #include "imgui.h"
 #include "imgui_impl_dx11.h"
 #include "imgui_impl_win32.h"
+#include "midi_in.h"
 #include "ui.h"
 
 #ifndef TP_ENGINE_PIN
@@ -64,6 +66,16 @@ std::wstring toWide(const std::string& s) {
   std::wstring out((size_t)n - 1, L'\0');
   MultiByteToWideChar(CP_UTF8, 0, s.c_str(), -1, out.data(), n);
   return out;
+}
+
+// The folder for the app's own files, made if it is not there. "" when Windows names no application data folder.
+std::string profileFolder() {
+  wchar_t base[1024] = L"";
+  const DWORD n = GetEnvironmentVariableW(L"APPDATA", base, 1024);
+  if (n == 0 || n >= 1024) return std::string();
+  const std::wstring folder = std::wstring(base) + L"\\Thunder Perform";
+  CreateDirectoryW(folder.c_str(), nullptr);
+  return toUtf8(folder.c_str());
 }
 
 // The shell's file dialog (tp::ui::FileChooser). A cancel is `false` with no error; a dialog that failed says so, because
@@ -243,6 +255,9 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
 
   tp::ui::Ui ui(host);
   ui.setFileChooser(&chooseFile, hwnd);
+  ui.setProfileFolder(profileFolder());
+  std::unique_ptr<tp::midi::Input> midi = tp::midi::openInput();
+  ui.setMidiInput(midi.get());
   if (!gSetPath.empty()) {
     std::string why;
     if (!ui.loadSet(toUtf8(gSetPath.c_str()), &why)) {
@@ -263,6 +278,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
     if (done) break;
 
     if (g_swapChainOccluded && g_swapChain->Present(0, DXGI_PRESENT_TEST) == DXGI_STATUS_OCCLUDED) {
+      ui.pump();   // nothing is drawn, but controllers still play
       Sleep(10);
       continue;
     }
@@ -296,6 +312,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
     g_swapChainOccluded = g_swapChain->Present(1, 0) == DXGI_STATUS_OCCLUDED;
   }
 
+  ui.setMidiInput(nullptr);
+  midi.reset();
   host.stop();
   ImGui_ImplDX11_Shutdown();
   ImGui_ImplWin32_Shutdown();

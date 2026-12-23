@@ -267,7 +267,7 @@ subset (full table and versioning in `docs/CORE-BRIDGE.md`):
 
 | | Windows | macOS | Android |
 |---|---|---|---|
-| Window | Win32 `WS_OVERLAPPEDWINDOW`, DPI-aware | Cocoa `NSWindow` + `MTKView` | `app.thunderperform.ThunderActivity` (a `NativeActivity`; one Java class for the picker, decision 29) |
+| Window | Win32 `WS_OVERLAPPEDWINDOW`, DPI-aware | Cocoa `NSWindow` + `MTKView` | `app.thunderperform.ThunderActivity` (a `NativeActivity`; two small Java classes, for the picker and for MIDI devices, decisions 29 and 47) |
 | Renderer | Direct3D 11 (WARP if no GPU driver) | Metal | OpenGL ES 3 over EGL |
 | Input | Win32 messages (`imgui_impl_win32`) | Cocoa events (`imgui_impl_osx`) | `AInputEvent` (`imgui_impl_android`), touch |
 | Scale | `GetDpiForWindow` | `backingScaleFactor` (fonts rasterised at 2×, drawn in points) | display density (`AConfiguration_getDensity`) |

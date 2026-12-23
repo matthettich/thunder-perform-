@@ -14,6 +14,8 @@
 #include <string>
 #include <vector>
 
+#include "midi.h"
+
 namespace tp {
 namespace session {
 
@@ -141,6 +143,7 @@ struct Set {
   int masterVolume = 224;
   double crossfader = 0.0;   // 0 = side A, 1 = side B
   CrossfaderCurve crossfaderCurve = CrossfaderCurve::ConstantPower;
+  std::vector<MidiBinding> midi;   // what a controller moves, one binding to a control (decision 47)
 
   // A new empty set: 8 tracks (the plan's phone grid) and 8 scenes (its unfolded 8x8), every cell empty.
   void reset(int trackCount = 8, int sceneCount = 8);
@@ -176,6 +179,9 @@ struct Set {
 // `audio` is empty — and `frames` is one bar at 120 BPM and 48 kHz, a nominal length the scheduler can loop and stop
 // at until a real file sets it. The fourth scene is each track's stop cell.
 Set starterSet();
+
+// Written beside the file and then put in its place, so a failure leaves the file that was there (decision 45).
+bool writeFileWhole(const std::string& path, const std::string& text, std::string* error);
 
 // The file: {"format":"thunder-perform-set","version":1,...}. Reading accepts a bare object with the same fields;
 // an unknown format or a newer major version is refused with a reason.

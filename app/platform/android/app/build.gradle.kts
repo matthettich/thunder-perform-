@@ -23,8 +23,8 @@ android {
         }
     }
 
-    // One native library, one Java class (ThunderActivity forwards the document picker's result; decision 29), no
-    // Kotlin and no assets. The class lives at src/main/java, which is where Gradle looks without a source set.
+    // One native library, two Java classes (ThunderActivity forwards the document picker's result, decision 29; MidiPorts
+    // opens MIDI devices), no Kotlin and no assets. The classes live at src/main/java, which is where Gradle looks without a source set.
     externalNativeBuild {
         cmake { path = file("src/main/cpp/CMakeLists.txt") }
     }
