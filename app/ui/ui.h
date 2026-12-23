@@ -184,6 +184,10 @@ class Ui {
   Box stopBox(int track) const;   // the grid's STOP under a track
   // Where the footer's SAVE button was drawn (the file the open set came from, written with the faders).
   Box saveBox() const { return saveBox_; }
+  // CUE, at the crossfader's left: a pad press goes to the headphones and not to the room. Off stops what they hear.
+  void setCueing(bool on);
+  Box cueBox() const { return cueBox_; }
+  Box cueOutBox(int which) const { return which >= 0 && which < 3 ? cueOutBox_[which] : Box(); }   // off, split, 3 / 4
   Box editBox() const { return editBox_; }   // the grid's EDIT button
   void setMixPage(int page) { mixPage_ = page; }
   void setEditing(bool on) { editing_ = on; }   // the EDIT button
@@ -272,6 +276,11 @@ class Ui {
   float gainDb_ = 0.0f;         // the gain slider while it is dragged
   bool gainHeld_ = false;
   Box editBox_, loopBox_;
+  bool cueing_ = false;
+  Box cueBox_, cueOutBox_[3];
+  float panelH_ = 0.0f;          // the clip panel's height, kept while the cue's takes its place
+  void cuePad(int track, int scene);
+  void cuePanel(float width);
   Box saveBox_;                  // the footer's SAVE button, as of the last frame()
   std::string padErrorSaid_;    // the engine's pad error the log has already said ("" = none yet)
   std::string fileCheckFor_;    // the stored path the footer's file check last ran on ("" = never)

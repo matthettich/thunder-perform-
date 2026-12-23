@@ -44,6 +44,7 @@ add_library(thunderperform SHARED
   "${REPO}/app/ui/ui.cpp"
   "${REPO}/app/perform/perform.cpp"
   "${REPO}/app/perform/live_pads.cpp"
+  "${REPO}/app/perform/cue.cpp"
   "${REPO}/app/session/json.cpp"
   "${REPO}/app/session/session.cpp"
   "${REPO}/app/session/launcher.cpp"

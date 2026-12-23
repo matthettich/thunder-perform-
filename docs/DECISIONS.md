@@ -826,3 +826,19 @@ there: pads, scenes, stops, faders, EQ, mute, solo, repeat and the band's tabs. 
 - **The clip panel, the tempo bar and EDIT stay one-finger.** They are not played with two hands.
 - A first finger that lifts while others stay down frees ImGui's mouse for the next finger to land.
 - A touch screen on Windows still reaches the app as a mouse: `WM_POINTER` can call the same function later.
+
+## 42. The cue is a player of the app's own, on outputs 3 / 4 or on one side of a stereo output
+
+**Decision.** With CUE on, a pad goes to the headphones and does not launch. `perform::Cue` plays that one clip into a
+pair of its own in the host's callback, and `routeOutputs` puts the pair where `CueOut` says.
+
+- **Not the engine:** it has one stereo output and no per-track ones, and a second engine would hold every sample twice.
+  No engine change was needed.
+- **In time without a launch:** a loop that follows the tempo is heard where it would be had it gone round since beat 0;
+  a clip that plays on its track is heard where the track is. So what is heard is what a launch on the bar will do.
+- **Before the faders, the EQ and the filter.** A track that is down can be listened to; an EQ move cannot be previewed.
+- **SPLIT** (left the cue, right the mix, both mono) is for a phone or a laptop with a splitter cable. It changes what the
+  room hears, so it is never chosen for the person. A device with four outputs or more gets 3 / 4 when CUE is pressed.
+- **Desktops open every output the device has;** the mix stays on 1 / 2 and the rest are silent. Android opens stereo:
+  a USB interface's 3 / 4 on the phone is not reached yet.
+- The output choice is not in the set: it belongs to the machine. A stretched clip is made for the tempo at the press.

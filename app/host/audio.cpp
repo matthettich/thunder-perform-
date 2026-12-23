@@ -70,7 +70,7 @@ class NullAudioOut final : public AudioOut {
     const auto start = clock::now();
     int64_t done = 0;
     while (running_) {
-      if (cb_) cb_(buf_.data(), block_, user_);
+      if (cb_) cb_(buf_.data(), block_, 2, user_);
       done += block_;
       const auto due = start + std::chrono::nanoseconds((int64_t)((double)done / (double)rate_ * 1e9));
       // A null clock keeps its own time: if this thread is descheduled for a while it renders the blocks it missed as
@@ -103,7 +103,13 @@ class DeviceAudioOut final : public AudioOut {
     user_ = user;
     ma_device_config cfg = ma_device_config_init(ma_device_type_playback);
     cfg.playback.format = ma_format_f32;
+    // On a desktop, every output the device has: the cue goes to 3 / 4 of an interface. The phone asks for stereo, which
+    // is what Android mixes to whatever is plugged in.
+#if defined(__ANDROID__)
     cfg.playback.channels = 2;
+#else
+    cfg.playback.channels = 0;
+#endif
     cfg.sampleRate = sampleRate > 0 ? (ma_uint32)sampleRate : 0;   // 0: the device's own rate
     cfg.periodSizeInFrames = blockFrames > 0 ? (ma_uint32)blockFrames : 0;
     cfg.dataCallback = &DeviceAudioOut::data;
@@ -116,6 +122,15 @@ class DeviceAudioOut final : public AudioOut {
     if (r != MA_SUCCESS) {
       if (error) *error = std::string("ma_device_init failed: ") + ma_result_description(r);
       return false;
+    }
+    if (dev_.playback.channels < 2) {   // a mono device: let miniaudio fold the pair down
+      ma_device_uninit(&dev_);
+      cfg.playback.channels = 2;
+      r = ma_device_init(nullptr, &cfg, &dev_);
+      if (r != MA_SUCCESS) {
+        if (error) *error = std::string("ma_device_init failed: ") + ma_result_description(r);
+        return false;
+      }
     }
     open_ = true;
     r = ma_device_start(&dev_);
@@ -139,7 +154,7 @@ class DeviceAudioOut final : public AudioOut {
   // THE AUDIO THREAD: one call into the host (which calls thunder_process and measures the peak).
   static void data(ma_device* d, void* out, const void*, ma_uint32 frames) {
     DeviceAudioOut* self = static_cast<DeviceAudioOut*>(d->pUserData);
-    if (self->cb_) self->cb_(static_cast<float*>(out), (int)frames, self->user_);
+    if (self->cb_) self->cb_(static_cast<float*>(out), (int)frames, (int)d->playback.channels, self->user_);
   }
 
   ma_device dev_{};

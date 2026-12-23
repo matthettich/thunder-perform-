@@ -541,6 +541,34 @@ int main() {
           imp.finger(3, T::Up, 0.0f, 0.0f);
           imp.finger(4, T::Up, 0.0f, 0.0f);
           press(imp.mixBox(0, C::Page));
+          // CUE: a pad is heard in the headphones and does not launch; nowhere to send it is said, not guessed
+          frame(imp);
+          imp.perform().stopTrack(1);
+          press(imp.cueBox());
+          frame(imp);
+          const int playingBefore = imp.perform().playingClip(1);
+          const auto tap = [&](int t, int sc) {
+            const tp::ui::Ui::CellBox b = imp.cellBox(t, sc);
+            in.AddMousePosEvent((b.min.x + b.max.x) * 0.5f, (b.min.y + b.max.y) * 0.5f);
+            frame(imp);
+            in.AddMouseButtonEvent(0, true);
+            frame(imp);
+            in.AddMouseButtonEvent(0, false);
+            frame(imp);
+          };
+          tap(1, 1);
+          check(imp.perform().cuedClip() < 0 && imp.log().back().find("pick an output") != std::string::npos, "a cue with no output says to pick one");
+          press(imp.cueOutBox(1));
+          tap(1, 1);
+          check(imp.perform().cuedClip() == imp.perform().set().clipAt(1, 1), "with SPLIT on, a pad goes to the headphones");
+          check(!imp.perform().trackQueued(1) || imp.perform().queuedClip(1) < 0, "and is not launched");
+          check(imp.perform().playingClip(1) == playingBefore || imp.perform().playingClip(1) < 0, "nor does it play in the room");
+          tap(1, 1);
+          check(imp.perform().cuedClip() < 0, "a second press takes it out again");
+          tap(1, 1);
+          press(imp.cueBox());
+          check(imp.perform().cuedClip() < 0, "and so does leaving CUE");
+          frame(imp);
         }
         // EDIT shows the wave; its end is dragged to the middle and lands on a whole beat, then ALL-by-call puts it back
         press(imp.editBox());
