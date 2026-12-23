@@ -1010,3 +1010,6 @@ stretching, the cue and saving needed nothing new.
 - **SONG takes FIND's place in the panel** for such a clip, and lists what the render leaves out.
 - **Android's picker shows every file:** a `.thunder` has no registered type, so an audio-only picker greys it out.
 - **The General MIDI font is not in the app** (24 MB), so instruments that need it are silent and listed.
+- **On Windows the app now runs in UTF-8** (`platform/win/utf8.manifest`), so a song or a user name outside the system's code
+  page is found. That was wrong for sounds too.
+- **Tried with `ELECTRO`:** 224 beats at 131 BPM, about 30 s to render on two desktop cores.

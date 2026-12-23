@@ -207,6 +207,7 @@ if(WIN32 AND THUNDER_BUILD_SHELLS)
   add_executable(ThunderPerform WIN32
     platform/win/main_win.cpp
     platform/win/icon.rc
+    platform/win/utf8.manifest   # CMake merges it into the program
     "${imgui_SOURCE_DIR}/backends/imgui_impl_win32.cpp"
     "${imgui_SOURCE_DIR}/backends/imgui_impl_dx11.cpp")
   # comdlg32: GetOpenFileNameW/GetSaveFileNameW, the shell's file dialogs (decision 28).
