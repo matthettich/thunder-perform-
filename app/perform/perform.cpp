@@ -112,7 +112,7 @@ bool Perform::cue(int track, int scene, std::string* error) {
 
 void Perform::collect() {
   cue_.collect(&cueError_);
-  enginePads_.followEq();
+  enginePads_.followEq(bpm());
   enginePads_.collect();
   const double now = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
   const double tempo = bpm();

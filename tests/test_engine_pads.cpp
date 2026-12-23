@@ -910,8 +910,67 @@ void cueIsHeard() {
   }
 }
 
+// Delay and reverb on a track: added to the sound, in time, and ringing on when the clip has stopped.
+void sendsAreHeard() {
+  const std::filesystem::path dir = std::filesystem::temp_directory_path() / "tp_engine_sends";
+  std::filesystem::create_directories(dir / "media");
+  std::vector<float> sig(4800, 0.0f);   // one short hit of 1 kHz
+  for (size_t i = 0; i < 480; i++) sig[i] = 0.5f * (float)std::sin(2.0 * 3.14159265358979323846 * 1000.0 * (double)i / 48000.0) * (float)(480 - i) / 480.0f;
+  writeWav((dir / "media" / "hit.wav").string(), sig, &sig, true, 32);
+  tp::session::Set set;
+  set.reset(1, 1);
+  tp::session::Clip c;
+  c.name = "hit";
+  c.audio = "media/hit.wav";
+  c.frames = (int64_t)sig.size();
+  set.addClip(0, 0, c);
+  using Mix = tp::session::MixerState;
+  const auto render = [&](const std::function<void(Mix&)>& move, double bpm) {
+    tp::HostCore host(hostOptions());
+    Mix mix;
+    mix.load(set);
+    move(mix);
+    tp::perform::EnginePads pads(host);
+    pads.setMixer(&mix);
+    std::string why;
+    if (!pads.open(48000, &why) || !pads.loadPads(set, dir.string(), &why) || !pads.hasEq()) check(false, "the send test's engine opens " + why);
+    std::vector<float> l(120064, 0.0f), r(l.size(), 0.0f);
+    for (int64_t f = 0; f < (int64_t)l.size(); f += 128) {
+      if (f == 12672) {   // on a quantum, after the knobs have settled
+        tp::perform::PadEvent e;
+        e.kind = tp::session::Launcher::EventKind::Launch;
+        e.track = 0;
+        e.clip = 0;
+        e.frame = 12800;
+        pads.padEvent(e);
+      }
+      if (f % 768 == 0) pads.followEq(bpm);
+      pads.renderPads(f, 128, l.data() + f, r.data() + f);
+    }
+    for (size_t i = 0; i < l.size(); i++) l[i] = std::fabs(l[i]) + std::fabs(r[i]);
+    return l;
+  };
+  const auto peak = [](const std::vector<float>& v, int64_t from, int64_t to) {
+    float most = 0.0f;
+    for (int64_t i = 12800 + from; i < 12800 + to; i++) most = std::max(most, v[(size_t)i]);
+    return (double)most;
+  };
+  const std::vector<float> dry = render([](Mix&) {}, 120.0);
+  check(peak(dry, 0, 480) > 0.9 && peak(dry, 5000, 100000) < 1e-6, "with both sends down the track is as it was");
+  const std::vector<float> echo = render([](Mix& m) { m.setSend(0, 0, 255); m.setEcho(0, 2); }, 120.0);   // 1/8 at 120: 12000 frames
+  check(std::fabs(peak(echo, 0, 480) - peak(dry, 0, 480)) < 0.01, "the delay leaves the sound itself alone");
+  check(peak(echo, 12000, 12600) > 0.2 && peak(echo, 6000, 11900) < 0.01 && peak(echo, 24000, 24600) > 0.03 && peak(echo, 24000, 24600) < peak(echo, 12000, 12600),
+        "and comes back on every 1/8, softer each time (" + std::to_string(peak(echo, 12000, 12600)) + ", " + std::to_string(peak(echo, 24000, 24600)) + ")");
+  const std::vector<float> slow = render([](Mix& m) { m.setSend(0, 0, 255); m.setEcho(0, 2); }, 100.0);   // 14400
+  check(peak(slow, 14400, 15000) > 0.2 && peak(slow, 11000, 14300) < 0.01, "at another tempo it is the same 1/8");
+  const std::vector<float> room = render([](Mix& m) { m.setSend(0, 1, 255); }, 120.0);
+  check(peak(room, 0, 480) > 0.7 * peak(dry, 0, 480) && peak(room, 0, 480) <= peak(dry, 0, 480) && peak(room, 6000, 12000) > 0.005 && peak(room, 90000, 100000) < peak(room, 6000, 12000) * 0.2,
+        "the reverb is added after it and dies away (" + std::to_string(peak(room, 6000, 12000)) + ", " + std::to_string(peak(room, 90000, 100000)) + ")");
+}
+
 int main() {
   offline();
+  sendsAreHeard();
   cueIsHeard();
   repeatIsHeard();
   eqIsHeard();

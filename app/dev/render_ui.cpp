@@ -153,6 +153,7 @@ int main(int argc, char** argv) {
     else if (a == "--playing") playing = true;
     else if (a == "--eq") page = 1;
     else if (a == "--fx") page = 2;
+    else if (a == "--sends") page = 3;
     else if (a == "--cue") cue = true;
     else if (a == "--import" && i + 1 < argc) import = argv[++i];   // into the second scene's first pad, with EDIT on
     else if (a == "--seconds" && i + 1 < argc) seconds = std::atof(argv[++i]);

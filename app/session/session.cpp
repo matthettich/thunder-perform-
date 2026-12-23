@@ -250,6 +250,9 @@ bool Set::valid(std::string* error) const {
     if (t.volume < 0 || t.volume > 255) return bad("track " + std::to_string(i) + ": the volume must be 0 .. 255");
     for (int band : t.eq)
       if (band < 0 || band > 255) return bad("track " + std::to_string(i) + ": an EQ band must be 0 .. 255");
+    for (int v : t.sends)
+      if (v < 0 || v > 255) return bad("track " + std::to_string(i) + ": a send must be 0 .. 255");
+    if (t.echo < 0 || t.echo > 3) return bad("track " + std::to_string(i) + ": the delay time must be 0 .. 3");
     if (t.filter < -1000 || t.filter > 1000) return bad("track " + std::to_string(i) + ": the filter must be -1000 .. 1000");
     if (t.pan < 0 || t.pan > 255) return bad("track " + std::to_string(i) + ": the pan must be 0 .. 255");
   }
@@ -395,6 +398,9 @@ std::string toJson(const Set& set) {
     o.set("eqMid", json::Value::of(t.eq[1]));
     o.set("eqHigh", json::Value::of(t.eq[2]));
     o.set("filter", json::Value::of(t.filter));
+    o.set("delay", json::Value::of(t.sends[0]));
+    o.set("reverb", json::Value::of(t.sends[1]));
+    o.set("echo", json::Value::of(t.echo));
     o.set("mute", json::Value::of(t.mute));
     o.set("solo", json::Value::of(t.solo));
     o.set("crossfader", json::Value::of(std::string(crossfaderAssignName(t.crossfader))));
@@ -510,6 +516,9 @@ bool fromJson(const std::string& text, Set* out, std::string* error) {
       t.eq[1] = clampInt(numOr(o.find("eqMid"), 255), 0, 255);
       t.eq[2] = clampInt(numOr(o.find("eqHigh"), 255), 0, 255);
       t.filter = clampInt(numOr(o.find("filter"), 0), -1000, 1000);
+      t.sends[0] = clampInt(numOr(o.find("delay"), 0), 0, 255);
+      t.sends[1] = clampInt(numOr(o.find("reverb"), 0), 0, 255);
+      t.echo = clampInt(numOr(o.find("echo"), 1), 0, 3);
       t.mute = flagOr(o.find("mute"), false);
       t.solo = flagOr(o.find("solo"), false);
       if (const json::Value* xf = o.find("crossfader")) {

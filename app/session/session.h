@@ -49,6 +49,9 @@ bool parseCrossfaderCurve(const std::string& text, CrossfaderCurve* out);
 // The gains of sides A and B at `position` (0 = A, 1 = B), each 0 .. 1.
 void crossfaderGains(double position, CrossfaderCurve curve, double* a, double* b);
 
+// The delay's times in beats: 1/4, a dotted 1/8, 1/8, 1/16.
+inline constexpr double kEchoBeats[4] = {1.0, 0.75, 0.5, 0.25};
+
 struct Track {
   std::string name;
   int volume = 224;          // the engine's mixer scale (mix.h: 0 .. 255, 224 = 0 dB)
@@ -57,6 +60,8 @@ struct Track {
   bool solo = false;
   CrossfaderAssign crossfader = CrossfaderAssign::Off;
   int eq[3] = {255, 255, 255};   // low, mid, high: 255 is flat, 0 takes the band out (decision 39)
+  int sends[2] = {0, 0};         // how much delay and how much reverb is added, 0 .. 255
+  int echo = 1;                  // the delay's time: an index into kEchoBeats
   int filter = 0;                // -1000 .. 1000: 0 off, below a low-pass closing, above a high-pass opening
 };
 
