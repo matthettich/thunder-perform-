@@ -36,6 +36,7 @@ endif()
 # Phase 6: a project file read into song and kit, and what a render of it would miss (app/song).
 add_executable(test_song_file test_song_file.cpp)
 target_link_libraries(test_song_file PRIVATE tp_song)
+target_compile_definitions(test_song_file PRIVATE TP_ENGINE_SOUNDS="${CMAKE_CURRENT_SOURCE_DIR}/../thunder-plus/sounds")
 add_test(NAME test_song_file COMMAND test_song_file)
 
 # Phase 1: the session, with no host, device or window at all.

@@ -955,3 +955,16 @@ its track effects is a different song. `test_engine_full` renders one with and w
   used to look for them in the folder it was built in, so it could only start on the machine that built it.
 - **The LGPL chip cores stay** as shared libraries, listed in `IF-SOLD.md` (Matt, 23 Dec 2026).
 - The ThreadSanitizer build stays without: it only needs the session.
+
+## 51. A song is read by the engine's own code, and what a render will miss is said beforehand
+
+**Decision.** `app/song` reads a `.thunder` project (`readSong`) and lists what a render of it would leave out (`checkSong`).
+The engine's fit check and pad filler are compiled in place into `tp_song`; their headers do not leave it.
+
+- **Only a file that cannot be loaded is refused.** Everything else renders, and the list goes on the clip (Matt, 23 Dec 2026).
+- **Only what the arrangement plays is reported,** in words for a musician, with Thunder Plus's own pad and track numbers.
+- **Preset samples and impulse responses stay out of what the engine is given:** no render reads them, and with them a song
+  can pass the engine's 16 MiB limit.
+- **An instrument says which pad plays,** in a kit of any size. The engine's pad filler takes more than 16 voices for "a voice
+  per track"; that setting is not in the file, and with it `ELECTRO`'s kick would play pad 08.
+- **Not seen yet:** scenes, macros and LFOs that move an effect's settings, and muted tracks (counted as played).

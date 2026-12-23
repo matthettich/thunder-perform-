@@ -1,6 +1,8 @@
 // Phase 6, P2: a project file read into song and kit, and the fit check, one tiny project per reason. Each reason has
 // to appear for its project and nothing for the clean one; damaged and oversized input must be refused quietly.
 #include <cstdio>
+#include <fstream>
+#include <iterator>
 #include <string>
 #include <vector>
 
@@ -177,11 +179,13 @@ void testPads() {
   withFont.gmFont = true;
   check(fit(p.text(), withFont).issues.empty(), "the General MIDI font, when the renderer has it, is no issue");
 
-  // More than 16 voices: the pad follows the track (pad 8 for the first track), whatever the instrument says.
+  // A big kit is only a big kit: the instrument says which pad plays, not the track.
   Project many;
   std::string more;
-  for (int i = 2; i < 17; i++) more += std::string(",") + (i == 8 ? R"({"engine":"lxdrum"})" : kLayerVoice);
+  for (int i = 2; i < 40; i++) more += std::string(",") + (i == 8 ? R"({"engine":"lxdrum"})" : kLayerVoice);
   many.voice1 = std::string(kLayerVoice) + more;
+  none(many, "a drum engine on pad 08, which no instrument plays");
+  many.insts = R"([{"pad":8}])";
   only(many, "no-lxr", "Pad 08");
 }
 
@@ -260,7 +264,23 @@ void testFile() {
 }
 }  // namespace
 
+// Two real songs of the engine's repository, saved by Thunder Plus itself.
+static void testRealSongs() {
+  for (const char* name : {"ELECTRO", "BETA-TESTING-ELECTRO"}) {
+    std::ifstream in(std::string(TP_ENGINE_SOUNDS) + "/" + name + ".thunder", std::ios::binary);
+    const std::string bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    check(!bytes.empty(), std::string(name) + " is there");
+    tp::SongFile file;
+    std::string error;
+    check(tp::readSong(bytes, &file, &error), std::string(name) + " reads: " + error);
+    check(file.lpb == 8 && file.bpm == (name[0] == 'E' ? 131 : 120), std::string(name) + "'s tempo");
+    const tp::FitReport report = tp::checkSong(file);
+    check(report.canRender && report.issues.empty(), std::string(name) + " has nothing to report, got " + all(report));
+  }
+}
+
 int main() {
+  testRealSongs();
   testRead();
   testClamps();
   testRefused();

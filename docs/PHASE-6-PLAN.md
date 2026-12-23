@@ -30,7 +30,7 @@ Paths: `W` = `thunder-plus/index.html`, `CORE` = `thunder-plus/native/core`, `SH
 |---|---|---|
 | Synth and drum pad audio, at the render rate | C++ `renderPads` (`SH/pad_filler.cpp:369`) | Yes, compile it in place, as the engine's desktop build does (`thunder-plus/native/desktop/CMakeLists.txt:35`) |
 | Kit entries, live-engine voices, font presets | C++, same file (`SH/pad_filler.h:25-54`) | Yes. Key and scale come from the song itself |
-| `vtrk`, slot count | Page; C++ guesses `vtrk` from more than 16 voices (`SH/pad_filler.cpp:293`) | Yes, with that guess |
+| `vtrk`, slot count | Page; C++ guesses `vtrk` from more than 16 voices (`SH/pad_filler.cpp:293`) | **Always off.** The guess is wrong: it is a setting of one machine (`W:6262`), not in the file, and `ELECTRO` has 40 voices without it. `renderPads` still guesses, so in a kit of more than 16 slots it ignores `kit.held` (which slots are synths): work around it in P3 or fix it in the engine |
 | Effect parameter table (for FXS / FXV commands) | JavaScript only (`W:43822`); C++ only reads it (`CORE/src/seq/seq.cpp:170`) | **No** |
 | Sample layers (also grains, pwm) | JavaScript. The C++ pad filler never attaches sample data | **No** |
 | Chop / slice / synced-stretch data | JavaScript (`W:27216-27238`, `CORE/src/seq/chop.h:2`) | **No**, but small to port; the API to hand it in is public |

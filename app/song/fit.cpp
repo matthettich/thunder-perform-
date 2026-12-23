@@ -18,13 +18,12 @@ namespace {
 using thunder::Json;
 
 // Phrase columns and command numbers: seq/seq.cpp:46 (IC, FX0) and :50 (enum Fxc); index.html:21838 (FXC).
-constexpr int kNoteCols = 4, kInstCol = 5, kNoteLimit = 120, kDrumPads = 8;
+constexpr int kNoteCols = 4, kInstCol = 5, kNoteLimit = 120;
 constexpr int kCmdIns = 7, kCmdTpo = 19, kCmdMut = 46, kCmdGen = 47, kCmdFxs = 49, kCmdFxv = 50;
 
 // What the arrangement really plays.
 struct Usage {
   std::set<int> insts;            // instruments with at least one note
-  std::set<int> noteTracks;       // tracks with at least one note
   std::set<int> variationTracks;  // tracks with MUT or GEN on a note
   std::set<int> fxTracks;         // tracks (kSongNT: the master) that move an effect setting
   bool tempo = false;
@@ -46,7 +45,6 @@ void scanRow(const thunder::Song& song, const int16_t* row, int track, int* inst
   for (int n = 0; n < kNoteCols; n++) note = note || (row[n] >= 0 && row[n] < kNoteLimit);
   if (!note || track >= thunder::kSongNT) return;
   use->insts.insert(*inst);
-  use->noteTracks.insert(track);
   // A sliced or synced instrument ignores MUT and GEN in Thunder Plus too (render/players.cpp:77).
   if (variation && !chops(song.insts[*inst])) use->variationTracks.insert(track);
 }
@@ -74,15 +72,12 @@ Usage scan(const thunder::Song& song) {
   return use;
 }
 
-// The same guess as the engine's pad filler (pad_filler.cpp, openKit): more than 16 voices means a voice per track,
-// where the pad follows the track and not the instrument (seq/seq.cpp, ev.pad).
-std::set<int> usedPads(const thunder::Song& song, const Usage& use, Json voices) {
+// The pads those instruments are on. Never the engine pad filler's guess (more than 16 voices: a voice per track): that is
+// a setting of the page on one machine, not of the song, and kits have had up to 256 slots without it for a long time.
+// Songs saved with 40 voices have instrument 0 on pad 0 (thunder-plus/sounds/ELECTRO.thunder).
+std::set<int> usedPads(const thunder::Song& song, const Usage& use) {
   std::set<int> pads;
-  if (voices.size() > 16) {
-    for (int t : use.noteTracks) pads.insert(kDrumPads + t);
-  } else {
-    for (int i : use.insts) pads.insert(song.insts[i].pad);
-  }
+  for (int i : use.insts) pads.insert(song.insts[i].pad);
   return pads;
 }
 
@@ -294,7 +289,7 @@ void check(const SongFile& file, const FitOptions& options, FitReport* report) {
   thunder::JsonDoc kit;
   const Json voices = !file.kit.empty() && kit.parse(file.kit) ? kit.root().arr("voices") : Json();
   const Usage use = scan(*song);
-  const std::set<int> pads = usedPads(*song, use, voices);
+  const std::set<int> pads = usedPads(*song, use);
   report->tempoChanges = use.tempo;
   // Songs from before version 2 number their commands differently and the engine does not convert them (song/song.h).
   if (song->legacyFx)
