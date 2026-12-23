@@ -138,6 +138,8 @@ void addStats(thunder_render* handle, std::vector<std::string>* warnings) {
       "notes were dropped because too many were sounding at once.");
   say(s.seq_dropped, "events were dropped because one step held too many.");
   say(s.seq_chop_skipped, "notes of sliced or synced instruments play without their slicing.");
+  say(s.seq_chop_no_hits, "notes of sliced instruments are cut evenly instead of at the hits.");
+  say(static_cast<uint64_t>(std::max(0, s.notes_stretched)), "notes of synced instruments play without their stretch.");
   say(static_cast<uint64_t>(s.stretch_refused), "time-stretched sounds could not be made.");
   say(s.chains_refused, "parts of the chains patch could not be set up.");
   say(s.chains_events_dropped, "changes to the chains patch were dropped.");

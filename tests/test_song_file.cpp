@@ -192,9 +192,9 @@ void testPads() {
 void testPatterns() {
   Project p;
   p.insts = R"([{"pad":0,"slc":16}])";
-  only(p, "chop", "Instrument 00");
+  none(p, "a sliced instrument");
   p.insts = R"([{"pad":0,"sync":1}])";
-  only(p, "chop", "Instrument 00");
+  none(p, "a synced instrument");
 
   p = Project();
   p.row = "[60,-1,-1,-1,-1,0,41,1,-1,-1,-1,-1]";  // MUT
@@ -213,7 +213,9 @@ void testPatterns() {
   p = Project();
   p.insts = R"([{"pad":0},{"pad":1,"slc":4}])";
   p.row = "[60,-1,-1,-1,-1,0,7,1,-1,-1,-1,-1]";
-  only(p, "chop", "Instrument 01");
+  p.voice1 = R"({"engine":"sf","sfFont":"mine"})";
+  const tp::FitReport r = fit(p.text());
+  check(count(r, "chop") == 1 && all(r).find("Instrument 01") != std::string::npos, "INS reaches 01: " + all(r));
 }
 
 void testSongWide() {
