@@ -734,6 +734,103 @@ int main() {
     check(r.launcher.requestStop(6, r.t) >= 0, "requestStop is the call that slot wants");
   }
 
+  // ---- the Phase 1 review's findings (docs/REVIEW-PHASE-1.md), each of which failed before its fix
+  {
+    const auto grid = [](LaunchMode mode, Quantize q, int64_t frames, bool loop) {
+      Rig r;
+      r.set.reset(1, 3);
+      r.set.quantize = q;
+      for (int i = 0; i < 3; i++) {
+        tp::session::Clip c;
+        c.name = "c";
+        c.frames = frames;
+        c.mode = mode;
+        c.loop = loop;
+        r.set.addClip(0, i, c);
+      }
+      return r.set;
+    };
+    const auto run = [](Rig& r, int blocks) {
+      std::vector<Launcher::Event> all;
+      for (int i = 0; i < blocks; i++)
+        for (const Launcher::Event& e : r.block(256)) all.push_back(e);
+      return all;
+    };
+    const auto stopFor = [&](Rig& r, int blocks) {   // as the transport does: the frames go on, the beat stands still
+      r.t.playing = false;
+      for (int i = 0; i < blocks; i++) {
+        const double beat = r.t.beat;
+        r.block(256);
+        r.t.beat = beat;
+      }
+    };
+    const auto start = [](Rig& r) { r.t.playing = true; r.t.beat = 0.0; };
+    {
+      Rig r;
+      r.set = grid(LaunchMode::Trigger, Quantize::None, 96000, true);
+      r.ready();
+      run(r, 400);
+      stopFor(r, 10);
+      start(r);
+      r.launcher.requestLaunch(0, 0, r.t);
+      const auto ev = run(r, 2);
+      check(ev.size() == 1 && ev[0].kind == EventKind::Launch && r.launcher.playing(0), "the first press after a STOP plays");
+    }
+    {
+      Rig r;
+      r.set = grid(LaunchMode::Trigger, Quantize::Bar1, 96000, true);
+      r.ready();
+      run(r, 400);
+      stopFor(r, 10);
+      r.launcher.requestLaunch(0, 0, r.t);
+      stopFor(r, 5);
+      check(r.launcher.queued(0), "a press while it stands still waits");
+      start(r);
+      const int64_t at = r.t.frame;
+      const auto ev = run(r, 2);
+      check(ev.size() == 1 && ev[0].frame == at, "and is the first thing PLAY starts");
+    }
+    {
+      Rig r;
+      r.set = grid(LaunchMode::Gate, Quantize::Bar1, 96000, true);
+      r.ready();
+      r.launcher.requestLaunch(0, 0, r.t);
+      run(r, 20);
+      r.launcher.release(0, r.t, 0);
+      run(r, 10);
+      r.launcher.requestLaunch(0, 0, r.t);
+      run(r, 10);
+      r.launcher.release(0, r.t, 0);
+      run(r, 800);
+      check(!r.launcher.playing(0), "a gate tapped twice before its line does not stick");
+    }
+    {
+      Rig r;
+      r.set = grid(LaunchMode::Gate, Quantize::Bar1, 96000, true);
+      r.ready();
+      r.launcher.requestLaunch(0, 0, r.t);
+      run(r, 20);
+      r.launcher.requestLaunch(0, 1, r.t);
+      run(r, 10);
+      r.launcher.release(0, r.t, 0);
+      run(r, 800);
+      check(r.launcher.playingClip(0) == 1, "a gate held on another pad of the track is not let go by the first one's finger");
+      r.launcher.release(0, r.t, 1);
+      run(r, 800);
+      check(!r.launcher.playing(0), "and by its own it is");
+    }
+    {
+      Rig r;
+      r.set = grid(LaunchMode::Trigger, Quantize::None, 200, false);
+      r.ready();
+      run(r, 1);
+      r.launcher.requestLaunch(0, 0, r.t);
+      const int64_t at = r.t.frame;
+      const auto ev = run(r, 20);
+      check(ev.size() == 2 && ev[1].kind == EventKind::Stop && ev[1].frame == at + 200 && !r.launcher.playing(0), "a click shorter than a block ends");
+    }
+  }
+
   // ---- beat repeat: held from beat 1.3 to 3.6 on a synced 4-beat loop recorded at 90 BPM (32000 frames a beat)
   {
     Rig r;

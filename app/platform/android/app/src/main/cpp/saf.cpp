@@ -17,10 +17,10 @@
 // file and the set's parser has to accept it before it replaces the phone's set file, so a file that is not a set
 // costs the person nothing.
 //
-// Threads: the UI asks from inside a frame, on native_app_glue's thread, and this blocks that thread until the result
-// arrives on the Java main thread. The Java thread is not blocked, which is why that is not a deadlock. Lifecycle events
-// queue up while the picker is open and are handled when the frame returns; this deliberately does not pump them,
-// because a TERM_WINDOW handled in here would tear the UI down under the frame that opened the picker.
+// Threads: the UI asks from inside a frame, on native_app_glue's thread, and is told "nothing yet". The picker is another
+// activity, so ours is paused, and the glue's onPause holds the Java main thread until OUR thread has handled the pause:
+// a thread that sat waiting for the answer would wait for ever, because the answer comes on that same Java thread. The
+// answer is therefore kept until the frame loop asks for it (deliver).
 #include "saf.h"
 
 #include <android_native_app_glue.h>
@@ -29,8 +29,6 @@
 #include <unistd.h>
 
 #include <cerrno>
-#include <chrono>
-#include <condition_variable>
 #include <cstdio>
 #include <cstring>
 #include <mutex>
@@ -59,9 +57,9 @@ ANativeActivity* gActivity = nullptr;   // installed once, before the first fram
 JavaVM* gVm = nullptr;
 bool gRegistered = false;               // the result method is registered once per process
 
-// The picker's answer, handed from the Java main thread to the frame thread that is waiting for it.
+// The picker's answer, handed from the Java main thread to the frame thread, and what was asked for.
 std::mutex gMutex;
-std::condition_variable gAnswered;
+tp::ui::FileRequest gRequest;
 bool gWaiting = false;
 bool gHaveResult = false;
 int gResultCode = 0;
@@ -87,7 +85,6 @@ extern "C" void JNICALL onActivityResult(JNIEnv* env, jclass, jint requestCode, 
     gResultCode = (int)resultCode;
     gUri = picked;
   }
-  gAnswered.notify_all();
 }
 
 JNIEnv* attachVm(std::string* error, bool* attached) {
@@ -420,12 +417,8 @@ bool copySet(JNIEnv* env, const std::string& uri, const tp::ui::FileRequest& req
   return true;
 }
 
-// Starts the picker for `mime` and hands its answer to `copy`.
-using CopyDocument = bool (*)(JNIEnv* env, const std::string& uri, const tp::ui::FileRequest& request,
-                              std::string* path, std::string* error);
-
-bool pickDocument(const char* mime, CopyDocument copy, const tp::ui::FileRequest& request, std::string* path,
-                  std::string* error) {
+// Starts the picker for `mime`. Always false: with an error when it did not start, without one when its answer will come.
+bool pickDocument(const char* mime, const tp::ui::FileRequest& request, std::string* error) {
   if (!gActivity) {
     if (error) *error = "the file picker is not installed";
     return false;
@@ -485,6 +478,7 @@ bool pickDocument(const char* mime, CopyDocument copy, const tp::ui::FileRequest
           gHaveResult = false;
           gResultCode = 0;
           gUri.clear();
+          gRequest = request;
         }
         env->CallVoidMethod(activity, startForResult, intent, kPickAudio);
         if (env->ExceptionCheck()) {
@@ -493,23 +487,8 @@ bool pickDocument(const char* mime, CopyDocument copy, const tp::ui::FileRequest
           std::lock_guard<std::mutex> lock(gMutex);
           gWaiting = false;
           ok = fail("the document picker did not start");
-        } else {
-          std::unique_lock<std::mutex> lock(gMutex);
-          const bool answered =
-              gAnswered.wait_for(lock, std::chrono::minutes(10), [] { return gHaveResult; });
-          gWaiting = false;
-          if (!answered) {
-            lock.unlock();
-            ok = fail("the document picker did not come back");
-          } else if (gResultCode != -1) {   // Activity.RESULT_OK is -1
-            lock.unlock();
-            if (error) error->clear();    // the person backed out: a cancel, not an error
-            ok = false;
-          } else {
-            const std::string uri = gUri;
-            lock.unlock();
-            ok = uri.empty() ? fail("the picker returned no file") : copy(env, uri, request, path, error);
-          }
+        } else if (error) {
+          error->clear();   // it is open: no answer yet, and nothing wrong
         }
       }
     }
@@ -524,13 +503,15 @@ bool pickDocument(const char* mime, CopyDocument copy, const tp::ui::FileRequest
 }
 
 bool pickAudio(const tp::ui::FileRequest& request, std::string* path, std::string* error) {
-  return pickDocument("audio/*", &copyAudio, request, path, error);
+  (void)path;
+  return pickDocument("audio/*", request, error);
 }
 
 bool pickSet(const tp::ui::FileRequest& request, std::string* path, std::string* error) {
   // A .tpset has no registered type, so the picker shows every file; the set's own parser refuses one that is not a
   // set, before the phone's set file is replaced (decision 31).
-  return pickDocument("*/*", &copySet, request, path, error);
+  (void)path;
+  return pickDocument("*/*", request, error);
 }
 
 bool chooseFile(void*, const tp::ui::FileRequest& request, std::string* path, std::string* error) {
@@ -557,6 +538,37 @@ void install(ui::Ui& ui, android_app* app) {
   gActivity = app->activity;
   gVm = app->activity->vm;
   ui.setFileChooser(&chooseFile);
+}
+
+void deliver(ui::Ui& ui) {
+  int code = 0;
+  std::string uri;
+  ui::FileRequest request;
+  {
+    std::lock_guard<std::mutex> lock(gMutex);
+    if (!gWaiting || !gHaveResult) return;
+    gWaiting = gHaveResult = false;
+    code = gResultCode;
+    uri = gUri;
+    request = gRequest;
+  }
+  if (code != -1) return;   // Activity.RESULT_OK is -1: the person backed out
+  std::string path, why;
+  bool attached = false;
+  if (JNIEnv* env = attachVm(&why, &attached)) {
+    if (env->PushLocalFrame(96) == JNI_OK) {
+      const bool ok = !uri.empty() && (request.purpose == ui::FilePurpose::OpenSet ? copySet(env, uri, request, &path, &why)
+                                                                                    : copyAudio(env, uri, request, &path, &why));
+      if (!ok && why.empty()) why = "the picker returned no file";
+      if (env->ExceptionCheck()) env->ExceptionClear();
+      env->PopLocalFrame(nullptr);
+    } else {
+      env->ExceptionClear();
+      why = "the Java runtime is out of local references";
+    }
+    if (attached) gVm->DetachCurrentThread();
+  }
+  ui.filePicked(request.purpose, path, why);
 }
 
 std::string setPath(android_app* app) {

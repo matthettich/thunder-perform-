@@ -10,7 +10,7 @@ frame it was launched on, and the mixer band changes what is heard. **Start from
 | Phase | Content | Done | State |
 |---|---|---|---|
 | 0 | Repo, engine submodule, native UI, CI, test tone | 100% | Built; the Fold test is still Matt's |
-| 1 | Grid, scenes, launch rules, mixer, crossfader, audio clips | 90% | Built; the Fold test and the review doc are left |
+| 1 | Grid, scenes, launch rules, mixer, crossfader, audio clips | 95% | Built and reviewed (`REVIEW-PHASE-1.md`); the Fold test is left |
 | 2 | Stretch, tempo detection, warp markers, clip editor | 75% | Tempo found on import, clips follow the set by speed or stretched, start / end on the wave; warp markers are left |
 | 3 | DJ EQ / filter, sends, FX, cue output | 90% | EQ with kills, filter, held beat repeat, delay and reverb on every track, a cue on 3 / 4 or split; trying the cue on a real interface is left |
 | 4 | MIDI Learn, controller profiles | 0% | |
@@ -21,7 +21,7 @@ frame it was launched on, and the mixer band changes what is heard. **Start from
 
 ## What comes next, in order
 
-1. **Phase 1, last step:** the grid under real fingers on the Fold (two pads at once: only possible since decision 41, untested on a device), and `docs/REVIEW-PHASE-1.md`.
+1. **Phase 1, last step:** the grid under real fingers on the Fold (two pads at once: only possible since decision 41, untested on a device), IMPORT and OPEN included.
 2. **Phase 2, tempo on real loops:** detection has only heard synthesized ones. Import a dozen real loops, note what it
    gets wrong, and correct `tempo.cpp` from that.
 3. **Phase 2, warp markers:** for a file whose tempo wanders (a live drummer, an old record). `TempoAnalysis::beatFrames`

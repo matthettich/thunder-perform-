@@ -572,11 +572,10 @@ the desktop shells install (decision 28), and the file it returns is copied into
   NativeActivity still loads `libthunderperform.so` itself. The native method is registered from C++ with
   `RegisterNatives` on the activity's own class, because a `Java_…` symbol would not resolve — NativeActivity `dlopen`s
   the library, so the app's class loader never sees it.
-- **The pick blocks the frame thread, and that is not a deadlock.** The UI asks inside a frame, on native_app_glue's
-  thread; the chooser waits (ten minutes, then says so) for the Java main thread to deliver the result. The Java thread
-  is free, so the result arrives. Lifecycle commands queue while the picker is open and are handled after the frame
-  returns; this deliberately does not pump them, because a `TERM_WINDOW` handled in here would tear the `Ui` down under
-  the frame that opened the picker.
+- **The pick does not block** (it did until the Phase 1 review, and would have hung the app). The picker is another
+  activity, so ours is paused, and native_app_glue's `onPause` holds the Java main thread until the frame thread has
+  handled the pause; the answer comes on that same Java thread. So the chooser returns "nothing yet", and the frame loop
+  hands the answer to `Ui::filePicked` when it is there.
 - **A `content://` URI is not a path, so the file is copied.** The bytes land in a temporary file in the app's own
   storage first and
   `readAudioFileInfo` decides there: a file the import would refuse is deleted, and nothing appears in the set or in the
@@ -856,3 +855,18 @@ time in the set's beats (1/4, dotted 1/8, 1/8, 1/16). They sit on the FX tab's s
 - **What it is not:** they come before the fader, so a fader or MUTE pulled down takes the tail too. To throw an echo and
   leave it ringing, stop the clip.
 - A step longer than the delay's 2 s (a 1/4 below 30 BPM) is halved.
+
+## 44. On the phone the performance outlives the window, and leaving the app keeps the set
+
+**Decision.** The Android shell keeps the `Ui` (and the performance in it) until the activity ends; losing the window only
+takes the drawing with it. On every pause the set as it is goes into `autosave.tpset` beside the saved one, and the next
+start opens whichever of the two is newer. SAVE still writes the saved one only.
+
+- Before this, looking at another app threw away every import and fader since the last SAVE.
+- A grid that was playing starts again on the way back; one that stood still stays so.
+
+## 45. A set is written beside its file and then put in its place
+
+**Decision.** `saveSet` writes `<file>.saving`, closes it, checks that all of it is there and renames it over the set. A
+full disk or a crash half way leaves the set that was there, and a save that failed says so. The first save of a set is an
+edit like any other (`Perform::moveTo`), so the music goes on.

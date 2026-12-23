@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <filesystem>
 #include <fstream>
 #include <sstream>
 
@@ -621,11 +622,6 @@ bool saveSet(const Set& set, const std::string& path, std::string* error) {
     if (error) *error = "cannot save " + path + ": " + why;
     return false;
   }
-  std::ofstream f(path, std::ios::binary | std::ios::trunc);
-  if (!f) {
-    if (error) *error = "cannot write " + path;
-    return false;
-  }
   const std::string text = toJson(set);
   if (text.empty()) {
     // Unreachable while valid() above and toJson's own check agree; if they ever stop agreeing, a refused set must not
@@ -633,9 +629,27 @@ bool saveSet(const Set& set, const std::string& path, std::string* error) {
     if (error) *error = "cannot save " + path + ": the set has no JSON form";
     return false;
   }
-  f.write(text.data(), (std::streamsize)text.size());
-  if (!f) {
-    if (error) *error = "cannot write " + path;
+  // Beside the file first, and in its place only when all of it is on the disk: a full disk or a crash half way leaves
+  // the set that was there.
+  const std::string half = path + ".saving";
+  {
+    std::ofstream f(half, std::ios::binary | std::ios::trunc);
+    if (f) f.write(text.data(), (std::streamsize)text.size());
+    if (f) f.close();   // what the stream still held is written here, so this is where a full disk shows
+    if (!f) {
+      f.close();
+      std::error_code ignored;
+      std::filesystem::remove(half, ignored);
+      if (error) *error = "cannot write " + path + " (is the disk full, or the folder read-only?)";
+      return false;
+    }
+  }
+  std::error_code failed;
+  std::filesystem::rename(half, path, failed);
+  if (failed) {
+    std::error_code ignored;
+    std::filesystem::remove(half, ignored);
+    if (error) *error = "cannot write " + path + ": " + failed.message();
     return false;
   }
   if (error) error->clear();

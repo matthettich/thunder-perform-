@@ -3,6 +3,7 @@
 #include <clocale>
 #include <cmath>
 #include <cstdio>
+#include <filesystem>
 #include <limits>
 #include <string>
 
@@ -336,6 +337,26 @@ int main() {
     crossfaderGains(0.25, CrossfaderCurve::Smooth, &a, &b);
     check(a > b && near(a + b, 1.0), "smooth: an even blend");
   }
+
+#if defined(__linux__)
+  {   // a full disk: the save says so, and the set that was there still opens
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::temp_directory_path() / "tp_full_disk";
+    fs::remove_all(dir);
+    fs::create_directories(dir);
+    const std::string path = (dir / "a.tpset").string();
+    std::string why;
+    tp::session::Set set;
+    set.reset(1, 1);
+    set.name = "before";
+    check(tp::session::saveSet(set, path, &why), "a set saves " + why);
+    fs::create_symlink("/dev/full", path + ".saving");
+    set.name = "after";
+    check(!tp::session::saveSet(set, path, &why) && !why.empty(), "a save that does not fit says so: " + why);
+    tp::session::Set back;
+    check(tp::session::loadSet(path, &back, &why) && back.name == "before", "and the set that was there is still whole");
+  }
+#endif
 
   std::printf("\n%s (%d failures)\n", failures ? "FAILED" : "PASS", failures);
   return failures ? 1 : 0;
