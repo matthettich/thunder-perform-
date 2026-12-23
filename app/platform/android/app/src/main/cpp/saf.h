@@ -18,9 +18,12 @@ class Ui;
 
 namespace android {
 
-// Installs the picker on the UI, once per Ui (a new Ui is a new surface: Android tears the window down on pause).
+// Installs the picker on the UI, once per Ui.
 // `app` is the glue loop's struct: its activity is what starts the picker and what the result comes back to.
 void install(ui::Ui& ui, android_app* app);
+
+// The frame loop's, before each frame: a picker's answer, when one has come, goes to the UI (Ui::filePicked).
+void deliver(ui::Ui& ui);
 
 // The file the phone keeps its set in: `<the app's private storage>/performance.tpset`. SAVE writes it and the start of
 // the app opens it, so an import survives a restart (docs/DECISIONS.md 30). "" when the app has no storage folder.

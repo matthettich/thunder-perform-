@@ -13,6 +13,7 @@
 #include <GLES3/gl3.h>
 #include <android/configuration.h>
 #include <android/log.h>
+#include <sys/stat.h>
 #include <android_native_app_glue.h>
 
 #include <algorithm>
@@ -71,6 +72,34 @@ void teardownEgl() {
   gSurface = EGL_NO_SURFACE;
 }
 
+// The set as it was when the app was last left, beside the one SAVE writes: Android may end the app while it is away.
+std::string autosavePath(android_app* app) {
+  const std::string set = tp::android::setPath(app);
+  return set.empty() ? set : set.substr(0, set.find_last_of('/') + 1) + "autosave.tpset";
+}
+
+// The Ui and the performance in it live as long as the activity, not as long as its window: a look at another app must
+// not cost what was not saved, nor stop the set that is open. It needs ImGui, so the first window makes it.
+void openUi(android_app* app) {
+  gUi.reset(new tp::ui::Ui(*gHost));
+  // The document picker answers through an Activity result, so the Ui asks the shell for one and this shell's answer is
+  // the Storage Access Framework (saf.cpp, decision 29).
+  tp::android::install(*gUi, app);
+  // The set this app keeps (decision 30): SAVE writes this file. What was open when the app was last left is newer when
+  // it was not saved. A first start has neither and keeps the starter set. A file that will not load leaves what is open
+  // and says so in the log: refusing to start over one bad file would leave the phone with no way back into the app.
+  const std::string setFile = tp::android::setPath(app), autosaved = autosavePath(app);
+  struct stat saved {}, left {};
+  const bool haveSet = !setFile.empty() && ::stat(setFile.c_str(), &saved) == 0;
+  const bool haveLeft = !autosaved.empty() && ::stat(autosaved.c_str(), &left) == 0;
+  const bool newer = haveLeft && (!haveSet || left.st_mtim.tv_sec > saved.st_mtim.tv_sec ||
+                                  (left.st_mtim.tv_sec == saved.st_mtim.tv_sec && left.st_mtim.tv_nsec >= saved.st_mtim.tv_nsec));
+  std::string why;
+  if (!(newer && gUi->restore(autosaved, setFile, &why)) && haveSet) gUi->loadSet(setFile, &why);
+  if (!why.empty()) __android_log_print(ANDROID_LOG_WARN, kTag, "set: %s", why.c_str());
+  gUi->start();
+}
+
 void initGraphics(android_app* app) {
   if (gInitialized) return;
 
@@ -117,24 +146,11 @@ void initGraphics(android_app* app) {
   ImGui_ImplAndroid_Init(app->window);
   ImGui_ImplOpenGL3_Init("#version 300 es");
 
-  if (!gUi) gUi.reset(new tp::ui::Ui(*gHost));
-  // The document picker answers through an Activity result, so the Ui asks the shell for one and this shell's answer is
-  // the Storage Access Framework (saf.cpp, decision 29). Installed per Ui: a new surface is a new Ui.
-  tp::android::install(*gUi, app);
-  // The set this app keeps (decision 30): SAVE writes this file and every new Ui opens it, so an import outlives the
-  // window. A first start has no file and keeps the starter set. A file that will not load leaves the starter set open
-  // and says so in the log: refusing to start over one bad file would leave the phone with no way back into the app.
-  const std::string setFile = tp::android::setPath(app);
-  std::FILE* found = setFile.empty() ? nullptr : std::fopen(setFile.c_str(), "rb");
-  if (found) {
-    std::fclose(found);
-    std::string why;
-    if (!gUi->loadSet(setFile, &why)) __android_log_print(ANDROID_LOG_WARN, kTag, "set: %s", why.c_str());
-  }
-  gUi->start();
-
+  if (!gUi) openUi(app);
   gInitialized = true;
 }
+
+bool gWasPlaying = false;   // when the app was left
 
 // The finger that is ImGui's mouse, by its pointer id; -1 when there is none. ImGui has one mouse and its Android backend
 // drops every finger after the first, so the others go to the Ui, which knows what it drew where (Ui::finger).
@@ -142,9 +158,8 @@ int32_t gFirst = -1;
 
 void shutdownGraphics() {
   if (!gInitialized) return;
-  // The UI object belongs to the surface (it re-reads the display's size every frame); the host and the audio it
-  // owns are not the surface's: they live for the process.
-  gUi.reset();
+  // Only what draws goes with the surface. Whatever a finger held is let go of: its Up will not come.
+  if (gUi) gUi->finger(0, tp::ui::Ui::Touch::Cancel, 0.0f, 0.0f);
   gFirst = -1;
   ImGui_ImplOpenGL3_Shutdown();
   ImGui_ImplAndroid_Shutdown();
@@ -157,6 +172,7 @@ void shutdownGraphics() {
 void drawFrame() {
   if (!gInitialized || !gUi) return;
   ImGuiIO& io = ImGui::GetIO();
+  tp::android::deliver(*gUi);
   ImGui_ImplOpenGL3_NewFrame();
   ImGui_ImplAndroid_NewFrame();
   ImGui::NewFrame();
@@ -182,11 +198,17 @@ void handleCommand(android_app* app, int32_t command) {
       // No foreground service yet (docs/REVIEW-PHASE-0.md): the audio stops with the app instead of playing on
       // silently in the background. The engine goes with it, so the pad has to stop claiming the tone is playing: a
       // resume starts a fresh engine, and a stale "playing" would send test.stop to it (review finding #6).
+      gWasPlaying = gUi && gUi->perform().playing();
+      if (gUi) {
+        std::string why;
+        const std::string path = autosavePath(app);
+        if (!path.empty() && !gUi->autosave(path, &why)) __android_log_print(ANDROID_LOG_WARN, kTag, "autosave: %s", why.c_str());
+      }
       if (gHost) gHost->stop();
       if (gUi) gUi->onHostStopped();
       break;
     case APP_CMD_RESUME:
-      if (gUi) gUi->start();
+      if (gUi && gWasPlaying) gUi->start();   // one that stood still stays so: the next pad or PLAY opens the audio
       break;
     default:
       break;
@@ -267,6 +289,7 @@ void android_main(android_app* app) {
       if (app->destroyRequested) {
         shutdownGraphics();
         gHost->stop();
+        gUi.reset();
         return;
       }
     }

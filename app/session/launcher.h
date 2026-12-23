@@ -119,7 +119,9 @@ class Launcher {
 
   // The finger came up: a gate or repeat cancels a launch that has not landed; one that is playing stops at the
   // next boundary.
-  void release(int track, const TimePoint& now);
+  // `clip` is the one it was holding: lifted from a pad that another pad of the track has taken over from, it does nothing.
+  // -1: whatever the track holds.
+  void release(int track, const TimePoint& now, int clip = -1);
 
   // The audio clock: give it the block's start and length. It first applies every press the UI has queued, then fills
   // the launcher's own buffer with every change due inside the block, in frame order (a stop before a launch on the
@@ -149,6 +151,7 @@ class Launcher {
     double atBeat = 0.0;
     int64_t atFrame = 0;
     int clip = -1;
+    bool overStop = false;    // it took the place of a queued stop: if it is called off, that stop is still owed
     bool retrigger = false;   // a repeat's next re-trigger, not a fresh press: the event is a Retrigger
   };
   struct Playing {
@@ -217,13 +220,13 @@ class Launcher {
   void adopt(const TimePoint& now);   // takes an updateSet() that is waiting; a removed track's stop is at `now`
   void followRepeat(int track, const TimePoint& now);   // the button went down, up or to another size
   static void place(Playing* p, const TimePoint& now);   // the frames of a synced clip, from its beats
-  void drain(uint32_t tail);
+  void drain(uint32_t tail, const TimePoint& blockStart, double ahead);
   void publish();
   void applyLaunch(int track, int scene, const TimePoint& now, bool press);
   void queueClip(int track, int index, const TimePoint& now, bool press);
   void queueStop(int track, const TimePoint& now);
   void applyScene(int scene, const TimePoint& now);
-  void applyRelease(int track, const TimePoint& now);
+  void applyRelease(int track, const TimePoint& now, int clip);
 
   bool trackOk(int track) const;
   static double gridFor(const Set& set, int clip);   // the clip's quantize, in beats (0 = none)
@@ -238,11 +241,13 @@ class Launcher {
   Set set_;                         // the pressing thread's
   Set* live_ = nullptr;             // the audio thread's own copy (never null)
   std::atomic<Set*> incoming_{nullptr};   // an edit waiting for the audio thread
-  std::atomic<Set*> retired_{nullptr};    // the copy it gave back, freed by the next updateSet()
+  // The copies it gave back, freed by the next updateSet(). Two: it can take one more between that freeing and its hand-over.
+  std::atomic<Set*> retired_[2] = {};
   // Fixed arrays: a set that grows while it plays must not allocate here.
   Pending pending_[kMaxTracks];
   Playing playing_[kMaxTracks];
   bool held_[kMaxTracks] = {};
+  int heldClip_[kMaxTracks] = {};
   Roll roll_[kMaxTracks];
   std::atomic<float> repeatWant_[kMaxTracks] = {};
   Playing before_[kMaxTracks];      // playing_ as it was at the top of this block: the one-shot end pass needs it
@@ -251,7 +256,6 @@ class Launcher {
   std::atomic<uint64_t> resyncClips_[4] = {};
   double expectedBeat_ = 0.0;   // where the last block ended: a block that starts elsewhere is a restarted transport
   TimePoint last_;        // the clock advance() last saw: a tempo change is read against it
-  TimePoint pressClock_;   // the newest press drained: a block behind it means the transport restarted in between
 
   Press press_[kQueueCapacity];
   std::atomic<uint32_t> head_{0};   // the audio thread's read end

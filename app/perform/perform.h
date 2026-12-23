@@ -229,6 +229,8 @@ class Perform final : private BlockSink {
   // The index a new clip may take in `set`: one no cell holds and no track is playing, or a new one at the end.
   int freeClip(const session::Set& set) const;
   bool loadSet(const std::string& path, std::string* error = nullptr);
+  // The same set seen from another folder (its first save): `set` has its paths written for `folder`. The music goes on.
+  bool moveTo(const session::Set& set, const std::string& folder, std::string* error = nullptr);
   // The set as a file, with the tempo the transport is at (a tempo change since the load belongs to the performance)
   // and the mixer's live values (decision 32: a fader is not an edit of the set, so saving is where it is written).
   bool saveSet(const std::string& path, std::string* error = nullptr) const;
@@ -280,7 +282,7 @@ class Perform final : private BlockSink {
   // return is the frame the change is due on, as an estimate, or -1 with `error` set.
   int64_t press(int track, int scene, std::string* error = nullptr);
   // The finger came up: a gate or a repeat stops at its next line.
-  void release(int track);
+  void release(int track, int clip = -1);   // `clip`: the one the finger was on
   // The track's stop button (or a stop cell's own press, which press() forwards here).
   int64_t stopTrack(int track);
   // The row's play button: every clip in the scene, every stop cell stops its track.

@@ -79,6 +79,13 @@ bool Perform::editSet(const session::Set& set, std::string* error) {
   return true;
 }
 
+bool Perform::moveTo(const session::Set& set, const std::string& folder, std::string* error) {
+  const std::string before = std::exchange(mediaFolder_, folder);
+  if (editSet(set, error)) return true;
+  mediaFolder_ = before;
+  return false;
+}
+
 int Perform::freeClip(const session::Set& set) const {
   for (int i = 0; i < (int)set.clips.size(); i++) {
     if (set.clipInUse(i)) continue;
@@ -283,7 +290,7 @@ int64_t Perform::press(int track, int scene, std::string* error) {
   return launcher_.requestLaunch(track, scene, clockNow(), error);
 }
 
-void Perform::release(int track) { launcher_.release(track, clockNow()); }
+void Perform::release(int track, int clip) { launcher_.release(track, clockNow(), clip); }
 
 int64_t Perform::stopTrack(int track) { return launcher_.requestStop(track, clockNow()); }
 

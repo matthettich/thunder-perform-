@@ -146,6 +146,13 @@ class Ui {
   // lives in becomes the base its stored audio paths resolve against, and SAVE then writes that file. False with error()
   // set when the dialog or the file refused it; false with error() empty when the person closed the dialog.
   bool openSet(std::string* error = nullptr);
+  // A dialog that cannot answer at once (the phone's is another activity) returns false with no error, and its shell
+  // brings the answer here on a later frame: what browseImport() and openSet() do with a path. `error`: why there is none.
+  bool filePicked(FilePurpose purpose, const std::string& path, const std::string& why);
+  // The phone can end the app whenever it is out of sight: the set as it is, into a file of its own next to the saved one.
+  bool autosave(const std::string& path, std::string* error = nullptr) const { return perform_.saveSet(path, error); }
+  // Opens an autosave; SAVE goes on writing `path`.
+  bool restore(const std::string& autosaved, const std::string& path, std::string* error = nullptr);
   // SAVE: writes the open set — its imports and the tempo the transport is at — to the file it came from, or, for a
   // set that has none yet, to the path the shell's save dialog names, and adopts that path. A set saved into another
   // folder carries its stored audio paths with it (decision 28). False with error() set on a refusal; false with
@@ -223,12 +230,14 @@ class Ui {
   struct Finger {
     int id = -1;   // -1: free
     int track = -1;
+    int clip = -1;   // the pad's
     bool pad = false;
     bool slider = false;
     MixControl control = MixControl::Volume;
     double repeat = 0.0;
   };
   Finger fingers_[10];
+  int mousePad_ = -1, mouseClip_ = -1;   // the track and clip of the pad the first finger holds
   double mouseRepeat_[session::kMaxTracks] = {};   // what the first finger, or the mouse, holds
   void slide(const Finger& f, float x, float y);
   double repeatAt(int track, float x, float y) const;   // the step of the repeat pad under a point (held to its edges)

@@ -560,6 +560,32 @@ int main() {
           imp.perform().mixer().setSend(1, 1, 0);
           press(imp.mixBox(0, C::Page));
           frame(imp);
+          // a gate pad held while another finger switches CUE on is still let go of
+          {
+            tp::session::Set gated = imp.perform().set();
+            const int gate = gated.clipAt(1, 1);
+            std::string no;
+            imp.edit([&](tp::session::Set* set, std::string*) { set->clip(gate)->mode = tp::session::LaunchMode::Gate; set->clip(gate)->quantize = tp::session::Quantize::None; return true; }, "test", &no);
+            frame(imp);
+            const auto settle = [&] { std::this_thread::sleep_for(std::chrono::milliseconds(60)); frame(imp); };
+            const tp::ui::Ui::CellBox pad = imp.cellBox(1, 1);
+            in.AddMousePosEvent((pad.min.x + pad.max.x) * 0.5f, (pad.min.y + pad.max.y) * 0.5f);
+            frame(imp);
+            in.AddMouseButtonEvent(0, true);
+            frame(imp);
+            settle();
+            check(imp.perform().playingClip(1) == gate, "a held gate plays");
+            const tp::ui::Ui::Box cue = imp.cueBox();
+            imp.finger(5, T::Down, cue.min.x + 3.0f, cue.min.y + 3.0f);
+            imp.finger(5, T::Up, 0.0f, 0.0f);
+            frame(imp);
+            in.AddMouseButtonEvent(0, false);
+            frame(imp);
+            for (int i = 0; i < 60 && imp.perform().trackPlaying(1); i++) settle();   // the stop is on the set's own grid
+            check(!imp.perform().trackPlaying(1), "and stops when its finger lifts, with CUE on by then");
+            press(imp.cueBox());
+            frame(imp);
+          }
           // CUE: a pad is heard in the headphones and does not launch; nowhere to send it is said, not guessed
           frame(imp);
           imp.perform().stopTrack(1);
@@ -628,6 +654,49 @@ int main() {
       dialog.next = (dir / "media" / "loop.wav").string();
       fromDisk.setFileChooser(&fakeDialog, &dialog);
       check(fromDisk.hasFileChooser(), "an installed shell dialog is what the footer asks");
+      {
+        // the first save of a set that has no file, while it plays: the music goes on, and what is imported next is heard
+        namespace fs = std::filesystem;
+        const fs::path home = dir / "firstsave";
+        fs::remove_all(home);
+        fs::create_directories(home / "media");
+        fs::copy_file(dir / "media" / "loop.wav", home / "media" / "kick.wav");
+        tp::HostOptions quiet;
+        quiet.nullAudio = true;
+        tp::HostCore own(quiet);
+        tp::session::Set blank;
+        blank.reset(2, 2);
+        tp::session::Clip hold;
+        hold.name = "hold";
+        hold.frames = 960000;
+        hold.quantize = tp::session::Quantize::None;
+        blank.addClip(1, 0, hold);
+        tp::ui::Ui first(own, blank);
+        FakeDialog where;
+        where.next = (home / "performance.tpset").string();
+        first.setFileChooser(&fakeDialog, &where);
+        first.start();
+        first.perform().press(1, 0);
+        std::this_thread::sleep_for(std::chrono::milliseconds(80));
+        first.pump();
+        check(first.perform().trackPlaying(1) && first.save(&why), "a new set saves while it plays " + why);
+        std::this_thread::sleep_for(std::chrono::milliseconds(80));
+        check(first.perform().trackPlaying(1) && first.perform().playing(), "and goes on playing");
+        first.select(0, 0);
+        check(first.importSelected((home / "media" / "kick.wav").string(), &why) && first.perform().padError().empty() &&
+                  first.perform().enginePads()->loadedPads() == 1,
+              "an import after it is found and loaded: " + first.perform().padError());
+        // the phone's picker answers on a later frame; what is open is kept in a file of its own, and comes back
+        check(!first.filePicked(tp::ui::FilePurpose::OpenAudio, "", "") && first.error().empty(), "backing out of a picker is not an error");
+        first.select(1, 1);
+        check(first.filePicked(tp::ui::FilePurpose::OpenAudio, (home / "media" / "kick.wav").string(), ""), "a late answer imports");
+        check(!first.filePicked(tp::ui::FilePurpose::OpenAudio, "", "it was not audio") && first.error() == "it was not audio", "a late refusal is said");
+        const std::string kept = (home / "autosave.tpset").string();
+        check(first.autosave(kept, &why) && first.restore(kept, where.next, &why) && first.setPath() == where.next &&
+                  first.perform().set().clipAt(1, 1) >= 0,
+              "an autosave brings back what was not saved, and SAVE still writes the set's own file");
+        own.stop();
+      }
 
       const tp::ui::Ui::CellBox pad = fromDisk.cellBox(0, 0);
       check(pad.valid, "the pad to import into is where the UI drew it");

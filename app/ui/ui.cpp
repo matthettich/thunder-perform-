@@ -696,6 +696,22 @@ bool Ui::openSet(std::string* error) {
   return loadSet(path, error);
 }
 
+bool Ui::filePicked(FilePurpose purpose, const std::string& path, const std::string& why) {
+  if (!why.empty() || path.empty()) {
+    if (why.empty()) return false;   // the person backed out
+    error_ = why;
+    note((purpose == FilePurpose::OpenAudio ? "import: " : "set: ") + why);
+    return false;
+  }
+  return purpose == FilePurpose::OpenAudio ? importSelected(path) : loadSet(path);
+}
+
+bool Ui::restore(const std::string& autosaved, const std::string& path, std::string* error) {
+  if (!loadSet(autosaved, error)) return false;
+  setPath_ = path;
+  return true;
+}
+
 bool Ui::save(std::string* error) {
   auto fail = [&](const std::string& why) {
     error_ = why;
@@ -731,8 +747,6 @@ bool Ui::save(std::string* error) {
   const std::string folder = session::setFolderFor(path);
   if (folder != setFolder_) {
     session::Set copy = perform_.set();
-    copy.bpm = perform_.bpm();
-    perform_.mixer().store(&copy);   // the faders are the mixer's (decision 32): a swap without them would reset them
     if (!setFolder_.empty()) {
       for (session::Clip& clip : copy.clips) {
         if (clip.audio.empty()) continue;
@@ -741,9 +755,9 @@ bool Ui::save(std::string* error) {
         clip.audio = session::setRelativePath(folder, file);
       }
     }
-    // The launcher reads the set on the audio thread, so the re-based copy is adopted the same way an import is.
+    // An edit like any other: the same files under other names, so what plays goes on.
     std::string why;
-    if (!perform_.setSet(copy, &why)) return fail(why.empty() ? "the set did not reopen next to its new file" : why);
+    if (!perform_.moveTo(copy, folder, &why)) return fail(why.empty() ? "the set did not reopen next to its new file" : why);
     setFolder_ = folder;
     fileCheckFor_.clear();
   }
@@ -1071,7 +1085,6 @@ void Ui::frame() {
         ImGui::PushID(10000 + s * 64 + t);
         ImGui::InvisibleButton("##pad", size);
         bool activated = ImGui::IsItemActivated() && !editing_;
-        const bool deactivated = ImGui::IsItemDeactivated() && !editing_ && !cueing_;
         const bool hovered = ImGui::IsItemHovered();
         // EDIT, or the right mouse button: choose the pad for the panel below without launching it.
         const bool chosen = (editing_ && ImGui::IsItemActivated()) || (hovered && ImGui::IsMouseClicked(1));
@@ -1147,8 +1160,9 @@ void Ui::frame() {
         if (activated) {
           std::string why;
           if (perform_.press(t, s, &why) < 0 && !why.empty()) note(why);
+          mousePad_ = t;
+          mouseClip_ = cell.clip;
         }
-        if (deactivated) perform_.release(t);   // a gate or a repeat stops at its next line; others ignore it
       }
     }
 
@@ -1388,6 +1402,12 @@ void Ui::frame() {
     }
   }
 
+  // The pad the first finger pressed is let go when that finger lifts, whatever the grid is for by then (EDIT and CUE can
+  // be switched on by another finger): a gate or a repeat stops at its next line, others ignore it.
+  if (mousePad_ >= 0 && !ImGui::IsMouseDown(0)) {
+    perform_.release(mousePad_, mouseClip_);
+    mousePad_ = mouseClip_ = -1;
+  }
   applyRepeats();   // once, with every track's finger known: a repeat must not be let go of for a moment
 
   // ---- the clip panel: the pad picked last, its file and how it launches (decision 26: the stored file is re-checked
@@ -1773,7 +1793,7 @@ void Ui::slide(const Finger& f, float x, float y) {
 
 void Ui::finger(int id, Touch what, float x, float y) {
   const auto letGo = [this](Finger& f) {
-    if (f.pad) perform_.release(f.track);
+    if (f.pad) perform_.release(f.track, f.clip);
     f = Finger();
   };
   if (what == Touch::Cancel) {
@@ -1818,6 +1838,7 @@ void Ui::finger(int id, Touch what, float x, float y) {
       if (kind == session::CellKind::Stop) perform_.stopTrack(t);
       if (kind != session::CellKind::Clip) return;
       f->track = t;
+      f->clip = set.cell(t, s).clip;
       f->pad = true;
       if (perform_.press(t, s, &why) < 0 && !why.empty()) note(why);
       return;
