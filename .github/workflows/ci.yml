@@ -266,15 +266,16 @@ jobs:
       - name: Configure
         run: cmake -S . -B build-tsan -DTP_TSAN=ON -DTHUNDER_ENGINE_FULL=OFF -DCMAKE_BUILD_TYPE=RelWithDebInfo
       - name: Build the session threads test
-        run: cmake --build build-tsan --target test_session_threads -j 4
+        run: cmake --build build-tsan --target test_session_threads test_song_queue -j 4
       - name: Run it under ThreadSanitizer
         run: |
           set -euo pipefail
           sudo sysctl -w vm.mmap_rnd_bits=28 || true
-          if ./build-tsan/tests/test_session_threads; then exit 0; fi
+          if ./build-tsan/tests/test_session_threads && ./build-tsan/tests/test_song_queue; then exit 0; fi
           # A kernel that refuses the sysctl can still run the same test with ASLR off for this one process; a real
           # race fails this second run too, with the report that names it.
           setarch "$(uname -m)" -R ./build-tsan/tests/test_session_threads
+          setarch "$(uname -m)" -R ./build-tsan/tests/test_song_queue
 
   # ---- the rolling test build the phone installs ------------------------------------------------------------------
   # ONE fixed URL that always serves the newest APK, as Thunder Plus's own Android test link does:

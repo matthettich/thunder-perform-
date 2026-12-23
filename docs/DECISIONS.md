@@ -982,3 +982,13 @@ one that plays once counts the steps, one that loops says where the last step en
 - **Known:** a held note of a live engine (bass, voice, acid) is let go at the start of the last step, not at its end
   (`thunder-plus/native/core/src/render/render.cpp:162`), so it can dip there in a loop. That needs an engine PR.
 - **Measured on two desktop cores:** `ELECTRO` (103 s) in about 30 s. The Fold's time is not known yet.
+
+## 53. A render is kept under everything that went into it
+
+**Decision.** `app/song/cache` names a render by a 128-bit hash of the song file's bytes, the options that change the sound, the
+engine's commit and `kRendererVersion`. The same song costs a file read; anything else makes a new one.
+
+- **One thread makes them, one at a time,** at low priority. The window polls it (`SongRenderer::state`); nothing calls back.
+- **A hit needs the `.json` and a WAV of the length it says.** The `.json` is written last, so a crash leaves a miss.
+- **The cache can always be made again,** so `prune` drops the least recently used first, never one that is in use.
+- **Raise `kRendererVersion`** whenever a change in `app/song` alters a render's sound or length.
