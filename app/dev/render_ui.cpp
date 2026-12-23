@@ -142,6 +142,7 @@ int main(int argc, char** argv) {
   std::string setPath;
   bool playing = false;
   bool cue = false;
+  bool midi = false;
   double zoom = 0.0;
   bool asked = false;
   int page = 0;   // the mixer band on its EQ page (1) or its FX page (2)
@@ -157,6 +158,7 @@ int main(int argc, char** argv) {
     else if (a == "--fx") page = 2;
     else if (a == "--sends") page = 3;
     else if (a == "--cue") cue = true;
+    else if (a == "--midi") midi = true;   // MIDI on, with a few things mapped and one picked
     else if (a == "--warp" && i + 1 < argc) zoom = std::atof(argv[++i]);   // with --import: warped, and the wave this much closer
     else if (a == "--import" && i + 1 < argc) import = argv[++i];   // into the second scene's first pad, with EDIT on
     else if (a == "--seconds" && i + 1 < argc) seconds = std::atof(argv[++i]);
@@ -199,6 +201,26 @@ int main(int argc, char** argv) {
   ui.setMixPage(page);
   ui.setCueing(cue);
   ui.start();
+  if (midi) {
+    using tp::session::MidiTarget;
+    ImGui::NewFrame();
+    ui.frame();
+    ImGui::Render();
+    ui.setMapping(true);
+    const auto learn = [&ui](MidiTarget target, int track, int index, int status, int number) {
+      const tp::ui::Ui::Box box = ui.targetBox(target, track, index);
+      if (box.valid && ui.pickAt((box.min.x + box.max.x) * 0.5f, (box.min.y + box.max.y) * 0.5f))
+        ui.midiMessage({(uint8_t)status, (uint8_t)number, 100});
+    };
+    for (int t = 0; t < 4; t++)
+      for (int s = 0; s < 2; s++) learn(MidiTarget::Pad, t, s, 0x99, 36 + s * 4 + t);
+    learn(MidiTarget::Scene, 0, 0, 0x90, 60);
+    learn(MidiTarget::Play, 0, 0, 0x90, 61);
+    learn(MidiTarget::Mute, 0, 0, 0x90, 62);
+    learn(MidiTarget::Crossfader, 0, 0, 0xb0, 7);
+    learn(MidiTarget::Volume, 1, 0, 0xb0, 21);
+    learn(MidiTarget::Low, 1, 0, 0xb0, 22);
+  }
   if (playing) {
     // The second scene's row, so the shot shows a launcher mid-set: every track queued or playing. The presses land on
     // the next bar line, which is why a shot of this wants --seconds longer than one bar.

@@ -13,6 +13,7 @@
 #import <Cocoa/Cocoa.h>
 #import <Metal/Metal.h>
 #import <MetalKit/MetalKit.h>
+#import <QuartzCore/QuartzCore.h>
 
 #include <cstdio>
 #include <cstdlib>
@@ -23,6 +24,7 @@
 #include "imgui.h"
 #include "imgui_impl_metal.h"
 #include "imgui_impl_osx.h"
+#include "midi_in.h"
 #include "ui.h"
 
 #ifndef TP_ENGINE_PIN
@@ -82,6 +84,23 @@ bool chooseFile(void* user, const tp::ui::FileRequest& request, std::string* pat
   return true;
 }
 
+// The folder for the app's own files, made if it is not there. "" when there is none to be had.
+std::string profileFolder() {
+  NSString* base =
+      NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory, NSUserDomainMask, YES).firstObject;
+  if (base == nil) return std::string();
+  NSString* folder = [base stringByAppendingPathComponent:@"Thunder Perform"];
+  NSError* why = nil;
+  if (![[NSFileManager defaultManager] createDirectoryAtPath:folder
+                                 withIntermediateDirectories:YES
+                                                  attributes:nil
+                                                       error:&why]) {
+    NSLog(@"Thunder Perform: cannot make %@: %@", folder, why);
+    return std::string();
+  }
+  return std::string(folder.fileSystemRepresentation);
+}
+
 // Returns the process exit code when the command line asked for a headless run, -1 to open the window.
 int runHeadless(int argc, char** argv) {
   bool selftest = false;
@@ -105,13 +124,17 @@ int runHeadless(int argc, char** argv) {
 // The view: a MetalKit view that draws the app's frames.
 // ---------------------------------------------------------------------------------------------
 @interface TPViewController : NSViewController <MTKViewDelegate, NSWindowDelegate>
-// Stops the host (engine and device) when the window closes or the app quits, whichever comes first.
+// Stops MIDI and the host (engine and device) when the window closes or the app quits, whichever comes first.
 - (void)stopHost;
+- (void)pumpWhenNotDrawing;
 @end
 
 @implementation TPViewController {
   std::unique_ptr<tp::HostCore> _host;
   std::unique_ptr<tp::ui::Ui> _ui;
+  std::unique_ptr<tp::midi::Input> _midi;
+  NSTimer* _pumpTimer;        // takes MIDI while the view is not drawing
+  CFTimeInterval _lastDraw;   // when the last frame ran
   id<MTLDevice> _device;
   id<MTLCommandQueue> _queue;
 }
@@ -142,6 +165,9 @@ int runHeadless(int argc, char** argv) {
 
   _ui.reset(new tp::ui::Ui(*_host));
   _ui->setFileChooser(&chooseFile);
+  _ui->setProfileFolder(profileFolder());
+  _midi = tp::midi::openInput();
+  _ui->setMidiInput(_midi.get());
   if (!gSetPath.empty()) {
     std::string why;
     if (!_ui->loadSet(gSetPath, &why)) {
@@ -166,7 +192,21 @@ int runHeadless(int argc, char** argv) {
   ImGui_ImplOSX_Init(self.view);
   ImGui_ImplMetal_Init(_device);
   _ui->start();
+  // A hidden or minimised window stops drawing, and the controllers must go on playing. In the common modes, so a
+  // menu or a window being resized does not stop it either.
+  __weak TPViewController* weakSelf = self;
+  _pumpTimer = [NSTimer timerWithTimeInterval:0.01
+                                      repeats:YES
+                                        block:^(NSTimer* timer) {
+                                          [weakSelf pumpWhenNotDrawing];
+                                        }];
+  [[NSRunLoop mainRunLoop] addTimer:_pumpTimer forMode:NSRunLoopCommonModes];
   [NSApp activateIgnoringOtherApps:YES];
+}
+
+- (void)pumpWhenNotDrawing {
+  if (gDialogOpen || CACurrentMediaTime() - _lastDraw <= 0.05) return;
+  _ui->pump();
 }
 
 - (void)drawInMTKView:(MTKView*)view {
@@ -187,6 +227,7 @@ int runHeadless(int argc, char** argv) {
   ImGui_ImplOSX_NewFrame(view);
   ImGui::NewFrame();
   _ui->frame();
+  _lastDraw = CACurrentMediaTime();
   ImGui::Render();
 
   pass.colorAttachments[0].clearColor =
@@ -208,6 +249,10 @@ int runHeadless(int argc, char** argv) {
 // The host's engine and device are process-wide, not the window's: both the close and the quit path call this, and
 // HostCore::stop is idempotent, so whichever comes second is a no-op.
 - (void)stopHost {
+  [_pumpTimer invalidate];
+  _pumpTimer = nil;
+  _ui->setMidiInput(nullptr);
+  _midi.reset();
   _host->stop();
 }
 
@@ -225,6 +270,7 @@ int runHeadless(int argc, char** argv) {
 // ---------------------------------------------------------------------------------------------
 @interface TPAppDelegate : NSObject <NSApplicationDelegate>
 @property(nonatomic, strong) NSWindow* window;
+@property(nonatomic, strong) id<NSObject> activity;   // held for the app's life: no App Nap while it plays
 @end
 
 @implementation TPAppDelegate
@@ -242,6 +288,9 @@ int runHeadless(int argc, char** argv) {
 
 - (instancetype)init {
   if (!(self = [super init])) return nil;
+  self.activity = [[NSProcessInfo processInfo]
+      beginActivityWithOptions:NSActivityUserInitiated | NSActivityLatencyCritical
+                        reason:@"Playing clips from a controller"];
   NSViewController* root = [[TPViewController alloc] init];
   if (!root) return nil;   // no Metal: nothing to show
   self.window = [[NSWindow alloc]

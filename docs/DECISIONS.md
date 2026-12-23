@@ -886,3 +886,25 @@ again so that the beats are evenly spaced, and **the clip keeps its length**. It
 - **On the wave,** markers can be dragged when they are far enough apart to be hit; zoom in for that. Anywhere else a drag
   moves the view. The edges of a warped clip sit on its beats (Shift: anywhere).
 - Up to 8192 markers a clip, stored as `frame, beat, frame, beat, ...`.
+
+## 47. A controller is learned on the screen, and its map is part of the set
+
+**Decision.** MIDI (beside PLAY) turns every control into a picture of itself: press one, move something on the controller,
+and that moves it from then on. The map is `Set::midi`, so SAVE keeps it. STORE keeps it as the controller's own too
+(`controller.tpmidi` in the app's folder), and a set that has no map takes that one.
+
+- **What can be mapped:** pads, scenes, stops, PLAY, TAP, the nudges, volume, pan, mute, solo, the three EQ bands, the filter,
+  delay, reverb, the four beat repeats, the crossfader and CUE. By place: a pad's note belongs to the slot, not to the clip.
+- **A knob has to meet its fader first** (PICKUP), so nothing jumps after a page or a finger has moved it. JUMP and three
+  kinds of endless encoder are one button away. A note can take a fader as well: an EQ band or a volume goes out while it is
+  held, a send comes all the way in, and back to where it was after.
+- **Every controller that is plugged in is heard, as one.** Two that send the same note on the same channel are the same.
+- **Messages are taken by the window, once a frame,** because presses belong to its thread (`Launcher`). A launch with a
+  quantize is as exact as one from a finger. With quantize NONE it is up to a frame late, about 16 ms at worst.
+- **Unplugging lets go** of the pads, repeats and nudges that were held. So do MIDI, a new set, and leaving the app on the
+  phone, where the controller is not listened to while the app is away.
+- **The inputs:** CoreMIDI, WinMM, and AMidi with a second small Java class (`MidiPorts`), since only Java can find the
+  devices. No library was added.
+
+**Not yet:** on Windows a controller waits while a file dialog is open or the window is dragged. A device taken out and put
+back within a second is not noticed there. No lights on the controller, no 14-bit controllers other than pitch bend.

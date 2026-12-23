@@ -34,6 +34,9 @@
 namespace tp {
 
 class HostCore;
+namespace midi {
+class Input;
+}
 
 namespace ui {
 
@@ -213,6 +216,25 @@ class Ui {
   Box syncBox() const { return syncBox_; }   // the clip panel's SYNC
   Box loopBox() const { return loopBox_; }   // the clip panel's LOOP
 
+  // ---- a controller (decision 47)
+  // The platform's MIDI input, owned by the shell; null for none. Detach it (null) before it goes away.
+  void setMidiInput(midi::Input* input);
+  // Where the app keeps its own files. MIDI's STORE writes the map there, and a set that has no map of its own takes it.
+  void setProfileFolder(const std::string& folder);
+  // MIDI: the controls wait to be picked, and the next thing that moves on the controller is the one that moves the picked
+  // one from then on. Nothing on the screen or the controller acts until it is off again.
+  void setMapping(bool on);
+  bool mapping() const { return mapping_; }
+  bool pickAt(float x, float y);   // the control under a point (or a tab, which opens); false when there is none
+  const session::MidiBinding* picked() const { return hasPicked_ ? &picked_ : nullptr; }
+  // One message, as pump() takes them from the input. For a test; the window's thread.
+  void midiMessage(const session::MidiMessage& m);
+  Box targetBox(session::MidiTarget target, int track, int index) const;   // where a control that can be mapped was drawn
+  Box midiBox() const { return midiBox_; }
+  Box midiModeBox() const { return midiModeBox_; }
+  bool storeMidi(std::string* error = nullptr);
+  bool recallMidi(std::string* error = nullptr);
+
   void pump();    // host events, pad events and the meter; frame() calls it first, the tests call it themselves
   void frame();   // one frame of the whole window
 
@@ -253,6 +275,37 @@ class Ui {
   void applyRepeats();
   float stopY_ = 0.0f, stopH_ = 0.0f, sceneX_ = 0.0f, sceneW_ = 0.0f;   // the stop row and the scene column
   Box mixBox_[(int)MixControl::Page + 1][session::kMaxTracks];
+
+  // The controller.
+  midi::Input* midi_ = nullptr;
+  unsigned midiGeneration_ = 0;
+  session::MidiMapper mapper_;
+  std::string profileFolder_;
+  bool mapping_ = false, hasPicked_ = false, askClear_ = false;
+  session::MidiBinding picked_;   // its target, track and index; the rest once it is learned
+  std::string heard_;             // the last message, in words
+  float rangeLow_ = 0.0f, rangeHigh_ = 100.0f;   // the range sliders while one is dragged
+  bool rangeHeld_ = false;
+  struct HeldPad { int track, scene, clip; };
+  std::vector<HeldPad> midiPads_;                 // pads a controller holds down
+  double midiRepeat_[session::kMaxTracks] = {};   // and its repeats
+  bool midiSlower_ = false, midiFaster_ = false;
+  bool slower_ = false, faster_ = false;          // the window's own nudge buttons
+  Box midiBox_, midiModeBox_, playBox_, tapBox_, nudgeBox_[2];
+  std::string midiMapPath() const;
+  void readMidi();
+  void letGoMidi();
+  void act(const session::MidiAction& a);
+  void actButton(const session::MidiBinding& b, bool down);
+  double faderNow(const session::MidiBinding& b) const;   // 0 .. 1; -1 when it is not there
+  void setFader(const session::MidiBinding& b, double value);
+  int padDown(int track, int scene);   // a pad under a finger or a controller; the clip to release, or -1
+  void applyNudge() { perform_.setNudge(slower_ || midiSlower_ ? 0.96 : faster_ || midiFaster_ ? 1.04 : 1.0); }
+  const session::MidiBinding* bindingFor(const session::MidiBinding& target) const;
+  bool changeMap(const std::function<void(std::vector<session::MidiBinding>*)>& change);
+  std::string targetText(const session::MidiBinding& b) const;
+  void drawMidiMarks(ImDrawList* dl);
+  void midiPanel(float width);
 
   HostCore& host_;
   perform::Perform perform_;

@@ -66,7 +66,8 @@ add_library(tp_session STATIC
   session/vendor/dr_impl.c
   session/vendor/vorbis_impl.c
   session/tempo.cpp
-  session/stretch.cpp)
+  session/stretch.cpp
+  session/midi.cpp)
 target_include_directories(tp_session PUBLIC session)
 # stb_vorbis.c is the engine's prepared copy: its folder only, no link to the engine (session/vendor/vorbis_config.h).
 target_include_directories(tp_session SYSTEM PRIVATE
@@ -101,6 +102,25 @@ target_link_libraries(tp_perform PUBLIC tp_host tp_session)
 target_compile_features(tp_perform PUBLIC cxx_std_17)
 tp_warnings(tp_perform)
 
+# ---- MIDI in: the platform's controllers into one queue (midi/midi_in.h) -----------------------------------------
+if(APPLE)
+  enable_language(OBJCXX)
+  add_library(tp_midi STATIC midi/midi_mac.mm)
+  target_compile_options(tp_midi PRIVATE -fobjc-arc)
+  set_target_properties(tp_midi PROPERTIES OBJCXX_STANDARD 17 OBJCXX_STANDARD_REQUIRED ON)
+  target_link_libraries(tp_midi PRIVATE "-framework CoreMIDI" "-framework CoreFoundation" "-framework Foundation")
+elseif(WIN32)
+  add_library(tp_midi STATIC midi/midi_win.cpp)
+  target_compile_definitions(tp_midi PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN)
+  target_link_libraries(tp_midi PRIVATE winmm)
+else()
+  add_library(tp_midi STATIC midi/midi_none.cpp)   # Linux: the tests
+endif()
+target_include_directories(tp_midi PUBLIC midi)
+target_link_libraries(tp_midi PUBLIC tp_session)
+target_compile_features(tp_midi PUBLIC cxx_std_17)
+tp_warnings(tp_midi)
+
 # ---- The bundled font (IDM Pink & Green is set in JetBrains Mono; OFL, see fonts/README.md) ----------------------
 # Embedded at configure time, so no platform needs a font file at runtime: one code path on Windows, macOS, Linux and
 # Android. The generated header is picked up by tp_ui only.
@@ -124,7 +144,7 @@ include("${CMAKE_CURRENT_SOURCE_DIR}/../cmake/imgui.cmake")
 add_library(tp_ui STATIC ui/ui.cpp)
 add_dependencies(tp_ui tp_fonts)
 target_include_directories(tp_ui PUBLIC ui PRIVATE ${TP_FONT_GEN})
-target_link_libraries(tp_ui PUBLIC tp_perform tp_imgui)
+target_link_libraries(tp_ui PUBLIC tp_perform tp_imgui tp_midi)
 target_compile_features(tp_ui PUBLIC cxx_std_17)
 tp_warnings(tp_ui)
 

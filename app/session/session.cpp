@@ -227,6 +227,7 @@ void Set::reset(int trackCount, int sceneCount) {
   scenes.assign((size_t)sceneCount, Scene());
   for (int i = 0; i < sceneCount; i++) scenes[(size_t)i].name = "Scene " + std::to_string(i + 1);
   clips.clear();
+  midi.clear();
   cells.assign((size_t)(trackCount * sceneCount), Cell());
 }
 
@@ -276,6 +277,9 @@ bool Set::valid(std::string* error) const {
   if (tracks.empty() || tracks.size() > (size_t)kMaxTracks) return bad("1 .. 32 tracks");
   if (scenes.empty() || scenes.size() > (size_t)kMaxScenes) return bad("1 .. 256 scenes");
   if (cells.size() != tracks.size() * scenes.size()) return bad("the grid is not tracks x scenes");
+  if (midi.size() > kMaxMidiBindings) return bad("too many MIDI bindings");
+  for (const MidiBinding& b : midi)
+    if (!b.valid()) return bad("a MIDI binding is not one");
   if (masterVolume < 0 || masterVolume > 255) return bad("the master volume must be 0 .. 255");
   if (!std::isfinite(crossfader) || crossfader < 0.0 || crossfader > 1.0) return bad("the crossfader is 0 .. 1");
   for (size_t i = 0; i < tracks.size(); i++) {
@@ -499,6 +503,7 @@ std::string toJson(const Set& set) {
     grid.array.push_back(std::move(row));
   }
   root.set("cells", std::move(grid));
+  if (!set.midi.empty()) root.set("midi", midiToJson(set.midi));
 
   return json::write(root, 2);
 }
@@ -662,6 +667,8 @@ bool fromJson(const std::string& text, Set* out, std::string* error) {
     }
   }
 
+  if (const json::Value* midi = root.find("midi")) set.midi = midiFromJson(*midi);
+
   std::string why;
   if (!set.valid(&why)) return bad(why);
   *out = std::move(set);
@@ -669,22 +676,7 @@ bool fromJson(const std::string& text, Set* out, std::string* error) {
   return true;
 }
 
-bool saveSet(const Set& set, const std::string& path, std::string* error) {
-  // A set the reader would refuse must never reach the disk. JSON has no nan or inf: a non-finite tempo, crossfader
-  // or gain is written as `nan`/`inf`, which fromJson cannot parse at all, so the file would be unloadable. Checking
-  // valid() first keeps save and load symmetric, and it runs before the file is opened, so nothing is truncated.
-  std::string why;
-  if (!set.valid(&why)) {
-    if (error) *error = "cannot save " + path + ": " + why;
-    return false;
-  }
-  const std::string text = toJson(set);
-  if (text.empty()) {
-    // Unreachable while valid() above and toJson's own check agree; if they ever stop agreeing, a refused set must not
-    // leave an empty (or truncated) file behind.
-    if (error) *error = "cannot save " + path + ": the set has no JSON form";
-    return false;
-  }
+bool writeFileWhole(const std::string& path, const std::string& text, std::string* error) {
   // Beside the file first, and in its place only when all of it is on the disk: a full disk or a crash half way leaves
   // the set that was there.
   const std::string half = path + ".saving";
@@ -710,6 +702,25 @@ bool saveSet(const Set& set, const std::string& path, std::string* error) {
   }
   if (error) error->clear();
   return true;
+}
+
+bool saveSet(const Set& set, const std::string& path, std::string* error) {
+  // A set the reader would refuse must never reach the disk. JSON has no nan or inf: a non-finite tempo, crossfader
+  // or gain is written as `nan`/`inf`, which fromJson cannot parse at all, so the file would be unloadable. Checking
+  // valid() first keeps save and load symmetric, and it runs before the file is opened, so nothing is truncated.
+  std::string why;
+  if (!set.valid(&why)) {
+    if (error) *error = "cannot save " + path + ": " + why;
+    return false;
+  }
+  const std::string text = toJson(set);
+  if (text.empty()) {
+    // Unreachable while valid() above and toJson's own check agree; if they ever stop agreeing, a refused set must not
+    // leave an empty (or truncated) file behind.
+    if (error) *error = "cannot save " + path + ": the set has no JSON form";
+    return false;
+  }
+  return writeFileWhole(path, text, error);
 }
 
 bool loadSet(const std::string& path, Set* out, std::string* error) {

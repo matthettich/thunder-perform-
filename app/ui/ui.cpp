@@ -21,6 +21,7 @@
 #include "host.h"
 #include "imgui.h"
 #include "audiofile.h"   // importClipAudio, resolveSetPath: the footer's one call and its stored-file check
+#include "midi_in.h"
 #include "mixer.h"      // session::MixerState: the band's values, and the rules they answer with
 #include "transport.h"   // tp::session::kMinBpm/kMaxBpm: the whole app's one tempo range
 #include "tp_font_regular.h"   // embedded at build time (see cmake/embed_fonts.cmake)
@@ -315,6 +316,7 @@ void Ui::note(const std::string& text) {
 
 bool Ui::loadSet(const std::string& path, std::string* error) {
   std::string why;
+  letGoMidi();
   if (!perform_.loadSet(path, &why)) {
     error_ = why.empty() ? "the set did not load" : why;
     note("set: " + error_);
@@ -332,6 +334,7 @@ bool Ui::loadSet(const std::string& path, std::string* error) {
   std::snprintf(b, sizeof b, "set: %s (%d tracks x %d scenes)", loaded.name.c_str(), loaded.trackCount(),
                 loaded.sceneCount());
   note(b);
+  if (loaded.midi.empty() && !profileFolder_.empty() && fileExists(midiMapPath().c_str())) recallMidi();
   if (error) error->clear();
   return true;
 }
@@ -979,6 +982,7 @@ void Ui::onHostStopped() {
   tonePlaying_ = false;
   level_ = 0.0f;
   hold_ = 0.0f;
+  letGoMidi();
   perform_.hostStopped();
 }
 
@@ -1017,6 +1021,7 @@ void Ui::notePads() {
 }
 
 void Ui::pump() {
+  readMidi();
   perform_.collect();
   const double now = nowSeconds();
   const double dt = std::min(0.25, std::max(0.0, now - lastMeter_));
@@ -1079,8 +1084,13 @@ void Ui::frame() {
     ImGui::Dummy(ImVec2(0, S(6)));
   }
 
+  // While controls are mapped they are only pictures of themselves: a press picks one (pickAt), and none of them acts.
+  const bool mapping = mapping_;
+  ImGui::PushStyleVar(ImGuiStyleVar_DisabledAlpha, mapping ? 1.0f : ImGui::GetStyle().DisabledAlpha);
+
   // ---- transport: PLAY/STOP, the position, the tone (a separate row: a phone is narrow)
   {
+    ImGui::BeginDisabled(mapping);
     const bool playing = perform_.playing();
     const float bh = S(46);
     ImGui::PushStyleColor(ImGuiCol_Button,
@@ -1093,6 +1103,7 @@ void Ui::frame() {
       if (playing) stopGrid();
       else start();
     }
+    playBox_ = rectOf(ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
     ImGui::PopStyleColor(3);
 
     // The bar and the beat inside it, in 4/4: where a queued launch is counting down to.
@@ -1109,13 +1120,20 @@ void Ui::frame() {
 
     // The engine's test tone: it proves the audio path with no clip and no grid. A narrow window has no room for it.
     if (width > S(500)) {
-      ImGui::SameLine(width - S(96));
+      ImGui::SameLine(ImGui::GetStyle().WindowPadding.x + width - S(96));
       if (ImGui::Button(tonePlaying_ ? "TONE ON" : "TONE", ImVec2(S(96), bh))) toggleTone();
     }
+    ImGui::EndDisabled();
+    const float midiW = S(76);
+    ImGui::SameLine(ImGui::GetStyle().WindowPadding.x + width - midiW - (width > S(500) ? S(96) + ImGui::GetStyle().ItemSpacing.x : 0.0f));
+    if (stateButton("MIDI", mapping_, kGreen, kInverse, ImVec2(midiW, bh))) setMapping(!mapping_);
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("give the controls to a MIDI controller");
+    midiBox_ = rectOf(ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
   }
 
   // ---- tempo
   {
+    ImGui::BeginDisabled(mapping);
     const float bh = S(44);
     const float bw = S(50);
     if (ImGui::Button("-", ImVec2(bw, bh))) setBpm(bpm_ - 1.0);
@@ -1137,24 +1155,29 @@ void Ui::frame() {
     if (ImGui::Button("TAP", ImVec2(each, bh))) {
       if (perform_.tapTempo(nowSeconds()) > 0.0) bpm_ = perform_.bpm();
     }
+    tapBox_ = rectOf(ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
     ImGui::SameLine();
     ImGui::Button("<<", ImVec2(each, bh));
-    const bool slower = ImGui::IsItemActive();
+    slower_ = ImGui::IsItemActive();
+    nudgeBox_[0] = rectOf(ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("hold: a little slower");
     ImGui::SameLine();
     ImGui::Button(">>", ImVec2(each, bh));
-    const bool faster = ImGui::IsItemActive();
+    faster_ = ImGui::IsItemActive();
+    nudgeBox_[1] = rectOf(ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("hold: a little faster");
-    perform_.setNudge(slower ? 0.96 : faster ? 1.04 : 1.0);
+    applyNudge();
     ImGui::SameLine();
     session::Quantize q = set.quantize;
     ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(S(8), (bh - ImGui::GetFontSize()) * 0.5f));
     if (quantizeCombo("##setq", wide ? "LAUNCH " : "", wide ? S(150) : each, false, &q))
       edit([&](session::Set* s, std::string*) { s->quantize = q; return true; }, "quantize");
     ImGui::PopStyleVar();
+    ImGui::EndDisabled();
   }
 
   ImGui::Dummy(ImVec2(0, S(10)));
+  ImGui::BeginDisabled(mapping);
 
   // ---- the grid: a scene button per row, a pad per track, a stop button under each track
   {
@@ -1554,6 +1577,15 @@ void Ui::frame() {
     }
   }
 
+  ImGui::EndDisabled();
+  ImGui::PopStyleVar();   // DisabledAlpha
+  if (mapping) {
+    if (ImGui::IsMouseClicked(0) && ImGui::IsWindowHovered() &&
+        !ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel))
+      pickAt(io.MousePos.x, io.MousePos.y);
+    drawMidiMarks(dl);
+  }
+
   // The pad the first finger pressed is let go when that finger lifts, whatever the grid is for by then (EDIT and CUE can
   // be switched on by another finger): a gate or a repeat stops at its next line, others ignore it.
   if (mousePad_ >= 0 && !ImGui::IsMouseDown(0)) {
@@ -1565,8 +1597,9 @@ void Ui::frame() {
   // ---- the clip panel: the pad picked last, its file and how it launches (decision 26: the stored file is re-checked
   // here, where a person can act on the answer, and nowhere on the audio path)
   const float panelTop = ImGui::GetCursorScreenPos().y;
-  if (cueing_) {
-    cuePanel(width);
+  if (cueing_ || mapping) {
+    if (mapping) midiPanel(width);
+    else cuePanel(width);
     ImGui::SetCursorScreenPos(ImVec2(ImGui::GetCursorScreenPos().x, std::max(panelTop + panelH_, ImGui::GetCursorScreenPos().y)));
   } else {
     const bool picked = set.inGrid(selectedTrack_, selectedScene_);
@@ -1772,7 +1805,7 @@ void Ui::frame() {
 
   ImGui::Dummy(ImVec2(0, S(2)));
 
-  if (!cueing_) panelH_ = ImGui::GetCursorScreenPos().y - panelTop;
+  if (!cueing_ && !mapping) panelH_ = ImGui::GetCursorScreenPos().y - panelTop;
 
   // ---- output meter
   {
@@ -1852,6 +1885,7 @@ void Ui::setCueing(bool on) {
     return;
   }
   editing_ = false;
+  setMapping(false);
   // An interface with a second pair has an obvious place for it. Split changes what the room hears, so that is asked for.
   if (host_.cueOut() == CueOut::None && host_.outputChannels() >= 4) host_.setCueOut(CueOut::Outs34);
 }
@@ -1912,7 +1946,7 @@ double Ui::repeatAt(int track, float x, float y) const {
 
 void Ui::applyRepeats() {
   for (int t = 0; t < session::kMaxTracks; t++) {
-    double beats = mouseRepeat_[t];
+    double beats = mouseRepeat_[t] > 0.0 ? mouseRepeat_[t] : midiRepeat_[t];
     for (const Finger& f : fingers_)
       if (f.id >= 0 && f.track == t && f.repeat > 0.0) beats = f.repeat;
     if (beats != perform_.repeat(t)) perform_.setRepeat(t, beats);
@@ -1975,11 +2009,11 @@ void Ui::finger(int id, Touch what, float x, float y) {
   }
 
   // Down. Something open over the grid (a menu) keeps the grid from every finger, as it does from the first.
+  if (mapping_) return (void)pickAt(x, y);
   if (editing_ || ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel)) return;
   const ImVec2 at(x, y);
   const session::Set& set = perform_.set();
   f->id = id;   // held even over nothing, so its Up finds it
-  std::string why;
   for (int t = 0; t < gridTracks_; t++) {
     if (stopBox(t).contains(at)) {
       if (perform_.stopTrack(t) < 0) note("the stop was refused");
@@ -1987,14 +2021,9 @@ void Ui::finger(int id, Touch what, float x, float y) {
     }
     for (int s = 0; s < gridScenes_; s++) {
       if (!cellBox(t, s).contains(at) || !set.inGrid(t, s)) continue;
-      if (cueing_) return cuePad(t, s);
-      const session::CellKind kind = set.cell(t, s).kind;
-      if (kind == session::CellKind::Stop) perform_.stopTrack(t);
-      if (kind != session::CellKind::Clip) return;
       f->track = t;
-      f->clip = set.cell(t, s).clip;
-      f->pad = true;
-      if (perform_.press(t, s, &why) < 0 && !why.empty()) note(why);
+      f->clip = padDown(t, s);
+      f->pad = f->clip >= 0;
       return;
     }
     if (mixBox(t, MixControl::Repeat).contains(at)) {
@@ -2029,6 +2058,429 @@ Ui::Box Ui::mixBox(int track, MixControl which) const {
   const int column = which == MixControl::Crossfader || which == MixControl::Curve ? 0 : track;
   if (column < 0 || column >= (which == MixControl::Page ? 3 : gridTracks_) || column >= session::kMaxTracks) return Box();
   return mixBox_[(int)which][(size_t)column];
+}
+
+// ---- the controller (docs/DECISIONS.md, 47) ---------------------------------------------------------------------
+
+using session::MidiAction;
+using session::MidiBinding;
+using session::MidiMode;
+using session::MidiTarget;
+
+namespace {
+
+// The mixer band's controls that can be mapped, and what each is called in the map.
+struct MixSpot {
+  Ui::MixControl control;
+  MidiTarget target;
+};
+constexpr MixSpot kMixSpots[] = {
+    {Ui::MixControl::Volume, MidiTarget::Volume}, {Ui::MixControl::Pan, MidiTarget::Pan},
+    {Ui::MixControl::Mute, MidiTarget::Mute},     {Ui::MixControl::Solo, MidiTarget::Solo},
+    {Ui::MixControl::Low, MidiTarget::Low},       {Ui::MixControl::Mid, MidiTarget::Mid},
+    {Ui::MixControl::High, MidiTarget::High},     {Ui::MixControl::Filter, MidiTarget::Filter},
+    {Ui::MixControl::Delay, MidiTarget::Delay},   {Ui::MixControl::Reverb, MidiTarget::Reverb}};
+
+int notched(int v, int mark, int by) { return std::abs(v - mark) <= by ? mark : v; }
+
+}  // namespace
+
+void Ui::setMidiInput(midi::Input* input) {
+  letGoMidi();
+  midi_ = input;
+  midiGeneration_ = input ? input->generation() : 0;
+}
+
+std::string Ui::midiMapPath() const { return profileFolder_ + "/controller.tpmidi"; }
+
+void Ui::setProfileFolder(const std::string& folder) {
+  profileFolder_ = folder;
+  if (!folder.empty() && perform_.set().midi.empty() && fileExists(midiMapPath().c_str())) recallMidi();
+}
+
+bool Ui::storeMidi(std::string* error) {
+  std::string why = "there is no folder to keep it in";
+  const bool ok = !profileFolder_.empty() && session::saveMidiMap(perform_.set().midi, midiMapPath(), &why);
+  note(ok ? "midi: stored for every set without a map of its own" : "midi: " + why);
+  if (error) *error = ok ? "" : why;
+  return ok;
+}
+
+bool Ui::recallMidi(std::string* error) {
+  std::vector<MidiBinding> map;
+  std::string why = "nothing is stored yet";
+  bool ok = !profileFolder_.empty() && fileExists(midiMapPath().c_str()) && session::loadMidiMap(midiMapPath(), &map, &why);
+  if (ok) ok = changeMap([&](std::vector<MidiBinding>* m) { *m = map; });
+  else note("midi: " + why);
+  if (error) *error = ok ? "" : why;
+  return ok;
+}
+
+bool Ui::changeMap(const std::function<void(std::vector<MidiBinding>*)>& change) {
+  letGoMidi();
+  return edit([&](session::Set* s, std::string*) { change(&s->midi); return true; }, "midi");
+}
+
+const MidiBinding* Ui::bindingFor(const MidiBinding& target) const {
+  for (const MidiBinding& b : perform_.set().midi)
+    if (b.sameTarget(target)) return &b;
+  return nullptr;
+}
+
+void Ui::setMapping(bool on) {
+  if (mapping_ == on) return;
+  letGoMidi();
+  if (on) {
+    setCueing(false);
+    editing_ = false;
+    finger(0, Touch::Cancel, 0.0f, 0.0f);   // what a finger holds would never see its lift
+  }
+  mapping_ = on;
+  hasPicked_ = askClear_ = rangeHeld_ = false;
+  heard_.clear();
+}
+
+// Everything the controller holds comes up.
+void Ui::letGoMidi() {
+  std::vector<MidiAction> out;
+  mapper_.letGo(&out);
+  for (const MidiAction& a : out) act(a);
+  for (const HeldPad& p : midiPads_) perform_.release(p.track, p.clip);
+  midiPads_.clear();
+  for (double& r : midiRepeat_) r = 0.0;
+  midiSlower_ = midiFaster_ = false;
+  applyRepeats();
+  applyNudge();
+}
+
+void Ui::readMidi() {
+  if (!midi_) return;
+  midi_->poll();
+  if (midi_->generation() != midiGeneration_) {
+    midiGeneration_ = midi_->generation();
+    letGoMidi();   // the lift of what was held on one that is gone will not come
+    const std::vector<std::string> names = midi_->devices();
+    std::string all;
+    for (const std::string& n : names) all += (all.empty() ? "" : ", ") + n;
+    note("midi: " + (all.empty() ? std::string("no controller") : all));
+  }
+  session::MidiMessage m;
+  // No more than the queue holds, so a controller that never stops talking cannot keep the window from drawing.
+  for (int i = 0; i < 1024 && midi_->read(&m); i++) midiMessage(m);
+}
+
+void Ui::midiMessage(const session::MidiMessage& m) {
+  if (mapping_) {
+    MidiBinding b;
+    // In words even when nothing is picked: a controller that says nothing here is not connected.
+    if (session::midiLearn(m, m.kind() == 0x90 ? MidiTarget::Pad : MidiTarget::Crossfader, 0, 0, &b)) {
+      char value[24];
+      std::snprintf(value, sizeof value, "  =  %d", (int)m.data2);
+      heard_ = session::midiSourceText(b) + value;
+    }
+    if (!hasPicked_ || !session::midiLearn(m, picked_.target, picked_.track, picked_.index, &b)) return;
+    const MidiBinding* has = bindingFor(b);
+    if (has && has->source == b.source && has->channel == b.channel && has->number == b.number) return;
+    if (has && midiTargetIsFader(b.target)) b.low = has->low, b.high = has->high;
+    if (changeMap([&](std::vector<MidiBinding>* map) {
+          map->erase(std::remove_if(map->begin(), map->end(), [&](const MidiBinding& x) { return x.sameTarget(b); }), map->end());
+          map->push_back(b);
+        }))
+      note("midi: " + targetText(b) + "  <  " + session::midiSourceText(b));
+    return;
+  }
+  mapper_.follow(perform_.set().midi);
+  std::vector<MidiAction> out;
+  mapper_.handle(m, [this](const MidiBinding& b) { return faderNow(b); }, &out);
+  for (const MidiAction& a : out) act(a);
+}
+
+double Ui::faderNow(const MidiBinding& b) const {
+  const session::MixerState& mix = perform_.mixer();
+  if (b.target == MidiTarget::Crossfader) return mix.crossfader();
+  if (b.track >= perform_.set().trackCount()) return -1.0;
+  switch (b.target) {
+    case MidiTarget::Volume: return mix.volume(b.track) / 255.0;
+    case MidiTarget::Pan: return mix.pan(b.track) / 255.0;
+    case MidiTarget::Low: return mix.eq(b.track, 0) / 255.0;
+    case MidiTarget::Mid: return mix.eq(b.track, 1) / 255.0;
+    case MidiTarget::High: return mix.eq(b.track, 2) / 255.0;
+    case MidiTarget::Filter: return (mix.filter(b.track) + 1000) / 2000.0;
+    case MidiTarget::Delay: return mix.send(b.track, 0) / 255.0;
+    case MidiTarget::Reverb: return mix.send(b.track, 1) / 255.0;
+    default: return -1.0;
+  }
+}
+
+void Ui::setFader(const MidiBinding& b, double value) {
+  session::MixerState& mix = perform_.mixer();
+  if (b.target == MidiTarget::Crossfader) return mix.setCrossfader(std::abs(value - 0.5) < 0.005 ? 0.5 : value);
+  if (b.track >= perform_.set().trackCount()) return;
+  const int v = (int)std::lround(value * 255.0);
+  switch (b.target) {
+    // A knob has 128 places and none of them is 0 dB or the middle, so those two have a little width.
+    case MidiTarget::Volume: return mix.setVolume(b.track, notched(v, session::MixerState::kUnityVolume, 1));
+    case MidiTarget::Pan: return mix.setPan(b.track, notched(v, session::MixerState::kCentrePan, 1));
+    case MidiTarget::Low: return mix.setEq(b.track, 0, v);
+    case MidiTarget::Mid: return mix.setEq(b.track, 1, v);
+    case MidiTarget::High: return mix.setEq(b.track, 2, v);
+    case MidiTarget::Filter: {
+      // The same width at off as under a finger. An encoder's steps are smaller than that and could never leave it.
+      const bool steps = b.mode == MidiMode::Rel1 || b.mode == MidiMode::Rel2 || b.mode == MidiMode::Rel3;
+      return mix.setFilter(b.track, notched((int)std::lround(value * 2000.0) - 1000, 0, steps ? 7 : 59));
+    }
+    case MidiTarget::Delay: return mix.setSend(b.track, 0, v);
+    case MidiTarget::Reverb: return mix.setSend(b.track, 1, v);
+    default: return;
+  }
+}
+
+int Ui::padDown(int track, int scene) {
+  const session::Set& set = perform_.set();
+  if (!set.inGrid(track, scene)) return -1;
+  if (cueing_) {
+    cuePad(track, scene);
+    return -1;
+  }
+  const session::Cell cell = set.cell(track, scene);
+  if (cell.kind == session::CellKind::Stop && perform_.stopTrack(track) < 0) note("the stop was refused");
+  if (cell.kind != session::CellKind::Clip) return -1;
+  std::string why;
+  if (perform_.press(track, scene, &why) < 0 && !why.empty()) note(why);
+  return cell.clip;
+}
+
+void Ui::act(const MidiAction& a) {
+  if (a.kind == MidiAction::Kind::Value) setFader(a.binding, a.value);
+  else actButton(a.binding, a.kind == MidiAction::Kind::Down);
+}
+
+void Ui::actButton(const MidiBinding& b, bool down) {
+  const session::Set& set = perform_.set();
+  const bool toggle = b.mode == MidiMode::Toggle;
+  if (midiTargetHasTrack(b.target) && b.track >= set.trackCount()) return;
+  switch (b.target) {
+    case MidiTarget::Pad:
+      if (down) {
+        const int clip = padDown(b.track, b.index);
+        if (clip >= 0) midiPads_.push_back({b.track, b.index, clip});
+        return;
+      }
+      for (size_t i = 0; i < midiPads_.size(); i++) {
+        const HeldPad p = midiPads_[i];
+        if (p.track != b.track || p.scene != b.index) continue;
+        midiPads_.erase(midiPads_.begin() + (long)i);
+        perform_.release(p.track, p.clip);
+        return;
+      }
+      return;
+    case MidiTarget::Scene:
+      if (down && b.index < set.sceneCount()) perform_.launchScene(b.index);
+      return;
+    case MidiTarget::Stop:
+      if (down && perform_.stopTrack(b.track) < 0) note("the stop was refused");
+      return;
+    case MidiTarget::Mute:
+      if (down || !toggle) perform_.mixer().setMute(b.track, toggle ? !perform_.mixer().mute(b.track) : down);
+      return;
+    case MidiTarget::Solo:
+      if (down || !toggle) perform_.mixer().setSolo(b.track, toggle ? !perform_.mixer().solo(b.track) : down);
+      return;
+    case MidiTarget::Repeat: {
+      double& held = midiRepeat_[b.track];
+      const double beats = kRepeatBeats[b.index];
+      if (down) held = toggle && held == beats ? 0.0 : beats;
+      else if (!toggle && held == beats) held = 0.0;   // another step may have been pressed since: that one stays
+      applyRepeats();
+      return;
+    }
+    case MidiTarget::Play:
+      if (!down) return;
+      if (perform_.playing()) stopGrid();
+      else start();
+      return;
+    case MidiTarget::Tap:
+      if (down && perform_.tapTempo(nowSeconds()) > 0.0) bpm_ = perform_.bpm();
+      return;
+    case MidiTarget::NudgeDown: midiSlower_ = down; return applyNudge();
+    case MidiTarget::NudgeUp: midiFaster_ = down; return applyNudge();
+    case MidiTarget::Cue:
+      if (down || !toggle) setCueing(toggle ? !cueing_ : down);
+      return;
+    default: return;
+  }
+}
+
+Ui::Box Ui::targetBox(MidiTarget target, int track, int index) const {
+  switch (target) {
+    case MidiTarget::Pad: return cellBox(track, index);
+    case MidiTarget::Scene: {
+      if (index < 0 || index >= gridScenes_) return Box();
+      const float top = gridY_ + (float)index * padStepY_;
+      return rectOf(ImVec2(sceneX_, top), ImVec2(sceneX_ + sceneW_, top + padH_));
+    }
+    case MidiTarget::Stop: return stopBox(track);
+    case MidiTarget::Repeat: {
+      const Box all = mixBox(track, MixControl::Repeat);
+      if (!all.valid || index < 0 || index > 3) return Box();
+      const ImVec2 mid((all.min.x + all.max.x) * 0.5f, (all.min.y + all.max.y) * 0.5f);
+      return rectOf(ImVec2(index % 2 ? mid.x : all.min.x, index / 2 ? mid.y : all.min.y),
+                    ImVec2(index % 2 ? all.max.x : mid.x, index / 2 ? all.max.y : mid.y));
+    }
+    case MidiTarget::Crossfader: return mixBox(0, MixControl::Crossfader);
+    case MidiTarget::Play: return playBox_;
+    case MidiTarget::Tap: return tapBox_;
+    case MidiTarget::NudgeDown: return nudgeBox_[0];
+    case MidiTarget::NudgeUp: return nudgeBox_[1];
+    case MidiTarget::Cue: return cueBox_;
+    default: break;
+  }
+  for (const MixSpot& spot : kMixSpots)
+    if (spot.target == target) return mixBox(track, spot.control);
+  return Box();
+}
+
+bool Ui::pickAt(float x, float y) {
+  const ImVec2 at(x, y);
+  for (int i = 0; i < 3; i++)
+    if (mixBox(i, MixControl::Page).contains(at)) {   // the way to the controls on the other pages
+      pressTab(i);
+      return true;
+    }
+  for (int t = 0; t < (int)MidiTarget::Count; t++) {
+    const MidiTarget target = (MidiTarget)t;
+    const int tracks = midiTargetHasTrack(target) ? gridTracks_ : 1;
+    const int indexes = target == MidiTarget::Repeat ? 4 : midiTargetHasIndex(target) ? gridScenes_ : 1;
+    for (int track = 0; track < tracks; track++)
+      for (int index = 0; index < indexes; index++) {
+        if (!targetBox(target, track, index).contains(at)) continue;
+        picked_ = MidiBinding();
+        picked_.target = target;
+        picked_.track = track;
+        picked_.index = index;
+        hasPicked_ = true;
+        askClear_ = rangeHeld_ = false;
+        return true;
+      }
+  }
+  return false;
+}
+
+std::string Ui::targetText(const MidiBinding& b) const {
+  static const char* const kNames[(int)MidiTarget::Count] = {
+      "PAD", "SCENE", "STOP", "VOLUME", "PAN", "MUTE", "SOLO", "LOW", "MID", "HIGH", "FILTER", "DELAY", "REVERB", "REPEAT",
+      "CROSSFADER", "PLAY / STOP", "TAP", "SLOWER", "FASTER", "CUE"};
+  const session::Set& set = perform_.set();
+  std::string text = kNames[(int)b.target];
+  if (b.target == MidiTarget::Repeat) text += std::string(" ") + kRepeatNames[b.index];
+  if (midiTargetHasTrack(b.target) && b.track < set.trackCount()) text += "  " + set.tracks[(size_t)b.track].name;
+  if ((b.target == MidiTarget::Pad || b.target == MidiTarget::Scene) && b.index < set.sceneCount())
+    text += (b.target == MidiTarget::Pad ? " / " : "  ") + set.scenes[(size_t)b.index].name;
+  return text;
+}
+
+// What each control on the screen listens to, over it, and a frame on the picked one.
+void Ui::drawMidiMarks(ImDrawList* dl) {
+  const float size = ImGui::GetFontSize() * 0.82f;
+  for (const MidiBinding& b : perform_.set().midi) {
+    const Box box = targetBox(b.target, b.track, b.index);
+    if (!box.valid) continue;
+    std::string text = session::midiSourceText(b);
+    const float room = box.max.x - box.min.x - S(6);
+    if (gFont->CalcTextSizeA(size, FLT_MAX, 0.0f, text.c_str()).x > room) text = text.substr(0, text.find(" ch "));
+    text = fit(text, gFont, size, room);
+    const ImVec2 t = gFont->CalcTextSizeA(size, FLT_MAX, 0.0f, text.c_str());
+    const ImVec2 at(box.min.x + S(3), box.max.y - t.y - S(2));
+    dl->AddRectFilled(ImVec2(box.min.x, at.y - S(1)), ImVec2(at.x + t.x + S(3), box.max.y), kGreen);
+    dl->AddRect(box.min, box.max, kGreen, 0.0f, 0, S(2));
+    dl->AddText(gFont, size, at, kInverse, text.c_str());
+  }
+  if (!hasPicked_) return;
+  const Box box = targetBox(picked_.target, picked_.track, picked_.index);
+  if (box.valid) dl->AddRect(ImVec2(box.min.x - S(1), box.min.y - S(1)), ImVec2(box.max.x + S(1), box.max.y + S(1)), kPink, 0.0f, 0, S(4));
+}
+
+void Ui::midiPanel(float width) {
+  const float gap = ImGui::GetStyle().ItemSpacing.x * 0.5f;
+  ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(gap, S(6)));
+  const float each = std::min(S(110), (width - 3.0f * gap) / 4.0f), h = S(34);
+
+  std::string devices;
+  if (midi_)
+    for (const std::string& n : midi_->devices()) devices += (devices.empty() ? "" : ", ") + n;
+  const std::string from = !midi_ ? "THIS BUILD HAS NO MIDI" : devices.empty() ? "NO CONTROLLER IS PLUGGED IN" : devices;
+  ImGui::TextUnformatted(fit(heard_.empty() ? from : heard_ + "  ·  " + from, gFont, ImGui::GetFontSize(), width).c_str());
+
+  // A copy: the buttons below change the set it is in.
+  const MidiBinding* found = hasPicked_ ? bindingFor(picked_) : nullptr;
+  const bool learned = found != nullptr;
+  const MidiBinding b = found ? *found : picked_;
+  const std::string what = !hasPicked_ ? std::string("PRESS A CONTROL ON THE SCREEN")
+                                       : targetText(b) + "  <  " + (learned ? session::midiSourceText(b) : std::string("move one on the controller"));
+  ImGui::TextUnformatted(fit(what, gFont, ImGui::GetFontSize(), width).c_str());
+
+  const auto change = [&](const std::function<void(MidiBinding*)>& f) {
+    changeMap([&](std::vector<MidiBinding>* map) {
+      for (MidiBinding& x : *map)
+        if (x.sameTarget(b)) f(&x);
+    });
+  };
+  static const char* const kModes[7] = {"PICKUP", "JUMP", "REL 1", "REL 2", "REL 3", "HOLD", "TOGGLE"};
+  static const char* const kHelp[7] = {
+      "Moves once the knob has met the fader, so nothing jumps.", "Goes where the knob is, at once.",
+      "An endless encoder that sends 1 and 127.", "An endless encoder that sends 65 and 63.",
+      "An endless encoder that sends 1 and 65.", "On while it is held down.", "On with one press, off with the next."};
+  ImGui::BeginDisabled(!learned);
+  const bool choice = learned && session::midiNextMode(b) != b.mode;
+  ImGui::BeginDisabled(!choice);
+  if (ImGui::Button(!learned ? "MODE" : choice ? kModes[(int)b.mode] : "PRESS", ImVec2(each, h)))
+    change([](MidiBinding* x) { x->mode = session::midiNextMode(*x); });
+  midiModeBox_ = rectOf(ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
+  ImGui::EndDisabled();
+  ImGui::SameLine();
+  if (ImGui::Button("FORGET", ImVec2(each, h)))
+    changeMap([&](std::vector<MidiBinding>* map) {
+      map->erase(std::remove_if(map->begin(), map->end(), [&](const MidiBinding& x) { return x.sameTarget(b); }), map->end());
+    });
+  // The part of the way the knob covers. From above to turns it round. Taken when the finger lets go: it is an edit.
+  ImGui::BeginDisabled(!midiTargetIsFader(b.target));
+  if (!rangeHeld_) rangeLow_ = (float)b.low * 100.0f, rangeHigh_ = (float)b.high * 100.0f;
+  bool held = false, done = false;
+  ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(S(4), (h - ImGui::GetFontSize()) * 0.5f));
+  for (int i = 0; i < 2; i++) {
+    ImGui::SameLine();
+    ImGui::SetNextItemWidth(each);
+    ImGui::SliderFloat(i ? "##high" : "##low", i ? &rangeHigh_ : &rangeLow_, 0.0f, 100.0f, each < S(100) ? "%.0f%%" : i ? "TO %.0f%%" : "FROM %.0f%%", ImGuiSliderFlags_AlwaysClamp);
+    held = held || ImGui::IsItemActive();
+    done = done || ImGui::IsItemDeactivatedAfterEdit();
+  }
+  ImGui::PopStyleVar();
+  rangeHeld_ = held;
+  if (done) change([&](MidiBinding* x) { x->low = std::round(rangeLow_) / 100.0, x->high = std::round(rangeHigh_) / 100.0; });
+  ImGui::EndDisabled();
+  ImGui::EndDisabled();
+
+  const std::vector<MidiBinding>& map = perform_.set().midi;
+  ImGui::BeginDisabled(profileFolder_.empty());
+  if (ImGui::Button("STORE", ImVec2(each, h))) storeMidi();
+  if (ImGui::IsItemHovered()) ImGui::SetTooltip("keep this map for every set that has none");
+  ImGui::SameLine();
+  if (ImGui::Button("RECALL", ImVec2(each, h))) recallMidi();
+  if (ImGui::IsItemHovered()) ImGui::SetTooltip("the stored map in place of this one");
+  ImGui::EndDisabled();
+  ImGui::SameLine();
+  ImGui::BeginDisabled(map.empty());
+  if (ImGui::Button(askClear_ ? "SURE?" : "WIPE ALL", ImVec2(each, h))) {
+    if (askClear_) changeMap([](std::vector<MidiBinding>* m) { m->clear(); });
+    askClear_ = !askClear_;
+  }
+  ImGui::EndDisabled();
+  ImGui::PushStyleColor(ImGuiCol_Text, ImGui::ColorConvertU32ToFloat4(kMuted));
+  ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + width);
+  ImGui::TextUnformatted(learned && choice ? kHelp[(int)b.mode] : "MIX, EQ and FX still turn the page. SAVE keeps the map in the set.");
+  ImGui::PopTextWrapPos();
+  ImGui::PopStyleColor();
+  ImGui::PopStyleVar();
 }
 
 }  // namespace ui

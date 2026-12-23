@@ -1098,6 +1098,128 @@ int main() {
     fs::remove_all(dir, ec);
   }
 
+  // ---- a controller: a control is picked on the screen, the controller is moved, and from then on it moves the control
+  {
+    using tp::session::MidiTarget;
+    using Mix = tp::ui::Ui::MixControl;
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    const fs::path dir = fs::temp_directory_path(ec) / "tp-ui-midi-test";
+    fs::remove_all(dir, ec);
+    fs::create_directories(dir, ec);
+    const std::string wav = (dir / "bar.wav").string();
+    writeWav(wav, 96000);
+
+    tp::ui::Ui ui(host);
+    ui.setProfileFolder(dir.string());
+    std::string why;
+    ui.select(0, 0);
+    check(ui.importSelected(wav, &why), "midi: a clip to launch " + why);
+    ui.edit([](tp::session::Set* s, std::string*) {
+      s->quantize = tp::session::Quantize::None;
+      s->clip(s->clipAt(0, 0))->mode = tp::session::LaunchMode::Gate;
+      return true;
+    }, "test");
+    ImGuiIO& in = ImGui::GetIO();
+    const auto click = [&](const tp::ui::Ui::Box& box) {
+      in.AddMousePosEvent((box.min.x + box.max.x) * 0.5f, (box.min.y + box.max.y) * 0.5f);
+      frame(ui);
+      in.AddMouseButtonEvent(0, true);
+      frame(ui);
+      in.AddMouseButtonEvent(0, false);
+      frame(ui);
+    };
+    const auto send = [&](int status, int a, int b) { ui.midiMessage({(uint8_t)status, (uint8_t)a, (uint8_t)b}); };
+    const auto until = [&](const std::function<bool()>& done) {
+      for (int i = 0; i < 400 && !done(); i++) {
+        frame(ui);
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+      }
+      return done();
+    };
+    frame(ui);
+    tp::session::MixerState& mix = ui.perform().mixer();
+    ui.start();
+    click(ui.midiBox());
+    check(ui.mapping(), "midi: the MIDI button turns mapping on");
+
+    const auto learn = [&](MidiTarget t, int track, int index, int status, int a, int b) {
+      click(ui.targetBox(t, track, index));
+      const bool right = ui.picked() && ui.picked()->target == t && ui.picked()->track == track && ui.picked()->index == index;
+      check(right, std::string("midi: a press picks ") + tp::session::midiTargetName(t));
+      send(status, a, b);
+    };
+    learn(MidiTarget::Pad, 0, 0, 0x90, 36, 100);
+    check(ui.perform().playingClip(0) < 0 && !ui.perform().trackQueued(0), "midi: and does not launch it");
+    learn(MidiTarget::Scene, 0, 1, 0x90, 37, 100);
+    learn(MidiTarget::Stop, 1, 0, 0x90, 38, 100);
+    learn(MidiTarget::Volume, 1, 0, 0xb0, 20, 5);
+    learn(MidiTarget::Mute, 1, 0, 0x90, 39, 100);
+    learn(MidiTarget::Crossfader, 0, 0, 0xb0, 21, 5);
+    learn(MidiTarget::Play, 0, 0, 0x90, 40, 100);
+    learn(MidiTarget::NudgeUp, 0, 0, 0x90, 41, 100);
+    click(ui.mixBox(1, Mix::Page));   // the tabs still turn the page
+    learn(MidiTarget::Filter, 0, 0, 0xb0, 22, 5);
+    learn(MidiTarget::Low, 0, 0, 0xb0, 23, 5);
+    click(ui.mixBox(2, Mix::Page));
+    learn(MidiTarget::Repeat, 0, 3, 0x90, 42, 100);
+    click(ui.mixBox(2, Mix::Page));
+    learn(MidiTarget::Reverb, 0, 0, 0xb0, 24, 5);
+    check(ui.perform().set().midi.size() == 12, "midi: twelve controls are mapped (" + std::to_string(ui.perform().set().midi.size()) + ")");
+    check(mix.volume(1) == 224 && !mix.mute(1) && ui.perform().playing(), "midi: and none of them moved while it was learned");
+    click(ui.targetBox(MidiTarget::Reverb, 0, 0));
+    click(ui.midiModeBox());
+    check(ui.perform().set().midi.back().mode == tp::session::MidiMode::Jump, "midi: the mode button changes the picked one");
+    check(ui.storeMidi(&why), "midi: the map is stored " + why);
+    click(ui.midiBox());
+    check(!ui.mapping(), "midi: and off again");
+
+    send(0x90, 36, 90);
+    check(until([&] { return ui.perform().playingClip(0) >= 0; }), "midi: the note launches its pad, on a page that shows something else");
+    send(0x90, 42, 90);
+    check(ui.perform().repeat(0) == 0.125, "midi: a repeat is held");
+    frame(ui, 3);
+    check(ui.perform().repeat(0) == 0.125, "midi: and stays held from frame to frame");
+    send(0x80, 42, 0);
+    check(ui.perform().repeat(0) == 0.0, "midi: until it is let go");
+    send(0x80, 36, 0);
+    check(until([&] { return ui.perform().playingClip(0) < 0; }), "midi: a gate clip stops when the note does");
+
+    send(0xb0, 20, 112);
+    check(mix.volume(1) == tp::session::MixerState::kUnityVolume, "midi: a knob finds 0 dB");
+    send(0xb0, 20, 60);
+    check(mix.volume(1) == 120, "midi: and moves the fader (" + std::to_string(mix.volume(1)) + ")");
+    send(0x90, 39, 100);
+    send(0x80, 39, 0);
+    check(mix.mute(1), "midi: a mute stays on after the lift");
+    send(0xb0, 21, 0);
+    send(0xb0, 21, 127);
+    check(mix.crossfader() == 1.0, "midi: the crossfader goes over");
+    send(0xb0, 22, 64);
+    check(mix.filter(0) == 0, "midi: a knob in the middle is the filter's off");
+    send(0xb0, 22, 0);
+    check(mix.filter(0) == -1000, "midi: and closes it");
+    send(0xb0, 23, 127);
+    send(0xb0, 23, 0);
+    check(mix.eq(0, 0) == 0, "midi: a band goes out");
+    send(0xb0, 24, 127);
+    check(mix.send(0, 1) == 255, "midi: and the reverb jumps in");
+
+    send(0x90, 36, 90);
+    until([&] { return ui.perform().playingClip(0) >= 0; });
+    ui.setMidiInput(nullptr);   // the controller goes away with a pad held
+    check(until([&] { return ui.perform().playingClip(0) < 0; }), "midi: a pad held on a controller that goes away is let go");
+    send(0x90, 40, 100);
+    check(!ui.perform().playing(), "midi: PLAY / STOP stops");
+
+    ui.resizeGrid(4, 4);
+    tp::ui::Ui other(host);
+    other.setProfileFolder(dir.string());
+    check(other.perform().set().midi == ui.perform().set().midi, "midi: a set without a map takes the stored one");
+    frame(ui);
+    fs::remove_all(dir, ec);
+  }
+
   tp::ui::shutdown();
 
   std::printf("%s\n", failures == 0 ? "PASS" : "FAIL");
