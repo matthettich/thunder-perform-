@@ -563,10 +563,21 @@ void Ui::takeTempos() {
           if (at >= 0 && at <= c->frames && c->warp.size() < session::Clip::kMaxWarp && (c->warp.empty() || at > c->warp.back().frame + 64))
             c->warp.push_back({at, (double)c->warp.size()});
         if (c->warp.size() < 2) c->warp.clear();
+        // The beat a loop ends on is not in it: nothing sounds there. A file that stops about a beat after its last one was
+        // cut on that beat, and when that makes whole bars from its start, all of it is the loop.
+        bool cut = false;
+        if (c->warp.size() >= 3) {
+          const session::WarpMarker last = c->warp.back();
+          const double beat = (double)(last.frame - c->warp[c->warp.size() - 2].frame), rest = (double)(c->frames - last.frame);
+          if (std::fabs(rest / beat - 1.0) < 0.2) {
+            c->warp.push_back({c->frames, last.beat + 1.0});
+            cut = (double)c->warp.front().frame < 0.15 * beat && (c->warp.size() - 1) % 4 == 0;
+          }
+        }
         if (!c->warp.empty()) {
           // Whole beats: of the part that was chosen, or whole bars from the first downbeat when it is all of the file.
           const bool all = c->start == 0 && c->end == 0;
-          double from = std::max(c->warp.front().beat, std::round(c->beatAt((double)(all ? f.downbeat : c->start))));
+          double from = std::max(c->warp.front().beat, std::round(c->beatAt((double)(!all ? c->start : cut ? c->warp.front().frame : f.downbeat))));
           double to = std::round(c->beatAt((double)c->regionEnd()));
           if (all || to > c->warp.back().beat) to = std::min(to, c->warp.back().beat);
           if (all && to - from >= 4.0) to = from + std::floor((to - from) / 4.0) * 4.0;

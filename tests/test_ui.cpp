@@ -1166,8 +1166,22 @@ int main() {
     ui.setProfileFolder(dir.string());
     const tp::session::Set& demo = ui.perform().set();
     bool all = true;
-    for (const tp::session::Clip& c : demo.clips) all = all && fs::file_size(c.audio, ec) == 192044 && c.sync && c.beats() == 4.0;
-    check(all && demo.clips.size() == 12 && ui.perform().padError().empty(), "demo: twelve loops of one bar are on the pads");
+    for (size_t i = 0; i < demo.clips.size() && i < 12; i++) all = all && fs::file_size(demo.clips[i].audio, ec) == 192044 && demo.clips[i].sync && demo.clips[i].beats() == 4.0;
+    check(all && demo.clips.size() == 16 && demo.sceneCount() == 5 && ui.perform().padError().empty(), "demo: twelve loops of one bar are on the pads");
+    // The test row: what the app hears in a file is what the pad says, and WARP finds the drummer's beats.
+    for (int t = 0; t < 4; t++) {
+      const tp::session::Clip c = *demo.clip(demo.clipAt(t, 4));
+      ui.select(t, 4);
+      ui.detectTempo(demo.clipAt(t, 4), false, false, t == 3);
+      for (int i = 0; i < 1000 && ui.detecting(); i++) {
+        ui.pump();
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+      }
+      const tp::session::Clip heard = *demo.clip(demo.clipAt(t, 4));
+      const double ratio = t < 3 ? heard.bpm / c.bpm : heard.bpm / 104.0;
+      check(std::abs(ratio - 1.0) < 0.02 || std::abs(ratio - 2.0) < 0.04 || std::abs(ratio - 0.5) < 0.01, "demo: " + c.name + " is heard at " + std::to_string(heard.bpm));
+      if (t == 3) check(heard.warped() && heard.beats() == 8.0, "demo: and evened out over " + std::to_string(heard.beats()) + " beats");
+    }
     ui.edit([](tp::session::Set* s, std::string*) { s->quantize = tp::session::Quantize::None; return true; }, "test");
     host.takePeak();
     ui.perform().press(0, 1);

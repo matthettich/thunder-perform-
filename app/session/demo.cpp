@@ -11,25 +11,33 @@ namespace session {
 
 namespace {
 
-constexpr int kRate = 48000, kFrames = 96000, kStep = kFrames / 16;   // one bar at 120, in sixteenths
+constexpr int kRate = 48000;
 constexpr double kTurn = 6.283185307179586;
 
 double hz(double note) { return 440.0 * std::pow(2.0, (note - 69.0) / 12.0); }
 
 // A bar that goes round: what rings past its end is heard at its start, so the loop has no seam.
 struct Bar {
-  std::vector<double> at = std::vector<double>((size_t)kFrames, 0.0);
+  std::vector<double> at;
+  double bpm = 120.0;
+  std::vector<double> beats;   // where each beat is, in frames, for one that does not keep time; empty: it does
   uint32_t seed = 1;
+  explicit Bar(double tempo = 120.0, int length = 4) : at((size_t)std::lround(length * 60.0 / tempo * kRate), 0.0), bpm(tempo) {}
+  double place(double step) const {   // of a sixteenth, in frames
+    if (beats.empty()) return step * 15.0 / bpm * kRate;
+    const size_t beat = std::min(beats.size() - 2, (size_t)(step / 4.0));
+    return beats[beat] + (step / 4.0 - (double)beat) * (beats[beat + 1] - beats[beat]);
+  }
   double noise() {
     seed = seed * 1664525u + 1013904223u;
     return (double)seed / 2147483648.0 - 1.0;
   }
   template <typename F>
   void add(double step, double seconds, F voice) {
-    const int from = (int)(step * kStep), n = std::min(kFrames, (int)(seconds * kRate));
+    const int size = (int)at.size(), from = (int)std::lround(place(step)), n = std::min(size, (int)(seconds * kRate));
     for (int i = 0; i < n; i++) {
       const double edge = std::min(1.0, std::min(i / 48.0, (n - i) / 480.0));   // no click at either end
-      at[(size_t)((from + i) % kFrames)] += edge * voice((double)i / kRate);
+      at[(size_t)((from + i) % size)] += edge * voice((double)i / kRate);
     }
   }
   void kick(double step) {
@@ -102,13 +110,48 @@ Bar play(int track, int scene) {
   return b;
 }
 
+// The fifth row, for trying things out: loops at other tempos, and a drummer who does not keep time.
+struct Test {
+  const char* name;
+  double bpm;    // what the pad says; 0: that is to be found out
+  bool stretch;
+};
+constexpr Test kTests[4] = {{"Break 90", 90.0, true}, {"Acid 140", 140.0, true}, {"Arp 174", 174.0, true}, {"Live Drums", 0.0, false}};
+
+Bar playTest(int track) {
+  Bar b(track == 3 ? 104.0 : kTests[track].bpm, track == 1 ? 4 : 8);
+  b.seed = (uint32_t)(track + 77);
+  if (track == 0) {
+    for (double s : {0.0, 2.5, 10.0, 16.0, 19.0, 26.0}) b.kick(s);
+    for (double s : {4.0, 12.0, 20.0, 28.0, 31.0}) b.snare(s);
+    for (int s = 0; s < 32; s += 2) b.hat(s, s % 8 == 6 ? 20 : 55);
+  } else if (track == 1) {
+    const int n[16] = {33, 33, 45, 33, 36, 33, 33, 48, 33, 45, 33, 43, 33, 36, 40, 45};
+    for (int s = 0; s < 16; s++) b.saw(s, 0.1, n[s], 0.65, 0.12 + 0.025 * s, 22, 0.001);
+  } else if (track == 2) {
+    const int n[8] = {57, 64, 69, 72, 76, 72, 69, 64};
+    for (int s = 0; s < 32; s++) b.saw(s, 0.08, n[s % 8] + (s >= 16 && s % 8 > 3 ? -2 : 0), 0.5, 0.4, 25, 0.004);
+  } else {
+    // Eight beats between about 97 and 111 BPM, rushing and then dragging: WARP is to put them back on the grid.
+    double sum = 0.0;
+    std::vector<double> length;
+    for (int k = 0; k < 8; k++) length.push_back(1.0 - 0.07 * std::sin(kTurn * k / 8.0)), sum += length.back();
+    b.beats.push_back(0.0);
+    for (double l : length) b.beats.push_back(b.beats.back() + l / sum * (double)b.at.size());
+    for (int s = 0; s < 32; s += 8) b.kick(s), b.snare(s + 4);
+    b.kick(14);
+    for (int s = 0; s < 32; s += 2) b.hat(s, s % 4 ? 60 : 35);
+  }
+  return b;
+}
+
 std::string wav(const Bar& bar) {
   double peak = 1e-9;
   for (double v : bar.at) peak = std::max(peak, std::abs(v));
   const double gain = 0.5 / peak;   // four of them at once stay under full scale
   std::string out;
   const auto put = [&out](uint32_t v, int bytes) { for (int i = 0; i < bytes; i++) out.push_back((char)(v >> (8 * i) & 0xff)); };
-  const uint32_t data = (uint32_t)kFrames * 2;
+  const uint32_t data = (uint32_t)bar.at.size() * 2;
   out += "RIFF"; put(36 + data, 4); out += "WAVEfmt "; put(16, 4);
   put(1, 2); put(1, 2); put(kRate, 4); put(kRate * 2, 4); put(2, 2); put(16, 2);
   out += "data"; put(data, 4);
@@ -131,19 +174,32 @@ bool addDemoSounds(Set* set, const std::string& folder, std::string* error) {
   std::error_code ec;
   std::filesystem::create_directories(folder, ec);   // a failure shows at the first file
   Set made = *set;
+  const int row = made.sceneCount();   // the test loops go under what is there
+  if (made.trackCount() >= 4 && row < kMaxScenes) {
+    made.resizeGrid(made.trackCount(), row + 1);
+    made.scenes[(size_t)row].name = "TEST";
+    for (int t = 0; t < 4; t++) {
+      Clip clip;
+      clip.name = kTests[t].name;
+      if (const Clip* above = made.clip(made.clipAt(t, 0))) clip.color = above->color;
+      made.addClip(t, row, clip);
+    }
+  }
   for (int t = 0; t < 4 && t < made.trackCount(); t++)
-    for (int s = 0; s < 3 && s < made.sceneCount(); s++) {
+    for (int s = 0; s < made.sceneCount(); s++) {
       Clip* clip = made.clip(made.clipAt(t, s));
-      if (!clip) continue;
+      if (!clip || (s >= 3 && s != row)) continue;
+      const Bar bar = s == row ? playTest(t) : play(t, s);
       std::string file = clip->name + ".wav";
       std::replace(file.begin(), file.end(), ' ', '-');
       const std::string path = folder + "/" + file;
-      if (!std::filesystem::exists(path, ec) && !writeFileWhole(path, wav(play(t, s)), error)) return false;
+      if (!std::filesystem::exists(path, ec) && !writeFileWhole(path, wav(bar), error)) return false;
       clip->audio = path;
-      clip->frames = kFrames;
+      clip->frames = (int64_t)bar.at.size();
       clip->rate = kRate;
-      clip->bpm = 120.0;
-      clip->sync = true;
+      clip->bpm = s == row ? kTests[t].bpm : 120.0;
+      clip->sync = clip->bpm > 0.0;
+      clip->keepPitch = s == row && kTests[t].stretch;
     }
   *set = std::move(made);
   return true;

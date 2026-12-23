@@ -1,4 +1,5 @@
-// The sound of the set the app opens with: twelve one-bar loops made here, so that a first press is heard (decision 48).
+// The sound of the set the app opens with: loops made here, so that a first press is heard (decision 48).
+// Twelve of a bar at 120 BPM, and a row for trying things out: 90, 140 and 174 BPM, and a drummer who does not keep time.
 #ifndef TP_SESSION_DEMO_H
 #define TP_SESSION_DEMO_H
 

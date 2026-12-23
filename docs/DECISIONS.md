@@ -883,7 +883,7 @@ again so that the beats are evenly spaced, and **the clip keeps its length**. It
 - **With STRETCH the warp and the change of tempo are one pass** of the stretcher, so the pitch holds still throughout.
   With SPEED, and for the moment before the stretched samples are in, the pitch moves as much as the playing did.
 - **WARP puts a marker on every beat the detector hears** and takes whole bars from the first downbeat. On synthesized drums
-  that drift by 7 % either way each marker is on its hit. **Real recordings have not been tried**, and a tempo that only
+  that drift by 7 % either way each marker is on its hit. The end of a file that was cut on a beat counts as one. **Real recordings have not been tried**, and a tempo that only
   ever climbs was once heard at double (/2 puts that right: it halves the markers' beats).
 - **On the wave,** markers can be dragged when they are far enough apart to be hit; zoom in for that. Anywhere else a drag
   moves the view. The edges of a warped clip sit on its beats (Shift: anywhere).
@@ -926,6 +926,6 @@ The audit that led to this is `GUI-AUDIT.md`.
   the scenes. A controller reaches every pad, on the page or not.
 - **A phone on its side** has the grid and the mixer; EDIT, CUE and MIDI put the panel in the mixer's place.
 - **Values are musical:** dB, percent, L / R; not the engine's 0 .. 255. A double click resets any fader, as in Thunder Plus.
-- **The first set makes a sound.** Twelve one-bar loops are written into the app's folder (`demo/`, made by `demo.cpp`, no
-  sample of anybody's) and put on the starter set's pads, with the crossfader in the middle. A clip with no file is hatched and
+- **The first set makes a sound.** Loops are written into the app's folder (`demo/`, made by `demo.cpp`, no sample of anybody's):
+  twelve bars at 120 BPM, and a TEST row at 90, 140 and 174 BPM with a drummer who drifts, for STRETCH, FIND and WARP. They are put on the starter set's pads, with the crossfader in the middle. A clip with no file is hatched and
   says so. A set that was changed is never touched.
