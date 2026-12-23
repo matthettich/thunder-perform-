@@ -199,6 +199,15 @@ if(APPLE AND THUNDER_BUILD_SHELLS)
     MACOSX_BUNDLE_GUI_IDENTIFIER "com.matthettich.thunderperform"
     MACOSX_BUNDLE_SHORT_VERSION_STRING "${TP_APP_VERSION_STRING}"
     MACOSX_BUNDLE_BUNDLE_VERSION "${TP_APP_VERSION_STRING}"
-    MACOSX_BUNDLE_INFO_STRING "Thunder Perform (phase 0 shell, unsigned)")
+    MACOSX_BUNDLE_INFO_STRING "Thunder Perform (phase 0 shell, unsigned)"
+    BUILD_WITH_INSTALL_RPATH ON
+    INSTALL_RPATH "@executable_path/../Frameworks")
+  # The engine's chip cores travel inside the app (Contents/Frameworks), and the app looks nowhere else for them: a bundle
+  # that only starts on the machine that built it fails here too.
+  add_custom_command(TARGET ThunderPerform POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_BUNDLE_CONTENT_DIR:ThunderPerform>/Frameworks"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_FILE:nuked_opl3> $<TARGET_FILE:nuked_opn2> $<TARGET_FILE:nuked_opm>
+            "$<TARGET_BUNDLE_CONTENT_DIR:ThunderPerform>/Frameworks"
+    VERBATIM)
 endif()
 

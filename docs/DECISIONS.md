@@ -942,3 +942,16 @@ The audit that led to this is `GUI-AUDIT.md`.
   gets a private key from repository secrets, and that will mean one more uninstall.
 - **The icon** is Thunder Plus's two dogs over a grid of clips in the skin's pink and green. `tools/make-icon.py` draws it for
   all three platforms from the engine submodule's art.
+
+## 50. The whole engine is built, effects and ...pump included
+
+**Decision.** `THUNDER_ENGINE_FULL` is ON in every build (it was OFF since decision 6). A Thunder Plus song rendered without
+its track effects is a different song. `test_engine_full` renders one with and without an effect from each library.
+
+- **Windows takes two passes.** cl.exe cannot compile the effects or ...pump, so clang-cl makes them as static libraries
+  first and the app links those, as the engine's own desktop build does. CI keeps them until the engine's pin moves.
+- **Never quietly without.** The engine skips what a compiler cannot build; `cmake/engine.cmake` turns that into an error.
+- **The chip cores travel with the app** on the Mac (Contents/Frameworks) and Windows (DLLs beside the program). The Mac app
+  used to look for them in the folder it was built in, so it could only start on the machine that built it.
+- **The LGPL chip cores stay** as shared libraries, listed in `IF-SOLD.md` (Matt, 23 Dec 2026).
+- The ThreadSanitizer build stays without: it only needs the session.

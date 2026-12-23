@@ -52,7 +52,20 @@ cmake -S . -B build -DTHUNDER_BUILD_SHELLS=ON && cmake --build build   # Windows
 ./build/app/thunder_perform_shot --out ui.ppm --playing                 # Linux: the window as an image
 ```
 
+The first configure fetches the engine's effects and ...pump (git and network). `-DTHUNDER_ENGINE_FULL=OFF` builds without
+them, faster, but then a Thunder Plus song loses its effects.
+
+**Windows** needs Visual Studio with its clang-cl tools and Git's `sh` on the PATH. cl.exe cannot compile the effects, so
+clang-cl makes them first:
+
+```
+cmake -S . -B build-clang -A x64 -T ClangCL -DTP_BUILD_TESTS=OFF
+cmake --build build-clang --config Release --target thunder_dsp_tfx thunder_dsp_pe thunder_dsp_mods thunder_pump thunder_pump_synth thunder_pump_pffft
+cmake -S . -B build -A x64 -DCMAKE_CONFIGURATION_TYPES=Release -DTHUNDER_BUILD_SHELLS=ON -DTHUNDER_DSP_PREBUILT_DIR=%CD%\build-clang\engine\dsp\Release -DTHUNDER_PUMP_PREBUILT_DIR=%CD%\build-clang\engine\pump\Release
+cmake --build build --config Release
+```
+
 ## Licensing
 
-Only MIT, BSD, Apache-2.0 and similar permissive code. The one exception is Ableton Link (GPLv2+, used by
-Thunder Plus), kept optional. See `docs/IF-SOLD.md` (phase 0).
+Only MIT, BSD, Apache-2.0 and similar permissive code, with two exceptions: the engine's chip cores (LGPL, kept as
+separate shared libraries) and Ableton Link (GPLv2+, used by Thunder Plus, not here yet), kept optional. See `docs/IF-SOLD.md` (phase 0).

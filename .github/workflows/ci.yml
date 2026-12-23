@@ -32,7 +32,7 @@ jobs:
   tests:
     name: Tests (Linux, null audio)
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
         with:
@@ -112,10 +112,37 @@ jobs:
       - uses: actions/checkout@v4
         with:
           submodules: recursive
+      # cl.exe cannot compile the engine's effects and ...pump: clang-cl makes them first, as static libraries, and the app
+      # links those (the engine's own desktop build does the same). Kept between runs: they only change with the engine's pin.
+      - name: The engine's pin
+        id: pin
+        shell: pwsh
+        run: '"sha=$(git -C thunder-plus rev-parse HEAD)" >> $env:GITHUB_OUTPUT'
+      - uses: actions/cache@v4
+        id: libs
+        with:
+          path: prebuilt
+          key: engine-clangcl-${{ steps.pin.outputs.sha }}-${{ hashFiles('cmake/engine.cmake') }}
+      - name: Effects and ...pump with clang-cl
+        if: steps.libs.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          cmake -S . -B build-clang -A x64 -T ClangCL -DTP_BUILD_TESTS=OFF *>&1 | Tee-Object -FilePath clang.log
+          if ($LASTEXITCODE -eq 0) {
+            cmake --build build-clang --config Release -j 4 --target thunder_dsp_tfx thunder_dsp_pe thunder_dsp_mods thunder_pump thunder_pump_synth thunder_pump_pffft *>&1 | Tee-Object -FilePath clang.log -Append
+          }
+          if ($LASTEXITCODE -ne 0) {
+            (Get-Content clang.log | Select-String -Pattern 'error:|error C[0-9]+|CMake Error|fatal error' | Select-Object -First 12) | ForEach-Object { Write-Output "::error::$($_.Line)" }
+            Get-Content clang.log -Tail 30 | ForEach-Object { Write-Output "::error::$_" }
+            exit 1
+          }
+          New-Item -ItemType Directory -Force prebuilt\dsp, prebuilt\pump | Out-Null
+          Copy-Item build-clang\engine\dsp\Release\*.lib prebuilt\dsp
+          Copy-Item build-clang\engine\pump\Release\*.lib prebuilt\pump
       - name: Configure
         shell: pwsh
         run: |
-          cmake -S . -B build -A x64 -DCMAKE_CONFIGURATION_TYPES=Release -DTHUNDER_BUILD_SHELLS=ON *>&1 | Tee-Object -FilePath configure.log
+          cmake -S . -B build -A x64 -DCMAKE_CONFIGURATION_TYPES=Release -DTHUNDER_BUILD_SHELLS=ON "-DTHUNDER_DSP_PREBUILT_DIR=$PWD\prebuilt\dsp" "-DTHUNDER_PUMP_PREBUILT_DIR=$PWD\prebuilt\pump" *>&1 | Tee-Object -FilePath configure.log
           if ($LASTEXITCODE -ne 0) {
             Get-Content configure.log -Tail 30 | ForEach-Object { Write-Output "::error::$_" }
             exit $LASTEXITCODE
@@ -165,6 +192,7 @@ jobs:
           name: windows-x64
           path: |
             build/app/Release/ThunderPerform.exe
+            build/app/Release/*.dll
             selftest.json
           retention-days: 30
 
@@ -172,7 +200,7 @@ jobs:
   macos:
     name: macOS (Metal)
     runs-on: macos-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
         with:
@@ -209,7 +237,10 @@ jobs:
           "./build/app/Thunder Perform.app/Contents/MacOS/Thunder Perform" --selftest --null-audio --report selftest.json
           cat selftest.json
       - name: Zip the app
-        run: ditto -c -k --sequesterRsrc --keepParent "build/app/Thunder Perform.app" "ThunderPerform-mac.zip"
+        run: |
+          codesign --force --deep --sign - "build/app/Thunder Perform.app"
+          codesign --verify --deep --strict "build/app/Thunder Perform.app"
+          ditto -c -k --sequesterRsrc --keepParent "build/app/Thunder Perform.app" "ThunderPerform-mac.zip"
       - uses: actions/upload-artifact@v4
         with:
           name: macos
@@ -233,7 +264,7 @@ jobs:
         with:
           submodules: recursive
       - name: Configure
-        run: cmake -S . -B build-tsan -DTP_TSAN=ON -DCMAKE_BUILD_TYPE=RelWithDebInfo
+        run: cmake -S . -B build-tsan -DTP_TSAN=ON -DTHUNDER_ENGINE_FULL=OFF -DCMAKE_BUILD_TYPE=RelWithDebInfo
       - name: Build the session threads test
         run: cmake --build build-tsan --target test_session_threads -j 4
       - name: Run it under ThreadSanitizer

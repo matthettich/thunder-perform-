@@ -28,6 +28,11 @@ tp_test(test_report)      # the --selftest JSON: escaped errors, and a report th
 tp_test(test_ui)          # the native window, built headlessly and driven like a finger would
 target_link_libraries(test_ui PRIVATE tp_ui)   # only the UI test needs Dear ImGui
 
+# Phase 6: the engine this build links has the effects and ...pump, and a song's track effects are heard (decision 50).
+if(THUNDER_ENGINE_FULL)
+  tp_test(test_engine_full)
+endif()
+
 # Phase 1: the session, with no host, device or window at all.
 tp_session_test(test_session)
 tp_session_test(test_transport)

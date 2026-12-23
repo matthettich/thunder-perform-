@@ -110,3 +110,6 @@ Later in this repo: a range of song rows, loop of N bars, stem faders.
 7. **Songs with tempo changes:** recommend **play at their own speed**, sync off, with a note.
 8. **Where the source song lives:** recommend **copy it into the set's media folder**; keep renders as a rebuildable cache.
 9. **First version:** recommend **one stereo file of the whole song**. Stems, row ranges and N bars later.
+
+**Matt's answers, 23 Dec 2026.** 1: yes. 2: yes; a PR that cannot change what Thunder Plus does may be merged without him, any
+other waits for his OK. 5: keep, listed. 3, 4 and 6 to 9: as recommended.

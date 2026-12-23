@@ -40,6 +40,17 @@ endif()
 include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/engine.cmake")
 tp_add_engine("${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_BINARY_DIR}/engine")
 
+# The engine's three chip cores are shared libraries (LGPL: replaceable, docs/IF-SOLD.md). Windows looks for a DLL beside the
+# program, so every program of this build gets them, as in the engine's own build (thunder-plus/native/CMakeLists.txt).
+if(WIN32)
+  function(add_executable name)
+    _add_executable(${ARGV})
+    add_dependencies(${name} nuked_opl3 nuked_opn2 nuked_opm)
+    add_custom_command(TARGET ${name} POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_if_different
+      $<TARGET_FILE:nuked_opl3> $<TARGET_FILE:nuked_opn2> $<TARGET_FILE:nuked_opm> $<TARGET_FILE_DIR:${name}> VERBATIM)
+  endfunction()
+endif()
+
 add_subdirectory(app)
 
 if(TP_BUILD_TESTS)
