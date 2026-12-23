@@ -1,6 +1,6 @@
 // See length.h. The engine's "song end" (render.h, thunder_render_song_end) is the START of the last step. The step's
-// own length is not part of its interface, but a sequencer that loops shows it: it starts the song again exactly where the
-// last step ends. So one sequencer that plays once counts the steps, and one that loops is stepped as often.
+// own length is not part of its interface, but a sequencer that loops shows it: it starts the song again exactly where
+// the last step ends. So one sequencer that plays once counts the steps, and one that loops is stepped as often.
 #include "length.h"
 
 #include <cmath>

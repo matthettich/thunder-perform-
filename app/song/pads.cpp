@@ -1,6 +1,6 @@
 // See pads.h. Each pad is rendered from a kit of its own, holding that one voice: given a kit of more than 16 voices
-// the engine's pad filler takes it for "a voice per track" and ignores which slots are synths (pad_filler.cpp, openKit).
-// Nothing a voice sounds like depends on its slot number, which is set here afterwards.
+// the engine's pad filler takes it for "a voice per track" and ignores which slots are synths (pad_filler.cpp,
+// openKit). Nothing a voice sounds like depends on its slot number, which is set here afterwards.
 #include "pads.h"
 
 #include <set>

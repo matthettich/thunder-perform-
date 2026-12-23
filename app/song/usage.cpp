@@ -56,8 +56,8 @@ Usage scanUsage(const thunder::Song& song) {
 }
 
 // The pads those instruments are on. Never the engine pad filler's guess (more than 16 voices: a voice per track): that
-// is a setting of the page on one machine, not of the song, and kits have had up to 256 slots without it for a long time.
-// Songs saved with 40 voices have instrument 0 on pad 0 (thunder-plus/sounds/ELECTRO.thunder).
+// is a setting of the page on one machine, not of the song, and kits have had up to 256 slots without it for a long
+// time. Songs saved with 40 voices have instrument 0 on pad 0 (thunder-plus/sounds/ELECTRO.thunder).
 std::set<int> usedPads(const thunder::Song& song, const Usage& use) {
   std::set<int> pads;
   for (int i : use.insts) pads.insert(song.insts[i].pad);
