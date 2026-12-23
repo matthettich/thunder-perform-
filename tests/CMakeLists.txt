@@ -55,6 +55,11 @@ add_executable(test_song_cache test_song_cache.cpp)
 target_link_libraries(test_song_cache PRIVATE tp_song)
 add_test(NAME test_song_cache COMMAND test_song_cache)
 
+# Phase 6, P5: a song as a clip on a pad (app/song/clip.h), rendered, saved in a set and launched offline.
+add_executable(test_song_clip test_song_clip.cpp)
+target_link_libraries(test_song_clip PRIVATE tp_song tp_perform Threads::Threads)
+add_test(NAME test_song_clip COMMAND test_song_clip)
+
 # Phase 1: the session, with no host, device or window at all.
 tp_session_test(test_session)
 tp_session_test(test_transport)

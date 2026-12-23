@@ -93,7 +93,7 @@ endif()
 tp_warnings(tp_session)
 
 # ---- The render cache and its worker: no engine, so the ThreadSanitizer build can run its queue test ----------
-add_library(tp_song_cache STATIC song/cache.cpp)
+add_library(tp_song_cache STATIC song/cache.cpp song/clip.cpp)
 target_include_directories(tp_song_cache PUBLIC song)
 target_link_libraries(tp_song_cache PUBLIC tp_session Threads::Threads)
 target_compile_features(tp_song_cache PUBLIC cxx_std_17)

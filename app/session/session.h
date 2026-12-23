@@ -99,6 +99,12 @@ struct Clip {
   bool sync = false;         // follow the set's tempo (by speed, so by pitch too: decision 36); needs `bpm`
   bool keepPitch = false;    // with `sync`: stretched to the tempo and not sped up to it (decision 38)
   bool loop = true;          // a playing clip restarts at its own length (decision 23); off: it plays once, to its end
+  // A Thunder Plus song as a clip (app/song/clip.h): `audio` is then a render of `song`.
+  std::string song;          // the project it is rendered from, stored as `audio` is; empty: an ordinary audio clip
+  std::string songKey;       // which render `audio` is (app/song/cache.h songKey)
+  std::vector<std::string> songNotes;   // what the render leaves out, in words for a musician
+  static constexpr size_t kMaxSongNotes = 256, kMaxSongNoteBytes = 400;   // the reader cuts to these
+  bool fromSong() const { return !song.empty(); }
 
   int64_t regionEnd() const { return end > 0 && end < frames ? end : frames; }
   int64_t regionFrames() const { return regionEnd() > start ? regionEnd() - start : 0; }

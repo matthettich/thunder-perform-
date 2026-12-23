@@ -24,6 +24,14 @@ std::string textOr(const json::Value* v, const std::string& fallback) { return v
 double numOr(const json::Value* v, double fallback) { return v ? v->num(fallback) : fallback; }
 bool flagOr(const json::Value* v, bool fallback) { return v ? v->flag(fallback) : fallback; }
 
+// At most `limit` bytes, never ending inside a UTF-8 character.
+std::string cutUtf8(const std::string& text, size_t limit) {
+  if (text.size() <= limit) return text;
+  size_t n = limit;
+  while (n > 0 && ((unsigned char)text[n] & 0xc0) == 0x80) n--;
+  return text.substr(0, n);
+}
+
 }  // namespace
 
 const char* quantizeName(Quantize q) {
@@ -485,6 +493,13 @@ std::string toJson(const Set& set) {
       }
       o.set("warp", std::move(marks));
     }
+    if (!c.song.empty()) o.set("song", json::Value::of(c.song));
+    if (!c.songKey.empty()) o.set("songKey", json::Value::of(c.songKey));
+    if (!c.songNotes.empty()) {
+      json::Value notes = json::Value::arrayOf();
+      for (const std::string& n : c.songNotes) notes.array.push_back(json::Value::of(n));
+      o.set("songNotes", std::move(notes));
+    }
     clips.array.push_back(std::move(o));
   }
   root.set("clips", std::move(clips));
@@ -638,6 +653,14 @@ bool fromJson(const std::string& text, Set* out, std::string* error) {
           if (c.warp[k].frame <= c.warp[k - 1].frame || !(c.warp[k].beat > c.warp[k - 1].beat))
             return bad("clip " + std::to_string(i) + ": the warp markers must rise in time and in beats");
         c.rewarp();
+      }
+      c.song = textOr(o.find("song"), "");
+      c.songKey = textOr(o.find("songKey"), "");
+      if (const json::Value* notes = o.find("songNotes"); notes && notes->isArray()) {
+        for (const json::Value& v : notes->array) {
+          if (c.songNotes.size() >= Clip::kMaxSongNotes) break;
+          if (v.isString()) c.songNotes.push_back(cutUtf8(v.string, Clip::kMaxSongNoteBytes));
+        }
       }
       set.clips.push_back(std::move(c));
     }

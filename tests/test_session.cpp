@@ -107,6 +107,30 @@ int main() {
   check(back.clips[0].loop && !back.clips[1].loop,
         "a clip's loop flag survives both ways (on by default, off when set)");
 
+  // ---- a clip made from a Thunder Plus song
+  {
+    for (const char* key : {"\"song\"", "\"songKey\"", "\"songNotes\""})
+      check(toJson(set).find(key) == std::string::npos, std::string("an audio clip writes no ") + key);
+    Set s = set;
+    s.clips[0].song = "media/tune.thunder";
+    s.clips[0].songKey = "0123456789abcdef0123456789abcdef";
+    s.clips[0].songNotes = {"Pad 01 is silent.", "A \"quoted\" note."};
+    Set r;
+    check(fromJson(toJson(s), &r, &error), "a song clip reads back " + error);
+    check(r.clips[0].fromSong() && !r.clips[1].fromSong(), "only the song clip is from a song");
+    check(r.clips[0].song == s.clips[0].song && r.clips[0].songKey == s.clips[0].songKey &&
+              r.clips[0].songNotes == s.clips[0].songNotes,
+          "the song, its key and its notes survive");
+    check(toJson(r) == toJson(s), "and are written back the same");
+
+    std::string wide(399, 'a');
+    for (int i = 0; i < 5; i++) wide += "\xc3\xa9";   // the 400th byte is the first of a two-byte letter
+    s.clips[0].songNotes.assign(300, wide);
+    check(fromJson(toJson(s), &r, &error), "long notes read " + error);
+    check(r.clips[0].songNotes.size() == 256, "at most 256 notes are kept");
+    check(r.clips[0].songNotes[0] == std::string(399, 'a'), "each cut to 400 bytes, on a whole character");
+  }
+
   // ---- a set written before the loop flag existed loads as a loop (decision 23: no migration needed)
   {
     Set old;
