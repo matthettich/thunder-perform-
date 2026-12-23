@@ -146,7 +146,7 @@ void testClean() {
   p.songMore = R"(,"tfx":[[{"type":"convolve","type_":10}]])";
   none(p, "a Song IR slot with no impulse response loaded");
   p = Project();
-  p.row = "[-1,-1,-1,-1,-1,-1,46,1,-1,-1,-1,-1]";
+  p.row = "[-1,-1,-1,-1,-1,-1,41,1,-1,-1,-1,-1]";
   none(p, "MUT on a row with no note");
 }
 
@@ -197,13 +197,13 @@ void testPatterns() {
   only(p, "chop", "Instrument 00");
 
   p = Project();
-  p.row = "[60,-1,-1,-1,-1,0,46,1,-1,-1,-1,-1]";  // MUT
+  p.row = "[60,-1,-1,-1,-1,0,41,1,-1,-1,-1,-1]";  // MUT
   only(p, "mut-gen", "Track 01");
-  p.row = "[60,-1,-1,-1,-1,0,-1,-1,-1,-1,47,1]";  // GEN, third command column
+  p.row = "[60,-1,-1,-1,-1,0,-1,-1,-1,-1,42,1]";  // GEN, third command column
   only(p, "mut-gen", "Track 01");
-  p.row = "[60,-1,-1,-1,-1,0,49,17,-1,-1,-1,-1]";  // FXS
+  p.row = "[60,-1,-1,-1,-1,0,44,17,-1,-1,-1,-1]";  // FXS
   only(p, "fx-command", "Track 01");
-  p.row = "[60,-1,-1,-1,-1,0,-1,-1,50,128,-1,-1]";  // FXV
+  p.row = "[60,-1,-1,-1,-1,0,-1,-1,45,128,-1,-1]";  // FXV
   only(p, "fx-command", "Track 01");
   p.row = "[60,-1,-1,-1,-1,0,19,90,-1,-1,-1,-1]";  // TPO 90
   only(p, "tempo", "tempo");

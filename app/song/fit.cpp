@@ -5,102 +5,25 @@
 #include <algorithm>
 #include <cstdio>
 #include <memory>
-#include <set>
 
 #include "rt/json.h"
 #include "song/song.h"
 #include "songfit.h"
 #include "thunder/live.h"
+#include "usage.h"
 
 namespace tp {
 namespace {
 
 using thunder::Json;
 
-// Phrase columns and command numbers: seq/seq.cpp:46 (IC, FX0) and :50 (enum Fxc); index.html:21838 (FXC).
-constexpr int kNoteCols = 4, kInstCol = 5, kNoteLimit = 120;
-constexpr int kCmdIns = 7, kCmdTpo = 19, kCmdMut = 46, kCmdGen = 47, kCmdFxs = 49, kCmdFxv = 50;
-
-// What the arrangement really plays.
-struct Usage {
-  std::set<int> insts;            // instruments with at least one note
-  std::set<int> variationTracks;  // tracks with MUT or GEN on a note
-  std::set<int> fxTracks;         // tracks (kSongNT: the master) that move an effect setting
-  bool tempo = false;
-};
-
-bool chops(const thunder::SongInst& inst) { return inst.slc > 1 || inst.sync != 0; }
-
-void scanRow(const thunder::Song& song, const int16_t* row, int track, int* inst, Usage* use) {
-  if (row[kInstCol] >= 0) *inst = std::min<int>(row[kInstCol], thunder::kNI - 1);
-  bool variation = false;
-  for (int k = thunder::kFX0; k < thunder::kRW; k += 2) {
-    const int cmd = row[k], val = std::max<int>(row[k + 1], 0);
-    if (cmd == kCmdIns) *inst = std::min(val, thunder::kNI - 1);
-    if (cmd == kCmdMut || cmd == kCmdGen) variation = true;
-    if (cmd == kCmdFxs || cmd == kCmdFxv) use->fxTracks.insert(track);
-    if (cmd == kCmdTpo && val >= 40) use->tempo = true;   // seq/seq.cpp:966
-  }
-  bool note = false;
-  for (int n = 0; n < kNoteCols; n++) note = note || (row[n] >= 0 && row[n] < kNoteLimit);
-  if (!note || track >= thunder::kSongNT) return;
-  use->insts.insert(*inst);
-  // A sliced or synced instrument ignores MUT and GEN in Thunder Plus too (render/players.cpp:77).
-  if (variation && !chops(song.insts[*inst])) use->variationTracks.insert(track);
-}
-
-void scanChain(const thunder::Song& song, const int16_t* chain, int track, int* inst, Usage* use) {
-  for (int c = 0; c < thunder::kChainRows; c++) {
-    const int id = chain[c * 2];
-    const int16_t* phrase = song.phrase(id);
-    if (!phrase) continue;
-    const int rows = std::min<int>(thunder::kPhraseRows, song.plen[static_cast<size_t>(id)]);
-    for (int r = 0; r < rows; r++) scanRow(song, phrase + r * thunder::kRW, track, inst, use);
-  }
-}
-
-// Track by track in playing order, so a note without an instrument number gets the one before it.
-Usage scan(const thunder::Song& song) {
-  Usage use;
-  for (int track = 0; track < thunder::kSongCols; track++) {
-    int inst = 0;
-    for (int row = 0; row < thunder::kSongRows; row++) {
-      const int16_t* chain = song.chain(song.cell(row, track));
-      if (chain) scanChain(song, chain, track, &inst, &use);
-    }
-  }
-  return use;
-}
-
-// The pads those instruments are on. Never the engine pad filler's guess (more than 16 voices: a voice per track): that is
-// a setting of the page on one machine, not of the song, and kits have had up to 256 slots without it for a long time.
-// Songs saved with 40 voices have instrument 0 on pad 0 (thunder-plus/sounds/ELECTRO.thunder).
-std::set<int> usedPads(const thunder::Song& song, const Usage& use) {
-  std::set<int> pads;
-  for (int i : use.insts) pads.insert(song.insts[i].pad);
-  return pads;
-}
-
-// ---- Names, as the Thunder Plus page writes them: pads and instruments in hex from 00, tracks in decimal from 01 ---
-
-std::string hex2(int v) {
-  char b[8];
-  std::snprintf(b, sizeof b, "%02X", static_cast<unsigned>(v) & 255u);
-  return b;
-}
+// ---- Tracks in decimal from 01, as the page writes them (pads and instruments: usage.h) ---
 
 std::string trackName(int track) {
   if (track >= thunder::kSongNT) return "The master track";
   char b[24];
   std::snprintf(b, sizeof b, "Track %02d", track + 1);
   return b;
-}
-
-std::string padName(Json voices, int pad) {
-  std::string out = "Pad " + hex2(pad);
-  const std::string_view name = voices.at(static_cast<size_t>(pad)).str("name");
-  if (!name.empty()) out += " (" + std::string(name.substr(0, 40)) + ")";
-  return out;
 }
 
 // songFit's "(track 3 effect 2 and 1 more)" or "(master effect 1)".
@@ -288,7 +211,7 @@ void check(const SongFile& file, const FitOptions& options, FitReport* report) {
   }
   thunder::JsonDoc kit;
   const Json voices = !file.kit.empty() && kit.parse(file.kit) ? kit.root().arr("voices") : Json();
-  const Usage use = scan(*song);
+  const Usage use = scanUsage(*song);
   const std::set<int> pads = usedPads(*song, use);
   report->tempoChanges = use.tempo;
   // Songs from before version 2 number their commands differently and the engine does not convert them (song/song.h).

@@ -92,12 +92,13 @@ if(WIN32)   # the shell includes <windows.h>, whose min / max macros break std::
 endif()
 tp_warnings(tp_session)
 
-# ---- The song reader: a Thunder Plus project, and what a render of it would miss (phase 6) ------------------------
+# ---- The song reader and render: a Thunder Plus project, what a render of it misses, and the render (phase 6) -----
 # The engine's pad filler and fit check are compiled in place from its Android shell, as its desktop build does
 # (thunder-plus/native/desktop/CMakeLists.txt), and use the core's private headers. Neither leaves this library.
 set(TP_ENGINE_SHELL "${CMAKE_CURRENT_SOURCE_DIR}/../thunder-plus/native/android/app/src/main/cpp")
 set(TP_ENGINE_SHELL_SOURCES "${TP_ENGINE_SHELL}/pad_filler.cpp" "${TP_ENGINE_SHELL}/songfit.cpp")
-add_library(tp_song STATIC song/songfile.cpp song/fit.cpp ${TP_ENGINE_SHELL_SOURCES})
+add_library(tp_song STATIC song/songfile.cpp song/fit.cpp song/usage.cpp song/length.cpp song/pads.cpp
+  song/wavfile.cpp song/render.cpp ${TP_ENGINE_SHELL_SOURCES})
 target_include_directories(tp_song PUBLIC song)
 target_include_directories(tp_song SYSTEM PRIVATE
   "${TP_ENGINE_SHELL}" "${CMAKE_CURRENT_SOURCE_DIR}/../thunder-plus/native/core/src")
@@ -184,6 +185,10 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   # A developer tool: the mixer's CPU cost with eight tracks playing, offline (the figures in docs/DECISIONS.md).
   add_executable(thunder_perform_bench dev/bench_mixer.cpp)
   target_link_libraries(thunder_perform_bench PRIVATE tp_perform)
+
+  # A developer tool: renders a Thunder Plus project to a WAV (app/song/render.h).
+  add_executable(thunder_perform_song dev/render_song.cpp)
+  target_link_libraries(thunder_perform_song PRIVATE tp_song)
 endif()
 
 # ---- Windows: Win32 + Direct3D 11 ------------------------------------------------------------------------------
