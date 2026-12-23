@@ -160,6 +160,10 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   # the engine commit from tp_host, like every shell, not from strings in the tool.
   add_executable(thunder_perform_shot dev/render_ui.cpp)
   target_link_libraries(thunder_perform_shot PRIVATE tp_ui)
+
+  # A developer tool: the mixer's CPU cost with eight tracks playing, offline (the figures in docs/DECISIONS.md).
+  add_executable(thunder_perform_bench dev/bench_mixer.cpp)
+  target_link_libraries(thunder_perform_bench PRIVATE tp_perform)
 endif()
 
 # ---- Windows: Win32 + Direct3D 11 ------------------------------------------------------------------------------

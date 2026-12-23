@@ -799,8 +799,10 @@ knob moves its **dry / wet**: at flat they are fully dry and the sound passes un
   through a ring of their own, from the window's frame (`EnginePads::followEq`), at most 16 a block; what does not fit
   goes with the next frame.
 - **Cost.** A track that plays pays for its filters; a silent one sleeps after a second. Eight playing tracks: about 30 %
-  of one core here with the engine as pinned, about 6 % with matthettich/thunder-plus#984 (same output, waiting for
-  Matt's OK). Move the pin when that is merged: the phone needs it.
+  of one core here before matthettich/thunder-plus#984, about 7 % with it (same output). The pin has it since
+  22 December 2026 (`6b309ff2`). Measured again with `thunder_perform_bench`, engine and launcher together, on another
+  machine: flat 28.4 % before and 9.5 % after, EQ and filter 31.5 and 11.5 %, with delay and reverb 32.2 and 11.6 %, all eight
+  filters swept 32.1 and 15.2 %. The phone itself has not been measured.
 - **The two slots after these** are the track's delay and reverb (decision 43).
 
 ## 40. Beat repeat is the launcher's, held down, and the clip goes on under it
