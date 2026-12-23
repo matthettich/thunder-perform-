@@ -968,3 +968,17 @@ The engine's fit check and pad filler are compiled in place into `tp_song`; thei
 - **An instrument says which pad plays,** in a kit of any size. The engine's pad filler takes more than 16 voices for "a voice
   per track"; that setting is not in the file, and with it `ELECTRO`'s kick would play pad 08.
 - **Not seen yet:** scenes, macros and LFOs that move an effect's settings, and muted tracks (counted as played).
+
+## 52. A song renders to one loop, exactly as long as its steps
+
+**Decision.** `app/song/render` writes one stereo float WAV of the whole song. Its length comes from the engine's own sequencer:
+one that plays once counts the steps, one that loops says where the last step ends (the engine's reported end is where it starts).
+
+- **The tail is folded onto the start** (8 s at most), so the loop has no gap in its reverbs (Matt, 23 Dec 2026).
+- **Each pad is rendered from a kit holding only that voice,** which avoids the pad filler's voice-per-track guess (decision 51).
+- **The same song gives the same file:** a fixed seed. Nothing is normalised; a peak above full scale is reported.
+- **A pad that fails is a warning,** never a failed render. A song with tempo changes has no beat count.
+- **A song over 20 minutes is cut** there, with no tail and no beat count.
+- **Known:** a held note of a live engine (bass, voice, acid) is let go at the start of the last step, not at its end
+  (`thunder-plus/native/core/src/render/render.cpp:162`), so it can dip there in a loop. That needs an engine PR.
+- **Measured on two desktop cores:** `ELECTRO` (103 s) in about 30 s. The Fold's time is not known yet.
