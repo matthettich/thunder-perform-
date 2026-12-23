@@ -19,6 +19,8 @@ frame it was launched on, and the mixer band changes what is heard. **Start from
 | 7 | Live Thunder Plus clips | 0% | |
 | 8 | Ableton Link, sample browser, soak tests, alpha | 0% | |
 
+**The window** was redrawn in Thunder Plus's own cells (decision 48, `GUI-AUDIT.md`), and the set the app opens with has sounds.
+
 ## What comes next, in order
 
 1. **Phase 1, last step:** the grid under real fingers on the Fold (two pads at once: only possible since decision 41, untested on a device), IMPORT and OPEN included.
@@ -55,6 +57,7 @@ The rolling Android build, from the last green push:
 - Never edit the open set in place: change a copy and give it to `Perform::editSet` (it goes on playing) or `setSet` (a
   new set: the audio restarts). In the window, everything goes through `Ui::edit`.
 - A clip's index is its identity while the set plays: an edit never renumbers clips (`Perform::freeClip` picks one).
+- The grid shows as many tracks and scenes as fit; the corner cells turn the page. A box (`Ui::cellBox`, `mixBox`) of a track that is not on the page is not valid.
 - With MIDI on, no control acts: a press picks it. A mapped knob does nothing until it has met its fader (PICKUP).
 - The Android CMake root lists `app/` sources by hand: add new files there too.
 - The engine's command ring has one producer, the audio thread. The UI thread never sends the engine a command.

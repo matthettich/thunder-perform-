@@ -67,6 +67,7 @@ add_library(tp_session STATIC
   session/vendor/vorbis_impl.c
   session/tempo.cpp
   session/stretch.cpp
+  session/demo.cpp
   session/midi.cpp)
 target_include_directories(tp_session PUBLIC session)
 # stb_vorbis.c is the engine's prepared copy: its folder only, no link to the engine (session/vendor/vorbis_config.h).

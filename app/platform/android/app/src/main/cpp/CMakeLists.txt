@@ -43,6 +43,7 @@ add_library(thunderperform SHARED
   saf.cpp
   "${REPO}/app/midi/midi_android.cpp"
   "${REPO}/app/session/midi.cpp"
+  "${REPO}/app/session/demo.cpp"
   "${REPO}/app/ui/ui.cpp"
   "${REPO}/app/perform/perform.cpp"
   "${REPO}/app/perform/live_pads.cpp"

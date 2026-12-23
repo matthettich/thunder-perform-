@@ -143,6 +143,8 @@ int main(int argc, char** argv) {
   bool playing = false;
   bool cue = false;
   bool midi = false;
+  bool setPanel = false;
+  std::string home;   // the app's own folder
   double zoom = 0.0;
   bool asked = false;
   int page = 0;   // the mixer band on its EQ page (1) or its FX page (2)
@@ -158,6 +160,8 @@ int main(int argc, char** argv) {
     else if (a == "--fx") page = 2;
     else if (a == "--sends") page = 3;
     else if (a == "--cue") cue = true;
+    else if (a == "--set-panel") setPanel = true;
+    else if (a == "--home" && i + 1 < argc) home = argv[++i];
     else if (a == "--midi") midi = true;   // MIDI on, with a few things mapped and one picked
     else if (a == "--warp" && i + 1 < argc) zoom = std::atof(argv[++i]);   // with --import: warped, and the wave this much closer
     else if (a == "--import" && i + 1 < argc) import = argv[++i];   // into the second scene's first pad, with EDIT on
@@ -198,6 +202,8 @@ int main(int argc, char** argv) {
     if (!ui.importSelected(import, &why)) std::fprintf(stderr, "no import: %s\n", why.c_str());
     ui.setEditing(true);
   }
+  if (!home.empty()) ui.setProfileFolder(home);
+  ui.showSet(setPanel);
   ui.setMixPage(page);
   ui.setCueing(cue);
   ui.start();

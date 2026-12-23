@@ -205,6 +205,8 @@ class Ui {
   Box cueOutBox(int which) const { return which >= 0 && which < 3 ? cueOutBox_[which] : Box(); }   // off, split, 3 / 4
   Box editBox() const { return editBox_; }   // the grid's EDIT button
   void setMixPage(int page) { mixPage_ = page; }
+  void showSet(bool on) { setPanel_ = on; }   // the panel's SET tab: the file, the grid's size, the test tone, the log
+  Box panelTab(int which) const { return which >= 0 && which < 2 ? panelTab_[which] : Box(); }   // CLIP, SET
   void setEditing(bool on) { editing_ = on; }   // the EDIT button
   void select(int track, int scene) { selectedTrack_ = track; selectedScene_ = scene; }   // as a pad press picks it
   Box waveBox() const { return waveBox_; }   // the wave EDIT shows; an edge is dragged on it
@@ -242,6 +244,7 @@ class Ui {
   void handleLine(const std::string& line);
   void note(const std::string& text);
   std::string send(const std::string& command);
+  std::string lastNews() const;
   void notePads();   // what the audio thread decided since the last frame, into the log
 
   // The grid's own layout, recorded by frame() and read by cellBox(): the top-left pad's origin plus the step between
@@ -293,6 +296,7 @@ class Ui {
   bool midiSlower_ = false, midiFaster_ = false;
   bool slower_ = false, faster_ = false;          // the window's own nudge buttons
   Box midiBox_, midiModeBox_, playBox_, tapBox_, nudgeBox_[2];
+  void addDemo();
   std::string midiMapPath() const;
   void readMidi();
   void letGoMidi();
@@ -361,7 +365,14 @@ class Ui {
   Box editBox_, loopBox_;
   bool cueing_ = false;
   Box cueBox_, cueOutBox_[3];
-  float panelH_ = 0.0f;          // the clip panel's height, kept while the cue's takes its place
+  // The window's parts, from the top (decision 48).
+  void topBar(const ImVec2& origin, float width, float height, bool mapping);
+  void gridAndMixer(const ImVec2& origin, float width, float mixY, float mixRowH, float mixBtnH, bool mixer);
+  void clipPanel(const ImVec2& at, float width, float cellH);
+  void setPanel(const ImVec2& at, float width, float cellH, float bottom);
+  bool setPanel_ = false;        // the panel is about the set, not about a clip
+  Box panelTab_[2];
+  int firstTrack_ = 0, firstScene_ = 0, shownTracks_ = 1, shownScenes_ = 1;   // the page of the grid that is drawn
   void cuePad(int track, int scene);
   void cuePanel(float width);
   Box saveBox_;                  // the footer's SAVE button, as of the last frame()

@@ -909,3 +909,21 @@ and that moves it from then on. The map is `Set::midi`, so SAVE keeps it. STORE 
 
 **Not yet:** on Windows a controller waits while a file dialog is open or the window is dragged. A device taken out and put
 back within a second is not noticed there. No lights on the controller, no 14-bit controllers other than pitch bend.
+
+## 48. The window is laid out from its edges in, in Thunder Plus's cells
+
+**Decision.** One bar on top (two rows on a phone), one panel and one line of news at the bottom, the mixer above them, and
+the grid takes all that is left. Nothing is below the window's edge at any size `test_ui` tries, from 344 x 882 to 1920 x 1080.
+The audit that led to this is `GUI-AUDIT.md`.
+
+- **Cells.** A hairline box with a small label over a bold value, on ink when it is on: Thunder Plus's transport bar. ImGui
+  still does the pressing (`cellButton`, `dragCell`, `drawFader` draw over ordinary widgets), so keys, typing and tests work.
+- **What is played is big; what is set up is behind a tab.** The panel is about the picked CLIP or the SET: its file, the
+  grid's size, the test tone and the log. MIDI and CUE take it while they are on.
+- **More tracks or scenes than fit are pages,** turned at the grid's corners, never smaller than a finger. The wheel moves
+  the scenes. A controller reaches every pad, on the page or not.
+- **A phone on its side** has the grid and the mixer; EDIT, CUE and MIDI put the panel in the mixer's place.
+- **Values are musical:** dB, percent, L / R; not the engine's 0 .. 255. A double click resets any fader, as in Thunder Plus.
+- **The first set makes a sound.** Twelve one-bar loops are written into the app's folder (`demo/`, made by `demo.cpp`, no
+  sample of anybody's) and put on the starter set's pads, with the crossfader in the middle. A clip with no file is hatched and
+  says so. A set that was changed is never touched.

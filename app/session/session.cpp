@@ -240,10 +240,10 @@ Set starterSet() {
     const char* clips[3];
   };
   static const Row rows[4] = {
-      {"DRUMS", "#ffb020", {"Intro Beat", "Four Floor", "Break"}},
-      {"BASS", "#4ade80", {"Sub Intro", "Rolling Bass", "Bass Drop"}},
-      {"KEYS", "#60a5fa", {"Pad Swell", "Stabs", "Chord Wash"}},
-      {"VOX", "#f472b6", {"Vox Chop", "Hook", "Vox Out"}},
+      {"DRUMS", "#2f8fd0", {"Intro Beat", "Four Floor", "Break"}},
+      {"BASS", "#1f9e5a", {"Sub Intro", "Rolling Bass", "Bass Drop"}},
+      {"KEYS", "#d9a514", {"Pad Swell", "Stabs", "Chord Wash"}},
+      {"VOX", "#a8246c", {"Vox Chop", "Hook", "Vox Out"}},
   };
   static const char* const scenes[4] = {"INTRO", "GROOVE", "BREAK", "OUTRO"};
 
