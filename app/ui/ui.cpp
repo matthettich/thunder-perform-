@@ -1200,14 +1200,14 @@ void Ui::frame() {
       const float left = origin.x + labelW + gap;
 
       // The band's three pages, one tab a row.
-      static const char* const kTabs[3] = {"MIX", "EQ", "FX"};
+      const char* const kTabs[3] = {"MIX", "EQ", mixPage_ == 2 ? "FX 1" : mixPage_ == 3 ? "FX 2" : "FX"};
       static const char* const kTabHelp[3] = {"volume, pan, mute, solo and crossfader side", "low, mid, high and a filter",
-                                              "beat repeat, for as long as it is held"};
+                                              "beat repeat; press again for delay and reverb"};
       const float tabY[3] = {volY, panY, btnY};
       ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(S(2), S(2)));
       for (int i = 0; i < 3; i++) {
         ImGui::SetCursorScreenPos(ImVec2(origin.x, tabY[i]));
-        if (stateButton(kTabs[i], mixPage_ == i, kInk, kInverse, ImVec2(labelW, i == 2 ? mixBtnH : mixRowH))) mixPage_ = i;
+        if (stateButton((std::string(kTabs[i]) + "##tab" + std::to_string(i)).c_str(), std::min(mixPage_, 2) == i, kInk, kInverse, ImVec2(labelW, i == 2 ? mixBtnH : mixRowH))) pressTab(i);
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", kTabHelp[i]);
         mixBox_[(int)MixControl::Page][i] = rectOf(ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
       }
@@ -1244,6 +1244,32 @@ void Ui::frame() {
             const ImVec2 size = gFont->CalcTextSizeA(bodySize, FLT_MAX, 0.0f, label);
             dl->AddText(gFont, bodySize, ImVec2((a.x + b.x - size.x) * 0.5f, (a.y + b.y - size.y) * 0.5f), kInk, label);
           }
+          ImGui::PopID();
+          continue;
+        }
+
+        if (mixPage_ == 3) {
+          // Delay and reverb: how much of each is added. Under them the delay's time, in the set's own beats.
+          for (int k = 0; k < 2; k++) {
+            ImGui::PushID(k);
+            int v = mix.send(t, k);
+            ImGui::SetCursorScreenPos(ImVec2(x, k == 0 ? volY : panY));
+            ImGui::SetNextItemWidth(cellW);
+            if (ImGui::SliderInt("##send", &v, 0, 255, "")) mix.setSend(t, k, v);
+            if (ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(0)) mix.setSend(t, k, 0);
+            const ImVec2 a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax();
+            mixBox_[(int)MixControl::Delay + k][(size_t)t] = rectOf(a, b);
+            const char* const label = k == 0 ? "DLY" : "REV";
+            const float w = gFont->CalcTextSizeA(smallSize, FLT_MAX, 0.0f, label).x;
+            // At the end the knob is not at, so it never covers it.
+            dl->AddText(gFont, smallSize, ImVec2(v < 128 ? b.x - S(5) - w : a.x + S(5), (a.y + b.y - smallSize) * 0.5f), kMuted, label);
+            ImGui::PopID();
+          }
+          static const char* const kEchoNames[4] = {"1/4", "1/8.", "1/8", "1/16"};
+          ImGui::SetCursorScreenPos(ImVec2(x, btnY));
+          if (stateButton(kEchoNames[mix.echo(t)], false, kInk, kInk, ImVec2(cellW, mixBtnH))) mix.setEcho(t, (mix.echo(t) + 1) % 4);
+          if (ImGui::IsItemHovered()) ImGui::SetTooltip("the delay's time");
+          mixBox_[(int)MixControl::Echo][(size_t)t] = rectOf(ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
           ImGui::PopID();
           continue;
         }
@@ -1638,6 +1664,12 @@ Ui::CellBox Ui::cellBox(int track, int scene) const {
   return box;
 }
 
+void Ui::pressTab(int tab) {
+  // The FX tab has two pages: a press opens the one it had last, another press the other.
+  if (tab == 2 && mixPage_ >= 2) fxPage_ = mixPage_ == 2 ? 3 : 2;
+  mixPage_ = tab == 2 ? fxPage_ : tab;
+}
+
 void Ui::setCueing(bool on) {
   if (cueing_ == on) return;
   cueing_ = on;
@@ -1724,6 +1756,8 @@ void Ui::slide(const Finger& f, float x, float y) {
   switch (f.control) {
     case MixControl::Volume: mix.setVolume(f.track, (int)std::lround(across * 255.0)); break;
     case MixControl::Pan: mix.setPan(f.track, (int)std::lround(across * 255.0)); break;
+    case MixControl::Delay:
+    case MixControl::Reverb: mix.setSend(f.track, (int)f.control - (int)MixControl::Delay, (int)std::lround(across * 255.0)); break;
     case MixControl::Crossfader: mix.setCrossfader(across); break;
     case MixControl::Low:
     case MixControl::Mid:
@@ -1795,8 +1829,9 @@ void Ui::finger(int id, Touch what, float x, float y) {
       return;
     }
     if (mixBox(t, MixControl::Mute).contains(at)) return perform_.mixer().setMute(t, !perform_.mixer().mute(t));
+    if (mixBox(t, MixControl::Echo).contains(at)) return perform_.mixer().setEcho(t, (perform_.mixer().echo(t) + 1) % 4);
     if (mixBox(t, MixControl::Solo).contains(at)) return perform_.mixer().setSolo(t, !perform_.mixer().solo(t));
-    for (MixControl c : {MixControl::Volume, MixControl::Pan, MixControl::Low, MixControl::Mid, MixControl::High, MixControl::Filter, MixControl::Crossfader}) {
+    for (MixControl c : {MixControl::Volume, MixControl::Pan, MixControl::Low, MixControl::Mid, MixControl::High, MixControl::Filter, MixControl::Delay, MixControl::Reverb, MixControl::Crossfader}) {
       if (!mixBox(t, c).contains(at)) continue;
       f->track = t;
       f->slider = true;
@@ -1810,7 +1845,7 @@ void Ui::finger(int id, Touch what, float x, float y) {
     if (rectOf(ImVec2(sceneX_, top), ImVec2(sceneX_ + sceneW_, top + padH_)).contains(at)) return (void)perform_.launchScene(s);
   }
   for (int i = 0; i < 3; i++)
-    if (mixBox(i, MixControl::Page).contains(at)) mixPage_ = i;
+    if (mixBox(i, MixControl::Page).contains(at)) return pressTab(i);
   if (cueBox_.contains(at)) setCueing(!cueing_);
 }
 

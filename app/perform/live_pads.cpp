@@ -125,17 +125,19 @@ bool EnginePads::open(int sampleRate, std::string* error) {
   snapMixer_.store(true, std::memory_order_release);
   live_ = made;
   rate_ = rate;
-  // Every track gets the same six slots, once, while nobody else sends the engine commands yet: a plan goes through the
+  // Every track gets the same eight slots, once, while nobody else sends the engine commands yet: a plan goes through the
   // command ring, whose one producer is the audio thread from the next line on. All dry: until a knob moves they pass the
   // sound untouched, sample for sample.
   static const char slots[] =
       "[{\"type\":\"filter\",\"mix\":0},{\"type\":\"filter\",\"mix\":0},{\"type\":\"filter\",\"mix\":0},"
-      "{\"type\":\"filter\",\"mix\":0},{\"type\":\"filter\",\"mix\":0},{\"type\":\"filter\",\"mix\":0}]";
+      "{\"type\":\"filter\",\"mix\":0},{\"type\":\"filter\",\"mix\":0},{\"type\":\"filter\",\"mix\":0},"
+      "{\"type\":\"sdelay\",\"mix\":0},{\"type\":\"lverb\",\"mix\":0}]";
   hasEq_ = true;
   for (int t = 0; t < session::kMaxTracks; t++) {
     hasEq_ = hasEq_ && thunder_live_fx_plan(made, t, (const uint8_t*)slots, sizeof slots - 1, 120.0) == THUNDER_LIVE_OK &&
              thunder_live_fx_commit(made, t, THUNDER_LIVE_NOW) == THUNDER_LIVE_OK;
-    for (int k = 0; k < 4; k++) {
+    echoSecs_[t] = 0.0;
+    for (int k = 0; k < kKnobs; k++) {
       eqNow_[t][k] = k < 3 ? 1.0f : 0.0f;
       eqSent_[t][k] = true;   // flat is what the plan says already
     }
@@ -303,7 +305,7 @@ bool EnginePads::takeStretched(const std::function<void(int)>& ready) {
   return more;
 }
 
-void EnginePads::followEq() {
+void EnginePads::followEq(double bpm) {
   if (!live_ || !hasEq_ || !mixer_) return;
   // One engine filter module: mode (0 low-pass, 1 high-pass, 3 notch), slope (0: 12 dB, 1: 24), cutoff, resonance, how much.
   auto send = [&](int track, int slot, double mode, double slope, double hz, double res, double mix) {
@@ -312,9 +314,16 @@ void EnginePads::followEq() {
   };
   const int tracks = std::min(mixer_->trackCount(), (int)session::kMaxTracks);
   for (int t = 0; t < tracks; t++) {
-    for (int k = 0; k < 4; k++) {
-      const float knob = k < 3 ? (float)mixer_->eq(t, k) / 255.0f : (float)mixer_->filter(t) / 1000.0f;
-      const float want = k < 3 ? knob * knob : knob;
+    for (int k = 0; k < kKnobs; k++) {
+      const float knob = k < 3 ? (float)mixer_->eq(t, k) / 255.0f : k == 3 ? (float)mixer_->filter(t) / 1000.0f
+                                                                            : (float)mixer_->send(t, k - 4) / 255.0f;
+      const float want = k == 3 ? knob : knob * knob;
+      if (k == 4 && bpm > 0.0) {   // the delay's longest is 2 s: a longer step is halved, so it stays on the grid
+        double secs = session::kEchoBeats[mixer_->echo(t)] * 60.0 / bpm;
+        while (secs > 2.0) secs *= 0.5;
+        if (secs != echoSecs_[t] && (want > 0.0f || eqNow_[t][k] > 0.0f)) eqSent_[t][k] = false;
+        echoSecs_[t] = secs;
+      }
       float& now = eqNow_[t][k];
       if (want == now && eqSent_[t][k]) continue;
       // Half of the way each frame, so a kill is a few short steps and not one click.
@@ -329,6 +338,15 @@ void EnginePads::followEq() {
         const double mix = 1.0 - std::sqrt((double)now);
         for (int i = 0; i < 2; i++)
           ok = send(t, (k == 0 ? 0 : 2) + i, k == 0 ? 1.0 : 0.0, 0.0, k == 0 ? kLowHz : kHighHz, 0.0, mix) && ok;
+      } else if (k >= 4) {
+        // Up to half wet the delay leaves the dry sound as it is and is added to it: a send, on the track itself. The
+        // reverb's own law takes a little of the dry away (2.4 dB at the top here). Both are after the EQ and before the
+        // fader, and ring on when the clip stops.
+        const double mix = (k == 4 ? 0.5 : 0.45) * (double)now;
+        const double delay[8] = {0.0, 0.0, echoSecs_[t], 0.5, 1.0, 180.0, 6000.0, mix};   // time, feedback, ping-pong, its own cuts
+        const double reverb[5] = {0.6, 0.6, 0.5, 0.02, mix};                              // size, decay, tone, pre-delay
+        ok = thunder_live_fx_values(live_, t, k == 4 ? 6 : 7, THUNDER_LIVE_FXV_MOD, k == 4 ? delay : reverb, k == 4 ? 8 : 5,
+                                    THUNDER_LIVE_NOW) == THUNDER_LIVE_OK;
       } else {
         const double f = std::fabs((double)now);
         const double hz = now < 0.0f ? 20000.0 * std::pow(80.0 / 20000.0, f) : 20.0 * std::pow(8000.0 / 20.0, f);

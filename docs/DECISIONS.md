@@ -802,8 +802,7 @@ knob moves its **dry / wet**: at flat they are fully dry and the sound passes un
 - **Cost.** A track that plays pays for its filters; a silent one sleeps after a second. Eight playing tracks: about 30 %
   of one core here with the engine as pinned, about 6 % with matthettich/thunder-plus#984 (same output, waiting for
   Matt's OK). Move the pin when that is merged: the phone needs it.
-- **Two slots a track are left** for effects held down with a finger. The engine's delay and reverbs cost far more than a
-  filter even when dry, so they should not sit on every track.
+- **The two slots after these** are the track's delay and reverb (decision 43).
 
 ## 40. Beat repeat is the launcher's, held down, and the clip goes on under it
 
@@ -842,3 +841,18 @@ pair of its own in the host's callback, and `routeOutputs` puts the pair where `
 - **Desktops open every output the device has;** the mix stays on 1 / 2 and the rest are silent. Android opens stereo:
   a USB interface's 3 / 4 on the phone is not reached yet.
 - The output choice is not in the set: it belongs to the machine. A stretched clip is made for the tempo at the press.
+
+## 43. Delay and reverb are on every track, not on a shared bus
+
+**Decision.** Slots 7 and 8 of every track are the engine's `sdelay` and `lverb`, with one amount each and the delay's
+time in the set's beats (1/4, dotted 1/8, 1/8, 1/16). They sit on the FX tab's second page.
+
+- **No shared bus:** the engine's buses live inside its chains, which only play with a song. Sends of our own would need
+  the tracks apart, and the engine gives one stereo output.
+- **It is cheap enough.** Measured here, eight playing tracks: 6.4 % of a core with the EQ alone, 8.9 % with both (with
+  matthettich/thunder-plus#984; 26.8 % and 30.4 % as pinned). `plate` costs about 1.5 % a track and `bbd` 4 %, so not those.
+- **It acts like a send:** the delay never lowers the dry sound; the reverb takes 2.4 dB of it at the top. At zero both
+  pass the sound as it is. They ring on after a clip stops.
+- **What it is not:** they come before the fader, so a fader or MUTE pulled down takes the tail too. To throw an echo and
+  leave it ringing, stop the clip.
+- A step longer than the delay's 2 s (a 1/4 below 30 BPM) is halved.

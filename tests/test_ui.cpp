@@ -541,6 +541,25 @@ int main() {
           imp.finger(3, T::Up, 0.0f, 0.0f);
           imp.finger(4, T::Up, 0.0f, 0.0f);
           press(imp.mixBox(0, C::Page));
+          // the FX tab's second page: two sliders by two fingers, the delay's time, and the set keeps them
+          press(imp.mixBox(2, C::Page));
+          frame(imp);
+          if (!imp.mixBox(0, C::Delay).valid) press(imp.mixBox(2, C::Page));
+          frame(imp);
+          const tp::ui::Ui::Box dly = imp.mixBox(0, C::Delay), rev = imp.mixBox(1, C::Reverb);
+          check(dly.valid && rev.valid && !imp.mixBox(0, C::Repeat).valid, "a second press on FX is the delay and reverb");
+          imp.finger(3, T::Down, dly.max.x - 1.0f, (dly.min.y + dly.max.y) * 0.5f);
+          imp.finger(4, T::Down, rev.max.x - 1.0f, (rev.min.y + rev.max.y) * 0.5f);
+          imp.finger(3, T::Up, 0.0f, 0.0f);
+          imp.finger(4, T::Up, 0.0f, 0.0f);
+          press(imp.mixBox(0, C::Echo));
+          tp::session::Set sent = imp.perform().set();
+          imp.perform().mixer().store(&sent);
+          check(sent.tracks[0].sends[0] == 255 && sent.tracks[1].sends[1] == 255 && sent.tracks[0].echo == 2, "both sliders and the time are in the set");
+          imp.perform().mixer().setSend(0, 0, 0);
+          imp.perform().mixer().setSend(1, 1, 0);
+          press(imp.mixBox(0, C::Page));
+          frame(imp);
           // CUE: a pad is heard in the headphones and does not launch; nowhere to send it is said, not guessed
           frame(imp);
           imp.perform().stopTrack(1);

@@ -173,8 +173,9 @@ class Ui {
 
   // The mixer band's controls (decision 32). One per track, except the crossfader and its curve, which are the band's
   // own; ask for those with any track. Where each was drawn, so a test can press it with real mouse input.
-  enum class MixControl { Volume, Pan, Mute, Solo, Assign, Crossfader, Curve, Low, Mid, High, Filter, Repeat, Page };
-  // Page is the band's tabs: `track` 0 is volume and pan, 1 the EQ, 2 the effects held down.
+  enum class MixControl { Volume, Pan, Mute, Solo, Assign, Crossfader, Curve, Low, Mid, High, Filter, Repeat, Delay, Reverb, Echo, Page };
+  // Page is the band's tabs: `track` 0 is volume and pan, 1 the EQ, 2 the effects (a second press: beat repeat or the
+  // delay and reverb).
   Box mixBox(int track, MixControl which) const;
   // Every finger after the first (the first is ImGui's mouse: it has only one). A touch shell calls this as the touch
   // arrives; it acts at once on what the last frame drew there: a pad, a scene, a stop, a control of the mixer band.
@@ -215,7 +216,9 @@ class Ui {
 
   // Where the mixer band drew each of its controls, by control and track (MixControl has the column, the track the
   // row). Cleared at the top of every band, so a track the set has not got answers with no box.
-  int mixPage_ = 0;   // 0 volume, pan and M / S / side; 1 EQ and filter; 2 beat repeat
+  int mixPage_ = 0;   // 0 volume, pan and M / S / side; 1 EQ and filter; 2 beat repeat; 3 delay and reverb
+  void pressTab(int tab);
+  int fxPage_ = 2;    // the one of the two the FX tab opens
   // A finger beyond the first and what it came down on. A pad is held by it, a slider follows it, a repeat lasts as long.
   struct Finger {
     int id = -1;   // -1: free
