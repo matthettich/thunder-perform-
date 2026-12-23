@@ -45,9 +45,11 @@ tp_add_engine("${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_BINARY_DIR}/engine")
 if(WIN32)
   function(add_executable name)
     _add_executable(${ARGV})
-    add_dependencies(${name} nuked_opl3 nuked_opn2 nuked_opm)
-    add_custom_command(TARGET ${name} POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_if_different
-      $<TARGET_FILE:nuked_opl3> $<TARGET_FILE:nuked_opn2> $<TARGET_FILE:nuked_opm> $<TARGET_FILE_DIR:${name}> VERBATIM)
+    if(NOT ARGV1 STREQUAL "IMPORTED" AND NOT ARGV1 STREQUAL "ALIAS")   # (find_package(Git) adds one)
+      add_dependencies(${name} nuked_opl3 nuked_opn2 nuked_opm)
+      add_custom_command(TARGET ${name} POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_if_different
+        $<TARGET_FILE:nuked_opl3> $<TARGET_FILE:nuked_opn2> $<TARGET_FILE:nuked_opm> $<TARGET_FILE_DIR:${name}> VERBATIM)
+    endif()
   endfunction()
 endif()
 
