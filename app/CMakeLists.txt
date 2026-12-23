@@ -92,6 +92,26 @@ if(WIN32)   # the shell includes <windows.h>, whose min / max macros break std::
 endif()
 tp_warnings(tp_session)
 
+# ---- The song reader: a Thunder Plus project, and what a render of it would miss (phase 6) ------------------------
+# The engine's pad filler and fit check are compiled in place from its Android shell, as its desktop build does
+# (thunder-plus/native/desktop/CMakeLists.txt), and use the core's private headers. Neither leaves this library.
+set(TP_ENGINE_SHELL "${CMAKE_CURRENT_SOURCE_DIR}/../thunder-plus/native/android/app/src/main/cpp")
+set(TP_ENGINE_SHELL_SOURCES "${TP_ENGINE_SHELL}/pad_filler.cpp" "${TP_ENGINE_SHELL}/songfit.cpp")
+add_library(tp_song STATIC song/songfile.cpp song/fit.cpp ${TP_ENGINE_SHELL_SOURCES})
+target_include_directories(tp_song PUBLIC song)
+target_include_directories(tp_song SYSTEM PRIVATE
+  "${TP_ENGINE_SHELL}" "${CMAKE_CURRENT_SOURCE_DIR}/../thunder-plus/native/core/src")
+target_link_libraries(tp_song PRIVATE thunder_core)
+target_compile_features(tp_song PUBLIC cxx_std_17)
+tp_warnings(tp_song)
+if(MSVC)   # the engine's files use clock_gettime: the same forced include as its desktop build. No warnings of ours.
+  set_source_files_properties(${TP_ENGINE_SHELL_SOURCES} PROPERTIES COMPILE_OPTIONS
+    "/FI${CMAKE_CURRENT_SOURCE_DIR}/../thunder-plus/native/desktop/shared/posix_shim.h;/w")
+  target_compile_definitions(tp_song PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
+else()
+  set_source_files_properties(${TP_ENGINE_SHELL_SOURCES} PROPERTIES COMPILE_OPTIONS "-w")
+endif()
+
 # ---- The performance: the session on the host's clock ------------------------------------------------------------
 # The layer the grid presses. It owns the transport and the launcher, is the host's BlockSink (one session block per
 # audio callback) and hands each event to a PadOutput, which is the engine's scheduled pad start (docs/DECISIONS.md

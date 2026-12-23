@@ -33,6 +33,11 @@ if(THUNDER_ENGINE_FULL)
   tp_test(test_engine_full)
 endif()
 
+# Phase 6: a project file read into song and kit, and what a render of it would miss (app/song).
+add_executable(test_song_file test_song_file.cpp)
+target_link_libraries(test_song_file PRIVATE tp_song)
+add_test(NAME test_song_file COMMAND test_song_file)
+
 # Phase 1: the session, with no host, device or window at all.
 tp_session_test(test_session)
 tp_session_test(test_transport)
