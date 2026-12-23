@@ -1218,6 +1218,8 @@ void Ui::frame() {
     drawMidiMarks(dl);
   }
 
+  controlMenu();
+
   // The pad the first finger pressed is let go when that finger lifts, whatever the grid is for by then (EDIT and CUE can
   // be switched on by another finger): a gate or a repeat stops at its next line, others ignore it.
   if (mousePad_ >= 0 && !ImGui::IsMouseDown(0)) {
@@ -2514,11 +2516,21 @@ Ui::Box Ui::targetBox(MidiTarget target, int track, int index) const {
 
 bool Ui::pickAt(float x, float y) {
   const ImVec2 at(x, y);
+  MidiBinding found;
   for (int i = 0; i < 3; i++)
     if (mixBox(i, MixControl::Page).contains(at)) {   // the way to the controls on the other pages
       pressTab(i);
       return true;
     }
+  if (!targetAt(x, y, &found)) return false;
+  picked_ = found;
+  hasPicked_ = true;
+  askClear_ = rangeHeld_ = false;
+  return true;
+}
+
+bool Ui::targetAt(float x, float y, MidiBinding* out) const {
+  const ImVec2 at(x, y);
   for (int t = 0; t < (int)MidiTarget::Count; t++) {
     const MidiTarget target = (MidiTarget)t;
     const int tracks = midiTargetHasTrack(target) ? gridTracks_ : 1;
@@ -2526,16 +2538,116 @@ bool Ui::pickAt(float x, float y) {
     for (int track = 0; track < tracks; track++)
       for (int index = 0; index < indexes; index++) {
         if (!targetBox(target, track, index).contains(at)) continue;
-        picked_ = MidiBinding();
-        picked_.target = target;
-        picked_.track = track;
-        picked_.index = index;
-        hasPicked_ = true;
-        askClear_ = rangeHeld_ = false;
+        *out = MidiBinding();
+        out->target = target;
+        out->track = track;
+        out->index = index;
         return true;
       }
   }
   return false;
+}
+
+double Ui::shownValue(const MidiBinding& b) const {
+  const double now = std::max(0.0, faderNow(b));
+  switch (b.target) {
+    case MidiTarget::Volume: return 20.0 * std::log10(std::max(1e-3, session::MixerState::faderGain((int)std::lround(now * 255.0))));
+    case MidiTarget::Pan: case MidiTarget::Filter: return now * 200.0 - 100.0;
+    default: return now * 100.0;
+  }
+}
+
+bool Ui::typeValue(const MidiBinding& b, const std::string& text) {
+  if (!midiTargetIsFader(b.target) || faderNow(b) < 0.0) return false;
+  std::string plain = text;   // a comma for a point, as half the world types it
+  std::replace(plain.begin(), plain.end(), ',', '.');
+  char* end = nullptr;
+  const double v = std::strtod(plain.c_str(), &end);
+  if (end == plain.c_str() || !std::isfinite(v)) return false;
+  double to = v / 100.0;
+  if (b.target == MidiTarget::Pan || b.target == MidiTarget::Filter) to = (v + 100.0) / 200.0;
+  if (b.target == MidiTarget::Volume) {   // the fader's place whose gain is nearest
+    const double gain = std::pow(10.0, v / 20.0);
+    int best = 0;
+    for (int i = 1; i <= 255; i++)
+      if (std::abs(session::MixerState::faderGain(i) - gain) < std::abs(session::MixerState::faderGain(best) - gain)) best = i;
+    to = best / 255.0;
+  }
+  to = std::min(1.0, std::max(0.0, to));
+  if (b.target == MidiTarget::Filter) perform_.mixer().setFilter(b.track, (int)std::lround(to * 2000.0) - 1000);   // typed: no notch
+  else setFader(b, to);
+  return true;
+}
+
+bool Ui::resetValue(const MidiBinding& b) {
+  if (faderNow(b) < 0.0) return false;
+  double to = 0.0;   // a send
+  switch (b.target) {
+    case MidiTarget::Volume: to = session::MixerState::kUnityVolume / 255.0; break;
+    case MidiTarget::Pan: to = session::MixerState::kCentrePan / 255.0; break;
+    case MidiTarget::Filter: case MidiTarget::Crossfader: to = 0.5; break;
+    case MidiTarget::Low: case MidiTarget::Mid: case MidiTarget::High: to = 1.0; break;
+    default: break;
+  }
+  setFader(b, to);
+  return true;
+}
+
+void Ui::learnControl(const MidiBinding& b) {
+  setMapping(true);
+  picked_ = MidiBinding();
+  picked_.target = b.target;
+  picked_.track = b.track;
+  picked_.index = b.index;
+  hasPicked_ = true;
+}
+
+void Ui::controlMenu() {
+  const ImGuiIO& io = ImGui::GetIO();
+  for (Box& box : menuBox_) box = Box();
+  MidiBinding at;
+  if (!mapping_ && ImGui::IsMouseClicked(1) && ImGui::IsWindowHovered() && targetAt(io.MousePos.x, io.MousePos.y, &at) && at.target != MidiTarget::Pad) {
+    menuFor_ = at;
+    menuOpened_ = true;
+    std::snprintf(typed_, sizeof typed_, "%.1f", shownValue(at));
+    ImGui::OpenPopup("##control");
+  }
+  if (!ImGui::BeginPopup("##control")) return;
+  const MidiBinding b = menuFor_;
+  const bool fader = midiTargetIsFader(b.target);
+  ImGui::TextUnformatted(targetText(b).c_str());
+  const ImVec2 size(S(170), S(28));
+  if (fader) {
+    if (menuOpened_) ImGui::SetKeyboardFocusHere();
+    ImGui::SetNextItemWidth(size.x);
+    if (ImGui::InputText("##value", typed_, sizeof typed_, ImGuiInputTextFlags_EnterReturnsTrue | ImGuiInputTextFlags_AutoSelectAll)) {
+      typeValue(b, typed_);
+      ImGui::CloseCurrentPopup();
+    }
+    ImGui::SameLine();
+    ImGui::TextUnformatted(b.target == MidiTarget::Volume ? "dB" : b.target == MidiTarget::Pan || b.target == MidiTarget::Filter ? "-100..100" : "%");
+    if (ImGui::Button("RESET", size)) {
+      resetValue(b);
+      ImGui::CloseCurrentPopup();
+    }
+    menuBox_[0] = rectOf(ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
+  }
+  menuOpened_ = false;
+  if (ImGui::Button("LEARN MIDI", size)) {
+    learnControl(b);
+    ImGui::CloseCurrentPopup();
+  }
+  menuBox_[1] = rectOf(ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
+  if (const MidiBinding* has = bindingFor(b)) {
+    if (ImGui::Button(("FORGET " + session::midiSourceText(*has)).c_str(), size)) {
+      changeMap([&](std::vector<MidiBinding>* map) {
+        map->erase(std::remove_if(map->begin(), map->end(), [&](const MidiBinding& x) { return x.sameTarget(b); }), map->end());
+      });
+      ImGui::CloseCurrentPopup();
+    }
+    menuBox_[2] = rectOf(ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
+  }
+  ImGui::EndPopup();
 }
 
 std::string Ui::targetText(const MidiBinding& b) const {

@@ -232,6 +232,11 @@ class Ui {
   // One message, as pump() takes them from the input. For a test; the window's thread.
   void midiMessage(const session::MidiMessage& m);
   Box targetBox(session::MidiTarget target, int track, int index) const;   // where a control that can be mapped was drawn
+  // What the control menu does, for it and for a test. False for a control that has no value, or a number that is none.
+  bool typeValue(const session::MidiBinding& target, const std::string& text);
+  bool resetValue(const session::MidiBinding& target);
+  void learnControl(const session::MidiBinding& target);   // MIDI on, with this control picked
+  Box menuItem(int which) const { return which >= 0 && which < 3 ? menuBox_[which] : Box(); }   // RESET, LEARN, FORGET
   Box midiBox() const { return midiBox_; }
   Box midiModeBox() const { return midiModeBox_; }
   bool storeMidi(std::string* error = nullptr);
@@ -295,6 +300,7 @@ class Ui {
   unsigned char midiSteps_[session::kMaxTracks] = {};   // the steps held on each, a bit to a step
   bool midiSlower_ = false, midiFaster_ = false;
   bool slower_ = false, faster_ = false;          // the window's own nudge buttons
+  Box menuBox_[3];
   Box midiBox_, midiModeBox_, playBox_, tapBox_, nudgeBox_[2];
   void addDemo();
   std::string midiMapPath() const;
@@ -309,6 +315,13 @@ class Ui {
   const session::MidiBinding* bindingFor(const session::MidiBinding& target) const;
   bool changeMap(const std::function<void(std::vector<session::MidiBinding>*)>& change);
   std::string targetText(const session::MidiBinding& b) const;
+  // The right mouse button on a control (not a pad: there it picks): its value to type, RESET, LEARN and FORGET.
+  bool targetAt(float x, float y, session::MidiBinding* out) const;
+  void controlMenu();
+  double shownValue(const session::MidiBinding& b) const;            // as it is typed: dB, percent, -100 .. 100
+  session::MidiBinding menuFor_;
+  char typed_[24] = "";
+  bool menuOpened_ = false;
   void drawMidiMarks(ImDrawList* dl);
   void midiPanel(float width);
 
