@@ -55,6 +55,8 @@ cmake -S . -B build -DTHUNDER_BUILD_SHELLS=ON && cmake --build build   # Windows
 The first configure fetches the engine's effects and ...pump (git and network). `-DTHUNDER_ENGINE_FULL=OFF` builds without
 them, faster, but then a Thunder Plus song loses its effects.
 
+**A Mac** needs GNU sed for that: `brew install gnu-sed`.
+
 **Windows** needs Visual Studio with its clang-cl tools and Git's `sh` on the PATH. cl.exe cannot compile the effects, so
 clang-cl makes them first:
 

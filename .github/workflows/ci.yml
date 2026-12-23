@@ -205,6 +205,9 @@ jobs:
       - uses: actions/checkout@v4
         with:
           submodules: recursive
+      # The engine's prepare.sh patches the fetched effects with GNU sed.
+      - name: GNU sed
+        run: brew list gnu-sed > /dev/null 2>&1 || brew install gnu-sed
       - name: Configure
         run: |
           set -o pipefail
