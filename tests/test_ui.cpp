@@ -13,6 +13,8 @@
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
+#include <functional>
 #include <string>
 #include <thread>
 #include <vector>
@@ -695,6 +697,85 @@ int main() {
         check(first.autosave(kept, &why) && first.restore(kept, where.next, &why) && first.setPath() == where.next &&
                   first.perform().set().clipAt(1, 1) >= 0,
               "an autosave brings back what was not saved, and SAVE still writes the set's own file");
+        // WARP: a drummer who drifts by 5 % either way, evened out by the button; the wave zoomed, a marker dragged
+        {
+          std::vector<double> hits;
+          std::vector<float> song(48000 * 30, 0.0f);
+          uint32_t seed = 9;
+          int k = 0;
+          for (double at = 0.4; at < 29.5; k++) {
+            hits.push_back(at);
+            for (int i = 0; i < 9000 && (size_t)(at * 48000.0) + (size_t)i < song.size(); i++) {
+              const float noise = (float)((seed = seed * 1664525u + 1013904223u) >> 8) / 8388608.0f - 1.0f;
+              song[(size_t)(at * 48000.0) + (size_t)i] += k % 2 ? 0.4f * noise * std::exp(-(float)i / 1200.0f) : 0.7f * std::sin((float)i * 0.0075f) * std::exp(-(float)i / 2500.0f);
+            }
+            at += 60.0 / (110.0 * (1.0 + 0.05 * std::sin(at / 3.0)));
+          }
+          const std::string file = (home / "media" / "drift.wav").string();
+          {
+            std::ofstream f(file, std::ios::binary);
+            const auto u32 = [&](unsigned v) { for (int i = 0; i < 4; i++) f.put((char)(v >> (8 * i) & 255)); };
+            const auto u16 = [&](unsigned v) { f.put((char)(v & 255)); f.put((char)(v >> 8 & 255)); };
+            f << "RIFF"; u32(36 + (unsigned)song.size() * 2); f << "WAVEfmt "; u32(16); u16(1); u16(1); u32(48000); u32(96000); u16(2); u16(16);
+            f << "data"; u32((unsigned)song.size() * 2);
+            for (float v : song) u16((unsigned)(int)std::lround(std::max(-1.0f, std::min(1.0f, v)) * 32000.0f) & 0xffffu);
+          }
+          ImGuiIO& mouse = ImGui::GetIO();
+          const auto until = [&](const std::function<bool()>& done) {
+            for (int i = 0; i < 1500 && !done(); i++) { std::this_thread::sleep_for(std::chrono::milliseconds(5)); frame(first); }
+            return done();
+          };
+          const auto tap = [&](const tp::ui::Ui::Box& b) {
+            mouse.AddMousePosEvent((b.min.x + b.max.x) * 0.5f, (b.min.y + b.max.y) * 0.5f);
+            frame(first);
+            mouse.AddMouseButtonEvent(0, true);
+            frame(first);
+            mouse.AddMouseButtonEvent(0, false);
+            frame(first);
+            frame(first);
+          };
+          const auto clip = [&]() -> const tp::session::Clip& { return *first.perform().set().clip(first.perform().set().clipAt(0, 1)); };
+          first.select(0, 1);
+          check(first.importSelected(file, &why) && until([&] { return !first.detecting(); }), "a drifting recording imports " + why);
+          first.setEditing(true);
+          frame(first);
+          frame(first);
+          tap(first.warpBox());
+          check(until([&] { return clip().warped(); }), "WARP finds its beats");
+          double worst = 0.0;
+          for (const tp::session::WarpMarker& m : clip().warp) {
+            double near = 1e9;
+            for (double h : hits) near = std::min(near, std::fabs((double)m.frame / 48000.0 - h));
+            if ((double)m.frame / 48000.0 >= hits.front() - 0.1 && (double)m.frame / 48000.0 <= hits.back() + 0.1) worst = std::max(worst, near);
+          }
+          check(clip().warp.size() + 4 > hits.size() && worst < 0.01, "a marker on every hit (" + std::to_string(clip().warp.size()) + " for " + std::to_string(hits.size()) + ", " + std::to_string(worst * 1000.0) + " ms at worst)");
+          check(clip().stretched() && std::fmod(clip().beats(), 4.0) == 0.0, "and the clip is whole bars that follow the set, pitch kept (" + std::to_string(clip().beats()) + ")");
+          check(until([&] { return !first.perform().stretching() && first.perform().enginePads()->padScale(first.perform().set().clipAt(0, 1)) != 1.0; }), "its samples are made for the set's tempo");
+          // close in on the ninth marker and drag it 20 ms later
+          const tp::session::WarpMarker was = clip().warp[8];
+          while (first.waveX((double)clip().warp[9].frame) - first.waveX((double)was.frame) < 60.0f) first.zoomWave(2.0, (double)was.frame);
+          frame(first);
+          const float y = (first.waveBox().min.y + first.waveBox().max.y) * 0.5f;
+          mouse.AddMousePosEvent(first.waveX((double)was.frame) + 1.0f, y);
+          frame(first);
+          mouse.AddMouseButtonEvent(0, true);
+          frame(first);
+          mouse.AddMousePosEvent(first.waveX((double)was.frame + 960.0), y);
+          frame(first);
+          mouse.AddMouseButtonEvent(0, false);
+          frame(first);
+          frame(first);
+          check(std::llabs(clip().warp[8].frame - was.frame - 960) < 250 && clip().warp[8].beat == was.beat, "a marker is dragged on the zoomed wave (" + std::to_string((long long)(clip().warp[8].frame - was.frame)) + ")");
+          const size_t marks = clip().warp.size();
+          const double tempo = clip().bpm;
+          check(first.autosave(kept, &why) && first.restore(kept, where.next, &why) && clip().warp.size() == marks && std::fabs(clip().bpm - tempo) < 1e-6 && clip().warp[8].frame != was.frame,
+                "and the set keeps the markers " + why);
+          first.select(0, 1);
+          frame(first);
+          tap(first.warpBox());
+          check(!clip().warped() && clip().bpm > 100.0, "WARP again takes them away and leaves the average tempo");
+          first.setEditing(false);
+        }
         own.stop();
       }
 

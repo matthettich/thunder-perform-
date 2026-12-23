@@ -25,7 +25,8 @@ namespace perform {
 
 // A file's samples to a clip's: its part of the file, short fades at a cut inside the sound, its gain. A mono file gets
 // +3 dB for the engine's pan law. (live_pads.cpp; the engine's pads and the cue are made by the same hand.)
-void prepareSamples(const session::Clip& clip, std::vector<float>* left, std::vector<float>* right);
+// A warped clip is warped by speed here, unless `warp` is off: the stretcher does both at once and must not get it twice.
+void prepareSamples(const session::Clip& clip, std::vector<float>* left, std::vector<float>* right, bool warp = true);
 
 class Cue final : public CueRender {
  public:

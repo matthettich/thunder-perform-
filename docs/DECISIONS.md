@@ -870,3 +870,19 @@ start opens whichever of the two is newer. SAVE still writes the saved one only.
 **Decision.** `saveSet` writes `<file>.saving`, closes it, checks that all of it is there and renames it over the set. A
 full disk or a crash half way leaves the set that was there, and a save that failed says so. The first save of a set is an
 edit like any other (`Perform::moveTo`), so the music goes on.
+
+## 46. Warp evens a clip out inside its own length
+
+**Decision.** A warp marker is a frame of the file and its beat (`Clip::warp`). When a clip has them, its samples are made
+again so that the beats are evenly spaced, and **the clip keeps its length**. Its `bpm` is then the average of its part.
+
+- **Nothing else has to know.** The launcher, the grid, SYNC, beat repeat and the cue go on treating it as a clip with one
+  steady tempo, because that is what the engine is given.
+- **With STRETCH the warp and the change of tempo are one pass** of the stretcher, so the pitch holds still throughout.
+  With SPEED, and for the moment before the stretched samples are in, the pitch moves as much as the playing did.
+- **WARP puts a marker on every beat the detector hears** and takes whole bars from the first downbeat. On synthesized drums
+  that drift by 7 % either way each marker is on its hit. **Real recordings have not been tried**, and a tempo that only
+  ever climbs was once heard at double (/2 puts that right: it halves the markers' beats).
+- **On the wave,** markers can be dragged when they are far enough apart to be hit; zoom in for that. Anywhere else a drag
+  moves the view. The edges of a warped clip sit on its beats (Shift: anywhere).
+- Up to 8192 markers a clip, stored as `frame, beat, frame, beat, ...`.

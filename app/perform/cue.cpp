@@ -26,7 +26,8 @@ void Cue::start(int index, int track, const session::Clip& clip, const std::stri
     session::AudioFileInfo info;
     if (session::readAudioSamples(path, &v->left, &v->right, &info, &read.error)) {
       const bool mono = v->right.empty();
-      prepareSamples(clip, &v->left, &v->right);
+      const bool stretched = clip.stretched() && bpm > 0.0;
+      prepareSamples(clip, &v->left, &v->right, !stretched);
       if (mono) for (float& s : v->left) s *= 0.70710678f;   // there is no pan law here to make up for
       v->clip = index;
       v->ticket = ticket;
@@ -35,8 +36,9 @@ void Cue::start(int index, int track, const session::Clip& clip, const std::stri
       v->clipBpm = clip.bpm;
       v->clipBeats = clip.syncedBeats();
       v->rate = (double)info.rate;
-      if (clip.stretched() && bpm > 0.0)
-        session::stretchSamples(&v->left, &v->right, info.rate, (int64_t)std::llround((double)v->left.size() * clip.bpm / bpm), clip.loop);
+      const std::vector<session::WarpPoint> warp = clip.warpPoints();
+      if (stretched)
+        session::stretchSamples(&v->left, &v->right, info.rate, (int64_t)std::llround((double)v->left.size() * clip.bpm / bpm), clip.loop, &warp);
       if (!v->left.empty()) read.voice = std::move(v);
       else read.error = path + ": there is nothing in it";
     } else if (read.error.empty()) {

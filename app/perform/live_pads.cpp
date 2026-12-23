@@ -40,8 +40,13 @@ std::string padKey(const std::string& path, const session::Clip& clip) {
   const auto size = std::filesystem::file_size(path, ec);
   if (ec) return std::string();
   const auto when = std::filesystem::last_write_time(path, ec).time_since_epoch().count();
+  std::string marks;
+  if (clip.warped()) {
+    marks = clip.keepPitch ? "|p" : "|s";
+    for (const session::WarpMarker& m : clip.warp) marks += "," + std::to_string((long long)m.frame) + ":" + std::to_string(m.beat);
+  }
   return path + "|" + std::to_string((unsigned long long)size) + "|" + std::to_string((long long)when) + "|" + std::to_string(clip.gainDb) + "|" +
-         std::to_string((long long)clip.start) + "|" + std::to_string((long long)clip.end);
+         std::to_string((long long)clip.start) + "|" + std::to_string((long long)clip.end) + marks;
 }
 
 // Where the EQ's bands meet.
@@ -56,7 +61,7 @@ static_assert(kEnginePads == THUNDER_LIVE_PADS, "a clip's pad index must be an e
 }  // namespace
 
 // A file's samples to a pad's.
-void prepareSamples(const session::Clip& clip, std::vector<float>* left, std::vector<float>* right) {
+void prepareSamples(const session::Clip& clip, std::vector<float>* left, std::vector<float>* right, bool warp) {
   // Only the clip's part of the file becomes the pad, so its length, its loop and its beats are the pad's own. An edge
   // cut inside the sound gets a fade too short to hear as one: without it every pass would click.
   const int64_t have = (int64_t)left->size();
@@ -72,6 +77,7 @@ void prepareSamples(const session::Clip& clip, std::vector<float>* left, std::ve
       for (size_t k = 0; k < out; k++) (*side)[n - 1 - k] *= (float)k / (float)out;
     }
   }
+  if (warp && clip.warped()) session::warpSamples(left, right, clip.warpPoints(), clip.loop);
   // The clip's own gain goes into its samples here, once. A mono file also gets +3 dB: the engine pans a mono voice
   // with an equal-power law (-3 dB in each side at the centre), and a clip has to play at its file's level whether
   // that file is mono or stereo.
@@ -227,7 +233,7 @@ bool EnginePads::loadPads(const session::Set& set, const std::string& setFolder,
     }
     padFrames_[i].store(clip.lengthFrames(rate_), std::memory_order_relaxed);
     padScale_[i].store(1.0, std::memory_order_release);   // as recorded, until stretchFor()'s are in
-    padTried_[i] = 1.0;
+    padTried_[i] = clip.warped() ? 0.0 : 1.0;   // a warped clip is stretched even at its own tempo: its pitch wavers until then
     hasAudio_[i] = true;
     padKey_[i] = key;
     loaded_++;
@@ -266,10 +272,11 @@ void EnginePads::stretchFor(const session::Set& set, const std::string& setFolde
       session::AudioFileInfo info;
       std::string why;
       if (!session::readAudioSamples(job.path, &made.left, &made.right, &info, &why)) continue;
-      prepareSamples(job.clip, &made.left, &made.right);
+      prepareSamples(job.clip, &made.left, &made.right, false);
+      const std::vector<session::WarpPoint> warp = job.clip.warpPoints();
       const int64_t frames = (int64_t)made.left.size();
       const int64_t want = (int64_t)std::llround((double)frames * job.scale);
-      if (frames < 1 || !session::stretchSamples(&made.left, &made.right, info.rate, want, job.clip.loop)) continue;
+      if (frames < 1 || !session::stretchSamples(&made.left, &made.right, info.rate, want, job.clip.loop, &warp)) continue;
       made.rate = info.rate;
       made.scale = (double)want / (double)frames;
       std::lock_guard<std::mutex> hold(shop->lock);

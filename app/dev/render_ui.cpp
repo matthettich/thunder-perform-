@@ -142,6 +142,8 @@ int main(int argc, char** argv) {
   std::string setPath;
   bool playing = false;
   bool cue = false;
+  double zoom = 0.0;
+  bool asked = false;
   int page = 0;   // the mixer band on its EQ page (1) or its FX page (2)
   std::string import;
   double seconds = 0.6;
@@ -155,6 +157,7 @@ int main(int argc, char** argv) {
     else if (a == "--fx") page = 2;
     else if (a == "--sends") page = 3;
     else if (a == "--cue") cue = true;
+    else if (a == "--warp" && i + 1 < argc) zoom = std::atof(argv[++i]);   // with --import: warped, and the wave this much closer
     else if (a == "--import" && i + 1 < argc) import = argv[++i];   // into the second scene's first pad, with EDIT on
     else if (a == "--seconds" && i + 1 < argc) seconds = std::atof(argv[++i]);
     else if (a == "--size" && i + 2 < argc) { width = std::atoi(argv[++i]); height = std::atoi(argv[++i]); }
@@ -205,6 +208,7 @@ int main(int argc, char** argv) {
 
   const auto deadline = std::chrono::steady_clock::now() + std::chrono::duration<double>(seconds);
   while (std::chrono::steady_clock::now() < deadline) {
+    if (zoom > 0.0 && !asked && !ui.detecting()) ui.setWarp(asked = true);   // once the import has been listened to
     io.DeltaTime = 1.0f / 60.0f;
     ImGui::NewFrame();
     ui.frame();
@@ -212,6 +216,8 @@ int main(int argc, char** argv) {
     std::this_thread::sleep_for(std::chrono::milliseconds(8));
   }
 
+  if (const tp::session::Clip* clip = ui.perform().set().clip(ui.perform().set().clipAt(0, 1)); zoom > 0.0 && clip)
+    ui.zoomWave(zoom, (double)clip->start);
   io.DeltaTime = 1.0f / 60.0f;
   ImGui::NewFrame();
   ui.frame();
