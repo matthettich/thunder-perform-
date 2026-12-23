@@ -20,6 +20,7 @@
 #define TP_UI_H
 
 #include <cstdint>
+#include <algorithm>
 #include <functional>
 #include <map>
 #include <memory>
@@ -127,7 +128,10 @@ class Ui {
   bool clearSelected(std::string* error = nullptr);   // empties the picked pad; a clip that plays there stops
   // Listens to a clip's file for its tempo, on a thread of its own; a later frame puts the answer on the clip. An import
   // does this by itself. `follow`: a file that is a whole number of beats long is set to follow the set's tempo.
-  void detectTempo(int clip, bool follow, bool trim = false);
+  // `warp`: every beat it hears becomes a marker, and the clip is evened out by them (Clip::warp).
+  void detectTempo(int clip, bool follow, bool trim = false, bool warp = false);
+  void setWarp(bool on);                       // the WARP button, for the picked clip
+  void zoomWave(double by, double around);     // `by` times closer (below 1: further), about a frame of the file
   // The part of the file that is the picked clip, in the file's frames (Clip::setRegion); 0, 0 is the whole file.
   bool setRegion(int64_t start, int64_t end, std::string* error = nullptr);
   bool detecting() const { return detecting_ > 0; }
@@ -201,6 +205,11 @@ class Ui {
   void setEditing(bool on) { editing_ = on; }   // the EDIT button
   void select(int track, int scene) { selectedTrack_ = track; selectedScene_ = scene; }   // as a pad press picks it
   Box waveBox() const { return waveBox_; }   // the wave EDIT shows; an edge is dragged on it
+  Box warpBox() const { return warpBox_; }
+  // Where a frame of the picked clip's file is on the wave, as of the last frame(); for a test's mouse.
+  float waveX(double frame) const {
+    return waveBox_.min.x + (float)((frame - viewFrom_) / std::max(1.0, viewTo_ - viewFrom_)) * (waveBox_.max.x - waveBox_.min.x);
+  }
   Box syncBox() const { return syncBox_; }   // the clip panel's SYNC
   Box loopBox() const { return loopBox_; }   // the clip panel's LOOP
 
@@ -261,6 +270,8 @@ class Ui {
     std::string audio;   // the stored path that was listened to: an answer for a clip that has another file is dropped
     double bpm = 0.0;
     bool exact = false, follow = false;
+    bool warp = false;
+    std::vector<int64_t> beats;        // for WARP: where each one is
     bool trim = false;                 // TRIM: make the clip the whole beats from the first downbeat
     int64_t downbeat = 0;
     int loopBeats = 0;
@@ -274,11 +285,17 @@ class Ui {
   std::shared_ptr<Inbox> inbox_ = std::make_shared<Inbox>();
   int detecting_ = 0;
   void takeTempos();
-  static constexpr int kPeaks = 1024;
+  static constexpr int kPeaks = 16384;   // enough for the wave zoomed in to 1/32 of a file
   void askPeaks(const std::string& audio);
   void waveBand(float left, float top, float width, float height);   // EDIT: the picked clip's wave, in the mixer's place
   std::map<std::string, std::vector<float>> peaks_;   // by stored path; an empty one is on its way (or cannot be read)
-  int dragEdge_ = 0;            // 1 the start, 2 the end, while a finger holds one
+  int dragEdge_ = 0;            // while a finger holds one: 1 the start, 2 the end, 3 a warp marker, 4 the view
+  int dragMark_ = -1;
+  int64_t dragFrame_ = 0;       // where that marker is now
+  double dragFrom_ = 0.0;       // the view's frame under the finger
+  double viewFrom_ = 0.0, viewTo_ = 1.0, focus_ = 0.0;   // the part of the file the wave shows, and the place touched last
+  std::string viewFor_;         // the file it is for: another one is shown whole
+  Box warpBox_;
   int64_t dragStart_ = 0, dragEnd_ = 0;
   Box waveBox_;
   float clipBpm_ = 0.0f;        // the tempo field while it is dragged

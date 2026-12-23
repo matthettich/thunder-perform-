@@ -172,8 +172,40 @@ void Clip::setRegion(int64_t from, int64_t to) {
   to = std::min(frames, std::max(to, from + kMinRegion));
   start = from;
   end = to == frames ? 0 : to;
+  rewarp();
 }
 
+double Clip::beatAt(double frame) const {
+  if (warp.size() < 2) return rate > 0 ? frame / (double)rate * bpm / 60.0 : 0.0;
+  size_t i = (size_t)(std::upper_bound(warp.begin(), warp.end(), frame, [](double f, const WarpMarker& m) { return f < (double)m.frame; }) - warp.begin());
+  i = std::min(std::max<size_t>(i, 1), warp.size() - 1);
+  const WarpMarker &a = warp[i - 1], &b = warp[i];
+  return a.beat + (frame - (double)a.frame) * (b.beat - a.beat) / (double)(b.frame - a.frame);
+}
+double Clip::frameAt(double beat) const {
+  if (warp.size() < 2) return bpm > 0.0 ? beat * 60.0 / bpm * (double)rate : 0.0;
+  size_t i = (size_t)(std::upper_bound(warp.begin(), warp.end(), beat, [](double b, const WarpMarker& m) { return b < m.beat; }) - warp.begin());
+  i = std::min(std::max<size_t>(i, 1), warp.size() - 1);
+  const WarpMarker &a = warp[i - 1], &b = warp[i];
+  return (double)a.frame + (beat - a.beat) * (double)(b.frame - a.frame) / (b.beat - a.beat);
+}
+void Clip::rewarp() {
+  if (!warped() || rate <= 0) return;
+  bpm = (beatAt((double)regionEnd()) - beatAt((double)start)) * 60.0 * (double)rate / (double)regionFrames();
+}
+std::vector<WarpPoint> Clip::warpPoints() const {
+  std::vector<WarpPoint> out;
+  if (!warped()) return out;
+  const double from = beatAt((double)start), beats = beatAt((double)regionEnd()) - from, length = (double)regionFrames();
+  out.push_back({0.0, 0.0});
+  if (beats > 0.0)
+    for (const WarpMarker& m : warp) {
+      const WarpPoint p{(m.beat - from) / beats, (double)(m.frame - start)};
+      if (p.in >= out.back().in + 1.0 && p.in <= length - 1.0 && p.out > out.back().out && p.out < 1.0) out.push_back(p);
+    }
+  out.push_back({1.0, length});
+  return out;
+}
 double Clip::beats() const {
   if (!(bpm > 0.0) || !std::isfinite(bpm) || frames <= 0 || rate <= 0) return 0.0;
   const double n = (double)regionFrames() / (double)rate * bpm / 60.0;
@@ -260,6 +292,11 @@ bool Set::valid(std::string* error) const {
   for (size_t i = 0; i < clips.size(); i++) {
     const Clip& c = clips[i];
     if (c.frames < 0) return bad("clip " + std::to_string(i) + ": a negative length");
+    if (c.warp.size() > Clip::kMaxWarp) return bad("clip " + std::to_string(i) + ": too many warp markers");
+    for (size_t k = 0; k < c.warp.size(); k++)
+      if (!std::isfinite(c.warp[k].beat) || c.warp[k].frame < 0 ||
+          (k && (c.warp[k].frame <= c.warp[k - 1].frame || c.warp[k].beat <= c.warp[k - 1].beat)))
+        return bad("clip " + std::to_string(i) + ": the warp markers must rise in time and in beats");
     if (c.start < 0 || c.end < 0 || (c.frames > 0 && c.regionEnd() <= c.start))
       return bad("clip " + std::to_string(i) + ": its start and end are not a part of the file");
     if (c.rate < kMinRate || c.rate > kMaxRate) return bad("clip " + std::to_string(i) + ": the rate is out of range");
@@ -436,6 +473,14 @@ std::string toJson(const Set& set) {
     o.set("bpm", json::Value::of(c.bpm));
     o.set("sync", json::Value::of(c.sync));
     o.set("keepPitch", json::Value::of(c.keepPitch));
+    if (!c.warp.empty()) {   // frame, beat, frame, beat, ...
+      json::Value marks = json::Value::arrayOf();
+      for (const WarpMarker& m : c.warp) {
+        marks.array.push_back(json::Value::of((double)m.frame));
+        marks.array.push_back(json::Value::of(m.beat));
+      }
+      o.set("warp", std::move(marks));
+    }
     clips.array.push_back(std::move(o));
   }
   root.set("clips", std::move(clips));
@@ -578,6 +623,17 @@ bool fromJson(const std::string& text, Set* out, std::string* error) {
       c.bpm = numOr(o.find("bpm"), 0.0);
       c.sync = flagOr(o.find("sync"), false);
       c.keepPitch = flagOr(o.find("keepPitch"), false);
+      if (const json::Value* w = o.find("warp"); w && w->isArray()) {
+        for (size_t k = 0; k + 1 < w->array.size() && c.warp.size() <= Clip::kMaxWarp; k += 2) {
+          const double frame = numOr(&w->array[k], -1.0), beat = numOr(&w->array[k + 1], 0.0);
+          if (!(frame >= 0.0 && frame <= 9.0e15)) return bad("clip " + std::to_string(i) + ": a warp marker is out of range");
+          c.warp.push_back({(int64_t)std::llround(frame), beat});
+        }
+        for (size_t k = 1; k < c.warp.size(); k++)
+          if (c.warp[k].frame <= c.warp[k - 1].frame || !(c.warp[k].beat > c.warp[k - 1].beat))
+            return bad("clip " + std::to_string(i) + ": the warp markers must rise in time and in beats");
+        c.rewarp();
+      }
       set.clips.push_back(std::move(c));
     }
   }

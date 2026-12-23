@@ -70,6 +70,17 @@ struct Scene {
   std::string color = "#6b7280";
 };
 
+// A place in a file whose beat is known: `frame` of the file is beat `beat` (counted from anywhere).
+struct WarpMarker {
+  int64_t frame = 0;
+  double beat = 0.0;
+};
+// A place in a warped clip: `out`, 0 .. 1 of its length, plays what the file has `in` frames after the clip's start.
+struct WarpPoint {
+  double out = 0.0;
+  double in = 0.0;
+};
+
 struct Clip {
   std::string name;
   std::string color = "#ffb020";
@@ -92,6 +103,16 @@ struct Clip {
   // Sets the part, kept inside the file and at least kMinRegion frames long.
   static constexpr int64_t kMinRegion = 256;
   void setRegion(int64_t from, int64_t to);
+
+  // Warp (decision 46): with two markers or more, the file's own beats are evened out inside the clip, which keeps its
+  // length. `bpm` is then the average of the part, and everything else treats the clip as one with a steady tempo.
+  std::vector<WarpMarker> warp;
+  static constexpr size_t kMaxWarp = 8192;
+  bool warped() const { return warp.size() >= 2 && regionFrames() > 0; }
+  double beatAt(double frame) const;    // of the file, by the markers; past the outer ones at their neighbours' speed
+  double frameAt(double beat) const;
+  void rewarp();                        // `bpm` after the part or a marker moved
+  std::vector<WarpPoint> warpPoints() const;   // from (0, 0) to (1, regionFrames()), rising in both
 
   // The clip's length in the device's frames (no warping: a rate conversion only). 0 when it has no audio.
   int64_t lengthFrames(int deviceRate) const;

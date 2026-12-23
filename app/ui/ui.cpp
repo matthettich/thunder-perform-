@@ -365,6 +365,7 @@ bool Ui::importSelected(const std::string& path, std::string* error) {
     clip.bpm = 0.0;   // the old file's; the new one is listened to below
     clip.sync = false;
     clip.start = clip.end = 0;
+    clip.warp.clear();
     const bool fresh = cell.kind != session::CellKind::Clip;
     if (!session::importClipAudio(&clip, setFolder_, path, why)) {
       if (why->empty()) *why = "the file did not import";
@@ -398,7 +399,7 @@ bool Ui::importSelected(const std::string& path, std::string* error) {
   return true;
 }
 
-void Ui::detectTempo(int index, bool follow, bool trim) {
+void Ui::detectTempo(int index, bool follow, bool trim, bool warp) {
   const session::Clip* clip = perform_.set().clip(index);
   if (!clip || clip->audio.empty()) return;
   Found job;
@@ -406,6 +407,7 @@ void Ui::detectTempo(int index, bool follow, bool trim) {
   job.audio = clip->audio;
   job.follow = follow;
   job.trim = trim;
+  job.warp = warp;
   const std::string path = session::resolveSetPath(setFolder_, clip->audio);
   detecting_++;
   std::thread([job, path, inbox = inbox_]() mutable {
@@ -415,7 +417,9 @@ void Ui::detectTempo(int index, bool follow, bool trim) {
     if (session::readAudioSamples(path, &left, &right, &info, &why)) {
       for (size_t i = 0; i < right.size() && i < left.size(); i++) left[i] = 0.5f * (left[i] + right[i]);
       const session::TempoAnalysis t = session::analyzeTempo(left.data(), (int64_t)left.size(), info.rate);
-      if (t.confidence > 0.3f) {   // white noise scores about 0.1
+      // White noise scores about 0.1. A tempo that wanders scores low as one number, so WARP asks for less.
+      if (t.confidence > (job.warp ? 0.2f : 0.3f)) {
+        if (job.warp) job.beats = t.beatFrames;
         job.bpm = t.bpm;
         job.exact = t.exactLoop;
         job.downbeat = t.firstDownbeatFrame;
@@ -448,7 +452,26 @@ void Ui::takeTempos() {
     }
     edit([&](session::Set* set, std::string*) {
       session::Clip* c = set->clip(f.clip);
+      c->warp.clear();   // one steady tempo, or the new markers
       c->bpm = f.bpm;
+      if (f.warp) {
+        for (int64_t at : f.beats)
+          if (at >= 0 && at <= c->frames && c->warp.size() < session::Clip::kMaxWarp && (c->warp.empty() || at > c->warp.back().frame + 64))
+            c->warp.push_back({at, (double)c->warp.size()});
+        if (c->warp.size() < 2) c->warp.clear();
+        if (!c->warp.empty()) {
+          // Whole beats: of the part that was chosen, or whole bars from the first downbeat when it is all of the file.
+          const bool all = c->start == 0 && c->end == 0;
+          double from = std::max(c->warp.front().beat, std::round(c->beatAt((double)(all ? f.downbeat : c->start))));
+          double to = std::round(c->beatAt((double)c->regionEnd()));
+          if (all || to > c->warp.back().beat) to = std::min(to, c->warp.back().beat);
+          if (all && to - from >= 4.0) to = from + std::floor((to - from) / 4.0) * 4.0;
+          if (to <= from) from = c->warp.front().beat, to = c->warp.back().beat;
+          c->setRegion((int64_t)std::llround(c->frameAt(from)), (int64_t)std::llround(c->frameAt(to)));
+        }
+        c->sync = c->keepPitch = true;
+        return true;
+      }
       if (f.follow && f.exact) c->sync = true;
       if (f.trim && !f.exact && f.loopBeats > 0) {
         c->setRegion(f.downbeat, f.downbeat + (int64_t)std::llround((double)f.loopBeats * 60.0 / f.bpm * (double)f.rate));
@@ -459,7 +482,11 @@ void Ui::takeTempos() {
       return true;
     }, "tempo");
     char b[160];
-    std::snprintf(b, sizeof b, "tempo: '%s' is %.2f BPM", perform_.set().clip(f.clip)->name.c_str(), f.bpm);
+    const session::Clip* heard = perform_.set().clip(f.clip);
+    if (heard->warped())
+      std::snprintf(b, sizeof b, "warp: '%s', %d beats, about %.2f BPM", heard->name.c_str(), (int)heard->warp.size(), heard->bpm);
+    else
+      std::snprintf(b, sizeof b, "tempo: '%s' is %.2f BPM", heard->name.c_str(), heard->bpm);
     note(b);
   }
 }
@@ -500,12 +527,36 @@ void Ui::askPeaks(const std::string& audio) {
   }).detach();
 }
 
+void Ui::setWarp(bool on) {
+  const int index = perform_.set().clipAt(selectedTrack_, selectedScene_);
+  if (on) {
+    if (!detecting()) detectTempo(index, false, false, true);
+    return;
+  }
+  edit([&](session::Set* set, std::string* why) {
+    session::Clip* c = set->clip(index);
+    if (!c) { *why = "pick a clip that has a file first"; return false; }
+    c->warp.clear();   // its average tempo stays
+    return true;
+  }, "warp");
+}
+
+void Ui::zoomWave(double by, double around) {
+  const session::Clip* clip = perform_.set().clip(perform_.set().clipAt(selectedTrack_, selectedScene_));
+  if (!clip || clip->frames <= 0 || !(by > 0.0)) return;
+  const double all = (double)clip->frames, had = viewTo_ - viewFrom_;
+  const double span = std::min(all, std::max(std::min(all, 2048.0), had / by));
+  const double place = std::min(1.0, std::max(0.0, (around - viewFrom_) / std::max(1.0, had)));   // stays where it is on the screen
+  viewFrom_ = std::min(all - span, std::max(0.0, around - place * span));
+  viewTo_ = viewFrom_ + span;
+}
+
 void Ui::waveBand(float left, float top, float width, float height) {
   ImDrawList* dl = ImGui::GetWindowDrawList();
   const float gap = S(4);
   const float btnH = S(28);
   const float smallSize = ImGui::GetFontSize() * 0.82f;
-  const ImVec2 a(left, top), b(left + width, top + height - btnH - gap);
+  const ImVec2 a(left, top), b(left + width, top + height - 2.0f * (btnH + gap));
   waveBox_ = Box();
   dl->AddRect(a, b, kInk);
   const session::Clip* clip = perform_.set().clip(perform_.set().clipAt(selectedTrack_, selectedScene_));
@@ -519,8 +570,17 @@ void Ui::waveBand(float left, float top, float width, float height) {
   if (clip) {
     askPeaks(clip->audio);
     const float w = b.x - a.x, mid = (a.y + b.y) * 0.5f, half = (b.y - a.y) * 0.5f - S(3);
-    auto xOf = [&](double frame) { return a.x + (float)(frame / frames) * w; };
-    auto frameOf = [&](float x) { return (int64_t)((double)std::min(1.0f, std::max(0.0f, (x - a.x) / w)) * frames); };
+    if (viewFor_ != clip->audio || viewTo_ > frames || viewTo_ <= viewFrom_) {
+      viewFor_ = clip->audio;
+      viewFrom_ = 0.0;
+      viewTo_ = frames;
+      focus_ = (double)clip->start;
+    }
+    const double span = viewTo_ - viewFrom_;
+    auto xOf = [&](double frame) { return a.x + (float)((frame - viewFrom_) / span) * w; };
+    auto frameOf = [&](float x) { return (int64_t)(viewFrom_ + (double)std::min(1.0f, std::max(0.0f, (x - a.x) / w)) * span); };
+    const auto onBeat = [&](int64_t at) { return (int64_t)std::llround(clip->frameAt(std::round(clip->beatAt((double)at)))); };
+    const float beatW = clip->warped() ? (float)(w * (double)clip->regionFrames() / span / std::max(1.0, clip->beats())) : 0.0f;
 
     ImGui::SetCursorScreenPos(a);
     ImGui::InvisibleButton("##wave", ImVec2(w, b.y - a.y));
@@ -529,21 +589,70 @@ void Ui::waveBand(float left, float top, float width, float height) {
       const int64_t at = frameOf(ImGui::GetIO().MousePos.x);
       dragStart_ = clip->start;
       dragEnd_ = clip->regionEnd();
+      focus_ = (double)at;
+      dragFrom_ = (double)at;
       dragEdge_ = std::llabs(at - dragStart_) <= std::llabs(at - dragEnd_) ? 1 : 2;
+      // Close in, or among markers, only what is under the finger is taken; anywhere else it moves the view.
+      const float mx = ImGui::GetIO().MousePos.x;
+      const float edge = std::fabs(mx - xOf((double)(dragEdge_ == 1 ? dragStart_ : dragEnd_)));
+      float reach = edge;
+      if (clip->warped() && beatW > S(10)) {
+        for (size_t i = 0; i < clip->warp.size(); i++) {
+          const float d = std::fabs(mx - xOf((double)clip->warp[i].frame));
+          if (d < std::min(reach, S(14)) && d + S(1) < edge) {
+            reach = d;
+            dragEdge_ = 3;
+            dragMark_ = (int)i;
+            dragFrame_ = clip->warp[i].frame;
+          }
+        }
+      }
+      if (dragEdge_ != 3 && edge > S(18) && (clip->warped() || span < frames)) dragEdge_ = 4;
     }
+    if (ImGui::IsItemHovered() && ImGui::GetIO().MouseWheel != 0.0f)
+      zoomWave(std::pow(1.3, (double)ImGui::GetIO().MouseWheel), (double)frameOf(ImGui::GetIO().MousePos.x));
     if (dragEdge_ && ImGui::IsItemActive()) {
       int64_t at = frameOf(ImGui::GetIO().MousePos.x);
-      if (dragEdge_ == 1) {
+      if (dragEdge_ == 4) {
+        const double by = dragFrom_ - (double)at, from = std::min(frames - span, std::max(0.0, viewFrom_ + by));
+        viewFrom_ = from;
+        viewTo_ = from + span;
+      } else if (dragEdge_ == 3) {
+        const std::vector<session::WarpMarker>& marks = clip->warp;
+        if (dragMark_ < (int)marks.size()) {   // between its neighbours
+          const int64_t low = dragMark_ > 0 ? marks[(size_t)dragMark_ - 1].frame + 256 : 0;
+          const int64_t high = dragMark_ + 1 < (int)marks.size() ? marks[(size_t)dragMark_ + 1].frame - 256 : clip->frames;
+          if (low <= high) dragFrame_ = std::min(high, std::max(low, at));
+        }
+      } else if (dragEdge_ == 1) {
+        if (clip->warped() && !ImGui::GetIO().KeyShift) at = std::max<int64_t>(0, onBeat(at));
         dragStart_ = std::min(at, dragEnd_ - session::Clip::kMinRegion);
       } else {
         // The end lands on whole beats from the start; Shift, or an unknown tempo, leaves it free.
-        if (beat > 0.0 && !ImGui::GetIO().KeyShift)
+        if (clip->warped() && !ImGui::GetIO().KeyShift) {
+          at = (int64_t)std::llround(clip->frameAt(clip->beatAt((double)dragStart_) + std::max(1.0, std::round(clip->beatAt((double)at) - clip->beatAt((double)dragStart_)))));
+        } else if (beat > 0.0 && !ImGui::GetIO().KeyShift)
           at = dragStart_ + (int64_t)std::llround(std::max(1.0, std::round((double)(at - dragStart_) / beat)) * beat);
         dragEnd_ = std::max(std::min(at, clip->frames), dragStart_ + session::Clip::kMinRegion);
       }
     } else if (dragEdge_) {   // let go: applied once, because it rebuilds the clip's samples
-      dragEdge_ = 0;
-      if (dragStart_ != clip->start || dragEnd_ != clip->regionEnd()) {
+      const int let = std::exchange(dragEdge_, 0);
+      if (let == 3) {
+        const int index = perform_.set().clipAt(selectedTrack_, selectedScene_), mark = dragMark_;
+        if (mark < (int)clip->warp.size() && dragFrame_ != clip->warp[(size_t)mark].frame) {
+          edit([&](session::Set* set, std::string*) {
+            session::Clip* c = set->clip(index);
+            // An edge on that beat goes with it.
+            const int64_t was = c->warp[(size_t)mark].frame;
+            const int64_t start = std::llabs(c->start - was) <= 1 ? dragFrame_ : c->start, end = std::llabs(c->regionEnd() - was) <= 1 ? dragFrame_ : c->regionEnd();
+            c->warp[(size_t)mark].frame = dragFrame_;
+            c->setRegion(start, end);
+            return true;
+          }, "warp");
+          clip = perform_.set().clip(index);
+          if (!clip) return;
+        }
+      } else if (let != 4 && (dragStart_ != clip->start || dragEnd_ != clip->regionEnd())) {
         setRegion(dragStart_, dragEnd_);
         clip = perform_.set().clip(perform_.set().clipAt(selectedTrack_, selectedScene_));
         if (!clip) return;
@@ -552,9 +661,19 @@ void Ui::waveBand(float left, float top, float width, float height) {
     const int64_t from = dragEdge_ ? dragStart_ : clip->start, to = dragEdge_ ? dragEnd_ : clip->regionEnd();
 
     const std::vector<float>& peaks = peaks_[clip->audio];
+    dl->PushClipRect(a, b, true);
     const float x0 = xOf((double)from), x1 = xOf((double)to);
     dl->AddRectFilled(ImVec2(x0, a.y + 1.0f), ImVec2(x1, b.y - 1.0f), IM_COL32(255, 45, 135, 36));
-    if (beat > 0.0 && (double)(x1 - x0) / ((double)(to - from) / beat) > (double)S(3)) {
+    if (clip->warped() && beatW > S(3)) {   // its markers: the beats as they were played
+      for (size_t i = 0; i < clip->warp.size(); i++) {
+        const bool held = dragEdge_ == 3 && dragMark_ == (int)i;
+        const float x = xOf((double)(held ? dragFrame_ : clip->warp[i].frame));
+        if (x < a.x - S(4) || x > b.x + S(4)) continue;
+        const bool bar = std::fmod(std::fabs(std::round(clip->warp[i].beat - clip->beatAt((double)clip->start))), 4.0) == 0.0;
+        dl->AddLine(ImVec2(x, a.y), ImVec2(x, held || beatW > S(10) ? b.y : a.y + (bar ? S(12) : S(6))), held ? kPink : kGreen, held ? S(2) : S(1));
+        if (beatW > S(10)) dl->AddTriangleFilled(ImVec2(x - S(4), a.y), ImVec2(x + S(4), a.y), ImVec2(x, a.y + S(7)), held ? kPink : kGreen);
+      }
+    } else if (beat > 0.0 && (double)(x1 - x0) / ((double)(to - from) / beat) > (double)S(3)) {
       int n = 0;
       for (double f = (double)from; f < (double)to; f += beat, n++)
         dl->AddLine(ImVec2(xOf(f), a.y), ImVec2(xOf(f), a.y + (n % 4 ? S(5) : S(12))), kMuted);
@@ -562,7 +681,8 @@ void Ui::waveBand(float left, float top, float width, float height) {
     if (!peaks.empty()) {
       const int columns = std::max(1, (int)w);
       for (int x = 0; x < columns; x++) {
-        const int k0 = std::min(kPeaks - 1, x * kPeaks / columns), k1 = std::min(kPeaks, std::max(k0 + 1, (x + 1) * kPeaks / columns));
+        const double each = span / frames * (double)kPeaks / (double)columns, first = viewFrom_ / frames * (double)kPeaks;
+        const int k0 = std::min(kPeaks - 1, (int)(first + x * each)), k1 = std::min(kPeaks, std::max(k0 + 1, (int)(first + (x + 1) * each)));
         float lo = 0.0f, hi = 0.0f;
         for (int k = k0; k < k1; k++) {
           lo = std::min(lo, peaks[(size_t)k * 2]);
@@ -579,8 +699,11 @@ void Ui::waveBand(float left, float top, float width, float height) {
     dl->AddRectFilled(ImVec2(x1 - S(2), a.y), ImVec2(x1 + S(1), b.y), kPink);
     if (perform_.playingClip(selectedTrack_) == perform_.set().clipAt(selectedTrack_, selectedScene_)) {
       const double at = perform_.clipProgress(selectedTrack_);
-      if (at >= 0.0) dl->AddLine(ImVec2(xOf((double)from + at * (double)(to - from)), a.y), ImVec2(xOf((double)from + at * (double)(to - from)), b.y), kPink, S(2));
+      // In a warped clip it moves over the file as unevenly as that was played.
+      const double place = clip->warped() ? clip->frameAt(clip->beatAt((double)from) + at * clip->beats()) : (double)from + at * (double)(to - from);
+      if (at >= 0.0) dl->AddLine(ImVec2(xOf(place), a.y), ImVec2(xOf(place), b.y), kPink, S(2));
     }
+    dl->PopClipRect();
   }
 
   // Finer than a finger: the start in hundredths of a second (the whole part moves with it), the end in beats.
@@ -598,13 +721,42 @@ void Ui::waveBand(float left, float top, float width, float height) {
     return hit && clip;
   };
   const int64_t from = clip ? clip->start : 0, to = clip ? clip->regionEnd() : 0;
+  const bool warped = clip && clip->warped();
+  const auto beatsOn = [&](int64_t frame, double n) { return (int64_t)std::llround(clip->frameAt(clip->beatAt((double)frame) + n)); };
+  if (warped) {   // by whole beats: that is what its edges are on
+    if (button("< IN", "start a beat earlier") && beatsOn(from, -1.0) >= 0) setRegion(beatsOn(from, -1.0), beatsOn(to, -1.0));
+    if (button("IN >", "start a beat later") && beatsOn(to, 1.0) <= clip->frames) setRegion(beatsOn(from, 1.0), beatsOn(to, 1.0));
+    if (button("< OUT", "one beat shorter") && beatsOn(to, -1.0) > from) setRegion(from, beatsOn(to, -1.0));
+    if (button("OUT >", "one beat longer") && beatsOn(to, 1.0) <= clip->frames) setRegion(from, beatsOn(to, 1.0));
+  } else {
   if (button("< IN", "start a hundredth of a second earlier") && from > 0) setRegion(std::max<int64_t>(0, from - fine), to - std::min(from, fine));
   if (button("IN >", "start a hundredth of a second later")) setRegion(from + fine, to + fine);
   if (button("< OUT", "one beat shorter")) setRegion(from, std::max(from + session::Clip::kMinRegion, to - step));
   if (button("OUT >", "one beat longer")) setRegion(from, to + step);
+  }
   if (button(detecting() ? "..." : "TRIM", "find the whole beats in the file and use those") && !detecting())
     detectTempo(perform_.set().clipAt(selectedTrack_, selectedScene_), false, true);
   if (button("ALL", "the whole file")) setRegion(0, 0);
+  // The second row: warp, and how much of the file is shown.
+  const float fifth = (width - 4.0f * gap) / 5.0f, row = b.y + gap + btnH + gap;
+  ImGui::SetCursorScreenPos(ImVec2(left, row));
+  if (stateButton(detecting() ? "..." : "WARP", warped, kGreen, kInverse, ImVec2(fifth, btnH)) && clip && !detecting()) setWarp(!warped);
+  if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", warped ? "back to one steady tempo" : "find every beat and even them out, for a tempo that wanders");
+  warpBox_ = rectOf(ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
+  static const char* const kView[4] = {"ZOOM -", "ZOOM +", "<", ">"};
+  for (int i = 0; i < 4; i++) {
+    ImGui::SetCursorScreenPos(ImVec2(left + (float)(i + 1) * (fifth + gap), row));
+    if (!ImGui::Button(kView[i], ImVec2(fifth, btnH)) || !clip) continue;
+    const double span = viewTo_ - viewFrom_;
+    if (i < 2) {
+      // About the place touched last, or the middle when that is out of sight.
+      const double around = focus_ >= viewFrom_ && focus_ <= viewTo_ ? focus_ : 0.5 * (viewFrom_ + viewTo_);
+      zoomWave(i == 0 ? 0.5 : 2.0, around);
+    } else {
+      viewFrom_ = std::min((double)clip->frames - span, std::max(0.0, viewFrom_ + (i == 2 ? -0.5 : 0.5) * span));
+      viewTo_ = viewFrom_ + span;
+    }
+  }
   ImGui::PopStyleVar();
   ImGui::EndDisabled();
 }
@@ -1515,6 +1667,7 @@ void Ui::frame() {
       syncBox_ = rectOf(ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
       ImGui::SameLine();
       if (!clipBpmHeld_) clipBpm_ = (float)shown.bpm;
+      ImGui::BeginDisabled(shown.warped());   // it comes from the markers
       ImGui::SetNextItemWidth(each);
       ImGui::DragFloat("##clipbpm", &clipBpm_, 0.05f, 30.0f, 400.0f, known ? "%.2f" : detecting() ? "..." : "BPM ?");
       clipBpmHeld_ = ImGui::IsItemActive();
@@ -1522,11 +1675,12 @@ void Ui::frame() {
         const double bpm = std::min(400.0, std::max(30.0, (double)clipBpm_));
         change([bpm](session::Clip* c) { c->bpm = bpm; });
       }
+      ImGui::EndDisabled();
       const float small = (each - gap) * 0.5f;
       ImGui::SameLine();
-      if (ImGui::Button("/2", ImVec2(small, h))) change([](session::Clip* c) { c->bpm *= 0.5; });
+      if (ImGui::Button("/2", ImVec2(small, h))) change([](session::Clip* c) { for (session::WarpMarker& m : c->warp) m.beat *= 0.5; c->bpm *= 0.5; });
       ImGui::SameLine();
-      if (ImGui::Button("x2", ImVec2(small, h))) change([](session::Clip* c) { c->bpm *= 2.0; });
+      if (ImGui::Button("x2", ImVec2(small, h))) change([](session::Clip* c) { for (session::WarpMarker& m : c->warp) m.beat *= 2.0; c->bpm *= 2.0; });
       ImGui::EndDisabled();
       ImGui::SameLine();
       ImGui::BeginDisabled(!target || target->audio.empty() || detecting());

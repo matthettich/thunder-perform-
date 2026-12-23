@@ -14,12 +14,62 @@
 namespace tp {
 namespace session {
 
-bool stretchSamples(std::vector<float>* left, std::vector<float>* right, int rate, int64_t outFrames, bool loop) {
+namespace {
+// Where in the clip's own samples its output is, for places asked for in rising order. Outside 0 .. 1 a loop goes round,
+// anything else goes on at the clip's average speed.
+class Path {
+ public:
+  Path(const std::vector<WarpPoint>& points, double in, bool loop) : p_(points), in_(in), loop_(loop) {}
+  double at(double out) {
+    double round = std::floor(out);
+    if (!loop_ && (out < 0.0 || out >= 1.0)) return out * in_;
+    out -= round;
+    if (i_ + 1 >= p_.size() || out < p_[i_].out) i_ = 0;
+    while (i_ + 2 < p_.size() && out >= p_[i_ + 1].out) i_++;
+    const WarpPoint &a = p_[i_], &b = p_[i_ + 1];
+    return round * in_ + a.in + (out - a.out) * (b.in - a.in) / (b.out - a.out);
+  }
+
+ private:
+  const std::vector<WarpPoint>& p_;
+  double in_;
+  bool loop_;
+  size_t i_ = 0;
+};
+
+float sampleAt(const std::vector<float>& s, int64_t i, bool loop) {
+  const int64_t n = (int64_t)s.size();
+  if (loop) i = ((i % n) + n) % n;
+  if (i < 0 || i >= n) return 0.0f;
+  return std::isfinite(s[(size_t)i]) ? s[(size_t)i] : 0.0f;
+}
+}  // namespace
+
+void warpSamples(std::vector<float>* left, std::vector<float>* right, const std::vector<WarpPoint>& warp, bool loop) {
+  if (warp.size() < 2 || left->empty()) return;
+  for (std::vector<float>* side : {left, right}) {
+    if (!side || side->empty()) continue;
+    const std::vector<float> from = *side;
+    const double n = (double)from.size(), scale = n / warp.back().in;   // the file may be a frame off its header
+    Path path(warp, warp.back().in, loop);
+    for (size_t i = 0; i < side->size(); i++) {
+      const double at = path.at((double)i / n) * scale, whole = std::floor(at);
+      const float t = (float)(at - whole);
+      const int64_t k = (int64_t)whole;
+      const float a = sampleAt(from, k - 1, loop), b = sampleAt(from, k, loop), c = sampleAt(from, k + 1, loop), d = sampleAt(from, k + 2, loop);
+      (*side)[i] = b + 0.5f * t * (c - a + t * (2.0f * a - 5.0f * b + 4.0f * c - d + t * (3.0f * (b - c) + d - a)));
+    }
+  }
+}
+
+bool stretchSamples(std::vector<float>* left, std::vector<float>* right, int rate, int64_t outFrames, bool loop,
+                    const std::vector<WarpPoint>* warp) {
+  if (warp && warp->size() < 2) warp = nullptr;
   const int64_t in = (int64_t)left->size();
   if (in < 1 || outFrames < 1 || rate < 1000 || outFrames > (int64_t)1 << 29) return false;
   const bool stereo = right && !right->empty();
   if (stereo && (int64_t)right->size() != in) return false;
-  if (outFrames == in) return true;
+  if (outFrames == in && !warp) return true;
   const double ratio = (double)outFrames / (double)in;
   if (!(ratio >= 0.125 && ratio <= 8.0)) return false;
 
@@ -37,6 +87,31 @@ bool stretchSamples(std::vector<float>* left, std::vector<float>* right, int rat
   if (totalIn > (int64_t)1 << 30 || totalOut > (int64_t)1 << 30) return false;
 
   std::vector<std::vector<float>> source((size_t)channels), result((size_t)channels);
+  if (warp) {
+    // Fed a little at a time, each time as much of the clip as its path says. What comes out was worked on
+    // outputLatency() ago, and that work needs what is inputLatency() further on: so the feeding runs ahead of both.
+    Path path(*warp, (double)in, loop);
+    const double ahead = (double)stretch.inputLatency(), behind = (double)stretch.outputLatency();
+    const auto fedBy = [&](int64_t out) {
+      return (int64_t)std::llround(path.at(((double)(out - leadOut) + behind) / (double)outFrames) + ahead);
+    };
+    constexpr int kStep = 128;
+    const int64_t total = leadOut + outFrames;
+    std::vector<std::vector<float>> give((size_t)channels), take((size_t)channels, std::vector<float>((size_t)kStep));
+    for (std::vector<float>& r : result) r.reserve((size_t)(total + kStep));
+    int64_t fed = fedBy(0);
+    for (int64_t made = 0; made < total; made += kStep) {
+      const int64_t upTo = std::max(fed, fedBy(made + kStep));
+      for (int c = 0; c < channels; c++) {
+        std::vector<float>& g = give[(size_t)c];
+        g.resize((size_t)(upTo - fed));
+        for (int64_t i = fed; i < upTo; i++) g[(size_t)(i - fed)] = sampleAt(c == 0 ? *left : *right, i, loop);
+      }
+      stretch.process(give, (int)(upTo - fed), take, kStep);
+      for (int c = 0; c < channels; c++) result[(size_t)c].insert(result[(size_t)c].end(), take[(size_t)c].begin(), take[(size_t)c].end());
+      fed = upTo;
+    }
+  } else {
   for (int c = 0; c < channels; c++) {
     const std::vector<float>& from = c == 0 ? *left : *right;
     std::vector<float>& to = source[(size_t)c];
@@ -51,6 +126,7 @@ bool stretchSamples(std::vector<float>* left, std::vector<float>* right, int rat
     result[(size_t)c].assign((size_t)totalOut, 0.0f);
   }
   if (!stretch.exact(source, (int)totalIn, result, (int)totalOut)) return false;
+  }
   // The stretcher's phases do not come round with the loop, so the end does not meet the start by itself. What it made
   // just BEFORE the start does: the last 20 ms fade over to that.
   const int64_t blend = loop ? std::min<int64_t>(outFrames / 4, rate / 50) : 0;
