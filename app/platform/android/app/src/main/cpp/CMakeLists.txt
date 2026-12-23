@@ -85,6 +85,7 @@ target_include_directories(thunderperform PRIVATE
   "${REPO}/app/midi"
   "${REPO}/app/perform"
   "${REPO}/app/session"
+  "${REPO}/app/song"
   "${REPO}/thunder-plus/io/vendor/miniaudio"
   "${REPO}/app/session/vendor/signalsmith"
   "${REPO}/thunder-plus/native/core/include"

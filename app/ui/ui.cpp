@@ -21,6 +21,7 @@
 #include "host.h"
 #include "imgui.h"
 #include "demo.h"
+#include "clip.h"        // tp::looksLikeSong, keepSong, applySong: a Thunder Plus song as a clip
 #include "audiofile.h"   // importClipAudio, resolveSetPath: the footer's one call and its stored-file check
 #include "midi_in.h"
 #include "mixer.h"      // session::MixerState: the band's values, and the rules they answer with
@@ -423,6 +424,7 @@ bool Ui::loadSet(const std::string& path, std::string* error) {
     return false;
   }
   mapper_ = session::MidiMapper();   // what the old set's faders were is nothing to this one
+  dropSongs();
   // The set's own folder is what its stored audio paths are relative to; only a set that loaded may name it.
   setFolder_ = session::setFolderFor(path);
   setPath_ = path;   // SAVE writes back here without asking again (decision 28)
@@ -436,6 +438,7 @@ bool Ui::loadSet(const std::string& path, std::string* error) {
   note(b);
   addDemo();
   if (perform_.set().midi.empty() && !profileFolder_.empty() && fileExists(midiMapPath().c_str())) recallMidi();
+  askSongs();
   if (error) error->clear();
   return true;
 }
@@ -457,6 +460,7 @@ bool Ui::edit(const std::function<bool(session::Set*, std::string*)>& change, co
 }
 
 bool Ui::importSelected(const std::string& path, std::string* error) {
+  if (looksLikeSong(path)) return importSong(path, error);
   const int track = selectedTrack_, scene = selectedScene_;
   const bool done = edit([&](session::Set* set, std::string* why) {
     if (track < 0 || scene < 0) { *why = "press a pad first; the import goes into the pad you pressed last"; return false; }
@@ -470,6 +474,9 @@ bool Ui::importSelected(const std::string& path, std::string* error) {
     clip.sync = false;
     clip.start = clip.end = 0;
     clip.warp.clear();
+    clip.song.clear();
+    clip.songKey.clear();
+    clip.songNotes.clear();
     const bool fresh = cell.kind != session::CellKind::Clip;
     if (!session::importClipAudio(&clip, setFolder_, path, why)) {
       if (why->empty()) *why = "the file did not import";
@@ -501,6 +508,174 @@ bool Ui::importSelected(const std::string& path, std::string* error) {
                 now ? (long long)now->frames : 0, now ? now->rate : 0);
   note(b);
   return true;
+}
+
+// ---- a Thunder Plus song on a pad (docs/DECISIONS.md 54) ---------------------------------------------------------------
+
+namespace {
+#if defined(__ANDROID__)
+constexpr uint64_t kSongCacheBytes = 2ull << 30;
+#else
+constexpr uint64_t kSongCacheBytes = 8ull << 30;
+#endif
+}  // namespace
+
+SongRenderer* Ui::songs() {
+  if (!songs_ && !profileFolder_.empty()) songs_ = std::make_unique<SongRenderer>(profileFolder_ + "/songs");
+  return songs_.get();
+}
+
+void Ui::setSongRenderer(std::unique_ptr<SongRenderer> renderer) {
+  songJobs_.clear();
+  songs_ = std::move(renderer);
+  askSongs();
+}
+
+bool Ui::importSong(const std::string& path, std::string* error) {
+  const int track = selectedTrack_, scene = selectedScene_;
+  SongJob job;
+  job.import = true;
+  int index = -1;
+  const bool done = edit([&](session::Set* set, std::string* why) {
+    if (track < 0 || scene < 0) { *why = "press a pad first; the import goes into the pad you pressed last"; return false; }
+    if (!set->inGrid(track, scene)) { *why = "that pad is no longer in the grid"; return false; }
+    session::Cell cell = set->cell(track, scene);
+    if (cell.kind == session::CellKind::Stop) { *why = "that pad is a stop; clear it first"; return false; }
+    if (!songs()) { *why = "this build has no folder to keep rendered songs in"; return false; }
+    std::string stored;
+    if (!keepSong(setFolder_, path, &stored, why)) return false;
+    job.song = stored;
+    job.fresh = cell.kind != session::CellKind::Clip || !set->clip(cell.clip);
+    if (!job.fresh) {
+      session::Clip* clip = set->clip(cell.clip);
+      index = cell.clip;
+      // A song put there a moment ago and not ready yet is not something to go back to.
+      job.before = *clip;
+      for (const SongJob& j : songJobs_)
+        if (j.clip == index && j.import) job.before = j.before, job.fresh = j.fresh;
+      clip->song = stored;
+      clip->songKey.clear();
+      clip->songNotes.clear();
+      return true;
+    }
+    session::Clip clip;
+    const size_t slash = path.find_last_of("/\\");
+    const std::string file = slash == std::string::npos ? path : path.substr(slash + 1);
+    clip.name = file.substr(0, file.find_last_of('.'));
+    clip.color = kTrackColours[(size_t)track % (sizeof kTrackColours / sizeof kTrackColours[0])];
+    clip.song = stored;
+    cell.kind = session::CellKind::Clip;
+    cell.clip = index = perform_.freeClip(*set);
+    if (index >= perform::kEnginePads) { *why = "the set is full: 256 clips"; return false; }
+    if ((size_t)index < set->clips.size()) set->clips[(size_t)index] = clip;
+    else set->clips.push_back(clip);
+    set->setCell(track, scene, cell);
+    return true;
+  }, "import", error);
+  if (!done) return false;
+  fileCheckFor_.clear();
+  askSong(index, std::move(job));
+  note("song: rendering '" + perform_.set().clip(index)->name + "'");
+  return true;
+}
+
+bool Ui::askSong(int index, SongJob job) {
+  SongRenderer* const r = songs();
+  const session::Clip* clip = perform_.set().clip(index);
+  if (!r || !clip || !clip->fromSong()) return false;
+  for (size_t i = songJobs_.size(); i-- > 0;)
+    if (songJobs_[i].clip == index) {
+      r->forget(songJobs_[i].id);
+      songJobs_.erase(songJobs_.begin() + (std::ptrdiff_t)i);
+    }
+  job.clip = index;
+  job.song = clip->song;
+  // Always at one rate, whatever the device runs at: the engine converts a pad's rate, and a render stays good everywhere.
+  job.id = r->requestFile(session::resolveSetPath(setFolder_, clip->song));
+  songJobs_.push_back(std::move(job));
+  return true;
+}
+
+void Ui::askSongs() {
+  const session::Set& set = perform_.set();
+  for (int i = 0; i < (int)set.clips.size(); i++)
+    if (set.clips[(size_t)i].fromSong() && set.clipInUse(i)) askSong(i, SongJob());
+}
+
+void Ui::dropSongs() {
+  for (const SongJob& job : songJobs_)
+    if (songs_) songs_->forget(job.id);
+  songJobs_.clear();
+}
+
+double Ui::songProgress(int index) const {
+  for (const SongJob& job : songJobs_)
+    if (job.clip == index) return job.progress;
+  return -1.0;
+}
+
+void Ui::takeSongs() {
+  if (songJobs_.empty() || !songs_) return;
+  for (size_t i = 0; i < songJobs_.size();) {
+    SongJob& waiting = songJobs_[i];
+    const session::Clip* clip = perform_.set().clip(waiting.clip);
+    const bool wanted = clip && clip->song == waiting.song && perform_.set().clipInUse(waiting.clip);
+    const SongState state = wanted ? songs_->state(waiting.id) : SongState();
+    if (state.status == SongStatus::Waiting || state.status == SongStatus::Rendering) {
+      waiting.progress = state.progress;
+      i++;
+      continue;
+    }
+    // From here on it is off the list: the edits below may start others.
+    const SongJob job = std::move(waiting);
+    songJobs_.erase(songJobs_.begin() + (std::ptrdiff_t)i);
+    if (!wanted) {
+      songs_->forget(job.id);
+      continue;
+    }
+    const std::string name = clip->name;
+    if (state.status == SongStatus::Ready) {
+      if (clip->songKey != state.key || clip->audio != state.song.wavPath) {
+        const bool put = edit([&](session::Set* set, std::string*) {
+          applySong(set->clip(job.clip), state.key, state.song);
+          return true;
+        }, "song");
+        if (put) {
+          fileCheckFor_.clear();
+          const session::Clip* now = perform_.set().clip(job.clip);
+          char b[192];
+          const int beats = (int)std::lround(now->beats());
+          if (now->bpm > 0.0) std::snprintf(b, sizeof b, "song: '%s' is ready, %d beats at %.0f BPM", name.c_str(), beats, now->bpm);
+          else std::snprintf(b, sizeof b, "song: '%s' is ready", name.c_str());
+          note(std::string(b) + (now->songNotes.empty() ? "" : " - see SONG for what is missing"));
+        }
+      }
+    } else {
+      const std::string why = state.message.empty() ? "the song could not be rendered" : state.message;
+      if (job.import) {
+        edit([&](session::Set* set, std::string*) {
+          if (!job.fresh) {
+            *set->clip(job.clip) = job.before;
+            return true;
+          }
+          for (session::Cell& cell : set->cells)
+            if (cell.kind == session::CellKind::Clip && cell.clip == job.clip) cell = session::Cell();
+          return true;
+        }, "song");
+        error_ = "'" + name + "': " + why;
+        // What it goes back to may be a song that was not ready either.
+        if (!job.fresh && job.before.fromSong()) askSong(job.clip, SongJob());
+      }
+      note("song: '" + name + "': " + why);
+    }
+    songs_->forget(job.id);
+  }
+  if (!songJobs_.empty()) return;
+  // All there: what this set plays stays, and of the rest only the newest few gigabytes.
+  std::set<std::string> keep;
+  for (const session::Clip& clip : perform_.set().clips)
+    if (!clip.songKey.empty()) keep.insert(clip.songKey);
+  songs_->prune(kSongCacheBytes, std::move(keep));
 }
 
 void Ui::detectTempo(int index, bool follow, bool trim, bool warp) {
@@ -920,7 +1095,7 @@ bool Ui::browseImport(std::string* error) {
   if (!chooser_) return fail("this build has no file dialog; type a path instead");
   FileRequest request;
   request.purpose = FilePurpose::OpenAudio;
-  request.title = "Import a clip's audio";
+  request.title = "Import a sound or a Thunder Plus song";
   request.folder = setFolder_;
   std::string path, why;
   if (!chooser_(chooserUser_, request, &path, &why)) {
@@ -1021,6 +1196,20 @@ bool Ui::save(std::string* error) {
         if (file == clip.audio) continue;
         clip.audio = session::setRelativePath(folder, file);
       }
+    }
+    // A song goes into the set's own media folder, so the set can be rendered again wherever it is opened.
+    for (size_t i = 0; i < copy.clips.size(); i++) {
+      session::Clip& clip = copy.clips[i];
+      if (!clip.fromSong()) continue;
+      const std::string file = session::resolveSetPath(setFolder_, clip.song);
+      std::string stored, whyNot;
+      if (!keepSong(folder, file, &stored, &whyNot)) {
+        note("song: '" + clip.name + "' was not copied into the set: " + whyNot);
+        stored = file;
+      }
+      for (SongJob& job : songJobs_)
+        if (job.clip == (int)i && job.song == clip.song) job.song = stored;
+      clip.song = stored;
     }
     // An edit like any other: the same files under other names, so what plays goes on.
     std::string why;
@@ -1159,6 +1348,7 @@ void Ui::pump() {
 
   notePads();
   takeTempos();
+  takeSongs();
 }
 
 void Ui::frame() {
@@ -1229,7 +1419,7 @@ void Ui::frame() {
   applyRepeats();   // once, with every track's finger known: a repeat must not be let go of for a moment
 
   // ---- the panel: a rule, its title on ink, its tabs at the far end, and what it is about
-  saveBox_ = loopBox_ = syncBox_ = panelTab_[0] = panelTab_[1] = Box();
+  saveBox_ = loopBox_ = syncBox_ = songBox_ = panelTab_[0] = panelTab_[1] = Box();
   if (showPanel) {
     const float titleH = S(24);
     const session::Set& set = perform_.set();
@@ -1258,7 +1448,11 @@ void Ui::frame() {
         }
         missing = !clip->audio.empty() && fileCheckState_ == 2;
         char more[64] = "";
-        if (missing) title += "  ·  FILE MISSING";
+        if (const double done = songProgress(sel.clip); done >= 0.0 && (missing || clip->audio.empty())) {
+          missing = false;
+          std::snprintf(more, sizeof more, "  ·  RENDERING %d%%", (int)(done * 100.0));
+          title += more;
+        } else if (missing) title += "  ·  FILE MISSING";
         else if (!clip->audio.empty() && clip->rate > 0) {
           if (clip->bpm > 0.0) std::snprintf(more, sizeof more, clip->beats() == std::floor(clip->beats()) ? "  ·  %.2f s  ·  %.0f beats" : "  ·  %.2f s  ·  %.2f beats", (double)clip->regionFrames() / clip->rate, clip->beats());
           else std::snprintf(more, sizeof more, "  ·  %.2f s", (double)clip->regionFrames() / clip->rate);
@@ -1605,7 +1799,9 @@ void Ui::gridAndMixer(const ImVec2& origin, float width, float mixY, float mixRo
         std::string about;   // under the name, when there is room: how long, and whether it follows the tempo
         if (cellH > S(44) && cell.clip != perform_.cuedClip()) {
           char text[48] = "";
-          if (silent) std::snprintf(text, sizeof text, "%s", inW > S(70) ? "NO SOUND YET" : "EMPTY");
+          if (const double done = songProgress(cell.clip); done >= 0.0)
+            std::snprintf(text, sizeof text, inW > S(90) ? "RENDERING %d%%" : "%d%%", (int)(done * 100.0));
+          else if (silent) std::snprintf(text, sizeof text, "%s", inW > S(70) ? "NO SOUND YET" : "EMPTY");
           else if (clip->bpm > 0.0 && inW > S(48)) std::snprintf(text, sizeof text, "%g beats%s", std::round(clip->beats() * 100.0) / 100.0, inW < S(120) || !clip->sync ? "" : clip->keepPitch ? " · STRETCH" : " · SPEED");
           else if (clip->bpm > 0.0) std::snprintf(text, sizeof text, "%g", std::round(clip->beats() * 100.0) / 100.0);
           else if (clip->rate > 0) std::snprintf(text, sizeof text, "%.1f s", (double)clip->regionFrames() / clip->rate);
@@ -1621,7 +1817,7 @@ void Ui::gridAndMixer(const ImVec2& origin, float width, float mixY, float mixRo
 
       if (activated) {
         std::string why;
-        if (silent) note((clip ? clip->name : std::string("this pad")) + " has no sound yet: EDIT, then IMPORT");
+        if (silent) note((clip ? clip->name : std::string("this pad")) + (songProgress(cell.clip) >= 0.0 ? " is still being rendered" : " has no sound yet: EDIT, then IMPORT"));
         if (perform_.press(t, s, &why) < 0 && !why.empty()) note(why);
         mousePad_ = t;
         mouseClip_ = cell.clip;
@@ -1870,7 +2066,7 @@ void Ui::clipPanel(const ImVec2& at, float width, float h) {
     if (chooser_) browseImport(&why);   // a refusal lands in error_, which the news line shows; a cancel says nothing
     else ImGui::OpenPopup("##path");
   }
-  tip("a sound file for this pad");
+  tip("a sound file, or a Thunder Plus song, for this pad");
   ImGui::EndDisabled();
   if (ImGui::BeginPopup("##path")) {   // no dialog in this build: the path is typed
     ImGui::SetNextItemWidth(std::min(width, S(420)));
@@ -1937,11 +2133,34 @@ void Ui::clipPanel(const ImVec2& at, float width, float h) {
   if (cellButton("##double", "BEATS", "x 2", next(), size)) change([](session::Clip* c) { for (session::WarpMarker& m : c->warp) m.beat *= 2.0; c->bpm *= 2.0; });
   tip("heard twice too slow");
   ImGui::EndDisabled();
-  ImGui::BeginDisabled(!target || target->audio.empty() || detecting());
-  if (cellButton("##find", "TEMPO", detecting() ? "..." : "FIND", next(), size)) detectTempo(sel.clip, false);
-  tip("listen for the tempo again");
   ImGui::EndDisabled();
-  ImGui::EndDisabled();
+  if (target && target->fromSong()) {   // its tempo is written in it: here is what the render leaves out
+    const double done = songProgress(sel.clip);
+    const size_t notes = target->songNotes.size();
+    if (done >= 0.0) std::snprintf(text, sizeof text, "%d%%", (int)(done * 100.0));
+    else if (notes) std::snprintf(text, sizeof text, notes == 1 ? "1 NOTE" : "%d NOTES", (int)notes);
+    else std::snprintf(text, sizeof text, "%s", target->songKey.empty() ? "NONE" : "WHOLE");
+    if (cellButton("##song", "SONG", text, next(), size, notes > 0 && done < 0.0, kPink, kInk)) ImGui::OpenPopup("##songnotes");
+    songBox_ = rectOf(ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
+    tip("the Thunder Plus song this clip is, and what is missing from it here");
+    ImGui::SetNextWindowSizeConstraints(ImVec2(0.0f, 0.0f), ImVec2(FLT_MAX, ImGui::GetIO().DisplaySize.y * 0.6f));
+    if (ImGui::BeginPopup("##songnotes")) {
+      const float wrap = std::min(width - S(24), S(420));
+      ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + wrap);
+      ImGui::TextUnformatted(target->song.substr(target->song.find_last_of("/\\") + 1).c_str());
+      ImGui::Separator();
+      if (target->songNotes.empty())
+        ImGui::TextUnformatted(done >= 0.0 ? "It is being rendered." : target->songKey.empty() ? "It has not been rendered." : "Everything in the song is in the clip.");
+      for (const std::string& line : target->songNotes) ImGui::TextUnformatted(line.c_str());
+      ImGui::PopTextWrapPos();
+      ImGui::EndPopup();
+    }
+  } else {
+    ImGui::BeginDisabled(!target || target->audio.empty() || detecting());
+    if (cellButton("##find", "TEMPO", detecting() ? "..." : "FIND", next(), size)) detectTempo(sel.clip, false);
+    tip("listen for the tempo again");
+    ImGui::EndDisabled();
+  }
   ImGui::BeginDisabled(!picked);
   if (picked && sel.kind == session::CellKind::Empty) {
     if (cellButton("##makestop", "PAD", "STOP", next(), size))
@@ -2251,6 +2470,7 @@ std::string Ui::midiMapPath() const { return profileFolder_ + "/controller.tpmid
 
 void Ui::setProfileFolder(const std::string& folder) {
   profileFolder_ = folder;
+  if (songJobs_.empty()) askSongs();   // a set that was open before there was somewhere to render to
   addDemo();
   if (!folder.empty() && perform_.set().midi.empty() && fileExists(midiMapPath().c_str())) recallMidi();
 }

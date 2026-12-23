@@ -98,7 +98,7 @@ bool chooseFile(void* user, const tp::ui::FileRequest& request, std::string* pat
   ofn.lStructSize = sizeof(ofn);
   ofn.hwndOwner = (HWND)user;
   ofn.lpstrFilter = set ? L"Thunder Perform sets (*.tpset)\0*.tpset\0All files\0*.*\0"
-                        : L"Audio files (WAV, AIFF, FLAC, MP3, Ogg)\0*.wav;*.aif;*.aiff;*.aifc;*.flac;*.mp3;*.ogg;*.oga\0All files\0*.*\0";
+                        : L"Sounds and Thunder Plus songs\0*.wav;*.aif;*.aiff;*.aifc;*.flac;*.mp3;*.ogg;*.oga;*.thunder;*.json\0All files\0*.*\0";
   ofn.lpstrFile = file;
   ofn.nMaxFile = (DWORD)(sizeof(file) / sizeof(file[0]));
   ofn.lpstrTitle = title.empty() ? nullptr : title.c_str();

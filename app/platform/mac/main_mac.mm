@@ -60,7 +60,7 @@ bool chooseFile(void* user, const tp::ui::FileRequest& request, std::string* pat
     open.resolvesAliases = YES;
   }
   panel.title = [NSString stringWithUTF8String:request.title.c_str()];
-  panel.allowedFileTypes = set ? @[ @"tpset" ] : @[ @"wav", @"aif", @"aiff", @"aifc", @"flac", @"mp3", @"ogg", @"oga" ];
+  panel.allowedFileTypes = set ? @[ @"tpset" ] : @[ @"wav", @"aif", @"aiff", @"aifc", @"flac", @"mp3", @"ogg", @"oga", @"thunder", @"json" ];
   // allowedFileTypes is deprecated in 12.0, still the one API every SDK has
   if (save && !request.suggested.empty()) {
     panel.nameFieldStringValue = [NSString stringWithUTF8String:request.suggested.c_str()];

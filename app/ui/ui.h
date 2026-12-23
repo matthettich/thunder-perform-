@@ -28,6 +28,7 @@
 #include <string>
 #include <vector>
 
+#include "cache.h"   // SongRenderer: a Thunder Plus song on a pad is a render of it
 #include "imgui.h"   // ImVec2: Ui::cellBox answers where a pad was drawn
 #include "perform.h"
 
@@ -66,7 +67,7 @@ struct Display {
 // asks it. A build with none — the Linux harness, a test — hides BROWSE and can still save a set that already has a
 // file. Android's SAF picker is the same seam, installed by its shell (saf.cpp, decisions 29 and 31).
 enum class FilePurpose {
-  OpenAudio,   // a .wav for the footer's import
+  OpenAudio,   // a sound, or a Thunder Plus song (.thunder), for the footer's import
   OpenSet,     // a .tpset to open (a set that came from somewhere else)
   SaveSet      // where SAVE writes the set
 };
@@ -128,6 +129,12 @@ class Ui {
   // Every change a person makes to the open set goes through here: `change` works on a copy, which the performance
   // adopts while it plays (Perform::editSet). `what` starts the log line of a refusal.
   bool edit(const std::function<bool(session::Set*, std::string*)>& change, const char* what, std::string* error = nullptr);
+  // A Thunder Plus song (importSelected sends a file here that is one): the pad's clip is a render of it, made in the
+  // background and kept in the app's own folder. Until it is ready a new clip is silent, and one that had a sound keeps it.
+  bool importSong(const std::string& path, std::string* error = nullptr);
+  // How far the render for clip `index` is, 0 .. 1; -1 when none is being made.
+  double songProgress(int index) const;
+  void setSongRenderer(std::unique_ptr<SongRenderer> renderer);   // for a test, in place of the engine's
   bool clearSelected(std::string* error = nullptr);   // empties the picked pad; a clip that plays there stops
   // Listens to a clip's file for its tempo, on a thread of its own; a later frame puts the answer on the clip. An import
   // does this by itself. `follow`: a file that is a whole number of beats long is set to follow the set's tempo.
@@ -217,6 +224,7 @@ class Ui {
   }
   Box syncBox() const { return syncBox_; }   // the clip panel's SYNC
   Box loopBox() const { return loopBox_; }   // the clip panel's LOOP
+  Box songBox() const { return songBox_; }   // the clip panel's SONG: what its render leaves out
 
   // ---- a controller (decision 47)
   // The platform's MIDI input, owned by the shell; null for none. Detach it (null) before it goes away.
@@ -358,6 +366,23 @@ class Ui {
   void takeTempos();
   static constexpr int kPeaks = 16384;   // enough for the wave zoomed in to 1/32 of a file
   void askPeaks(const std::string& audio);
+  // The songs being rendered for a clip. One is dropped as soon as no pad has its clip, or the clip has another song.
+  struct SongJob {
+    SongRenderer::Id id = 0;
+    int clip = -1;
+    std::string song;        // as the clip stores it
+    bool import = false;     // a person just put it there: when it fails, the pad goes back to what it was
+    bool fresh = false;      // ... which was empty
+    session::Clip before;    // ... or this
+    double progress = 0.0;
+  };
+  SongRenderer* songs();     // made when first needed; null without a folder of our own
+  bool askSong(int clip, SongJob job);
+  void askSongs();           // every song in the set: a render that is there already costs a file read
+  void takeSongs();
+  void dropSongs();
+  std::unique_ptr<SongRenderer> songs_;
+  std::vector<SongJob> songJobs_;
   void waveBand(float left, float top, float width, float height);   // EDIT: the picked clip's wave, in the mixer's place
   std::map<std::string, std::vector<float>> peaks_;   // by stored path; an empty one is on its way (or cannot be read)
   int dragEdge_ = 0;            // while a finger holds one: 1 the start, 2 the end, 3 a warp marker, 4 the view
@@ -375,7 +400,7 @@ class Ui {
   bool editing_ = false;        // EDIT is on: a pad press picks and does not launch
   float gainDb_ = 0.0f;         // the gain slider while it is dragged
   bool gainHeld_ = false;
-  Box editBox_, loopBox_;
+  Box editBox_, loopBox_, songBox_;
   bool cueing_ = false;
   Box cueBox_, cueOutBox_[3];
   // The window's parts, from the top (decision 48).
