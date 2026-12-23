@@ -32,9 +32,11 @@
 #include <functional>
 #include <cstdint>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "host.h"
+#include "cue.h"
 #include "launcher.h"
 #include "mixer.h"
 #include "session.h"
@@ -232,6 +234,13 @@ class Perform final : private BlockSink {
   void setRepeat(int track, double beats) { launcher_.setRepeat(track, beats); }
   double repeat(int track) const { return launcher_.repeat(track); }
 
+  // The cue (cue.h): the clip on a cell into the headphones, or out of them when it is there already. False with `error`
+  // when the cell has no clip, or there is no output for it (HostCore::setCueOut).
+  bool cue(int track, int scene, std::string* error = nullptr);
+  void stopCue() { cue_.stop(); }
+  int cuedClip() const { return cue_.clip(); }
+  Cue& cuePlayer() { return cue_; }
+
   // The live mixer: volume, pan, mute, solo and crossfader side per track, plus the crossfader and its curve. The UI
   // writes it while the audio runs (a fader drag may not stop the device), and the gain rules live in it, so the UI
   // and a later engine read one answer (docs/DECISIONS.md item 28).
@@ -294,6 +303,8 @@ class Perform final : private BlockSink {
   void setFolder(std::string folder);
   // Why the last load of the set's clips into the engine failed, "" when all of them loaded. The grid runs either way.
   const std::string& padError() const { return padError_; }
+  // Why the last cue could not be heard; asking takes it away.
+  std::string takeCueError() { return std::exchange(cueError_, std::string()); }
 
   // ---- what the audio thread decided, drained by the UI ---------------------------------------------------------
   // Copies up to `capacity` events into `out` in frame order, oldest first; the rest wait for the next call. The UI
@@ -329,7 +340,9 @@ class Perform final : private BlockSink {
   double stretchSince_ = 0.0;
   bool stretching_ = false;
   EnginePads enginePads_;
+  Cue cue_;
   std::string mediaFolder_;   // the set's media folder: a clip's file resolves against it
+  std::string cueError_;
   std::string padError_;      // why the last loadEnginePads() failed ("" when it did not)
   bool padsStale_ = true;     // the set has not been loaded into the engine yet (or the engine was opened since)
 

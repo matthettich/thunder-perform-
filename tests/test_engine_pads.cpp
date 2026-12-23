@@ -808,8 +808,111 @@ void repeatIsHeard() {
   check(off(76800, 76800, 60000) < 1e-4f, "and let go, it is where it would have been (" + std::to_string(off(76800, 76800, 60000)) + ")");
 }
 
+// The cue: in the headphones pair only, in time with the room, and each output mode puts it where it says.
+void cueIsHeard() {
+  const float l[2] = {0.5f, 0.1f}, r[2] = {0.3f, 0.2f}, cl[2] = {0.8f, 0.0f}, cr[2] = {0.4f, 0.0f};
+  const auto near = [](float a, float b) { return std::fabs(a - b) < 1e-6f; };
+  float out[12];
+  tp::routeOutputs(tp::CueOut::None, l, r, cl, cr, 2, 2, out);
+  check(near(out[0], 0.5f) && near(out[1], 0.3f) && near(out[3], 0.2f), "with no cue output the pair is the mix");
+  tp::routeOutputs(tp::CueOut::Split, l, r, cl, cr, 2, 2, out);
+  check(near(out[0], 0.6f) && near(out[1], 0.4f) && near(out[2], 0.0f) && near(out[3], 0.15f), "SPLIT is the cue on the left and the mix on the right");
+  tp::routeOutputs(tp::CueOut::Outs34, l, r, cl, cr, 2, 6, out);
+  check(near(out[0], 0.5f) && near(out[1], 0.3f) && near(out[2], 0.8f) && near(out[3], 0.4f) && out[4] == 0.0f && out[5] == 0.0f && near(out[6], 0.1f), "3 / 4 leaves the mix on 1 / 2 and the rest silent");
+  tp::routeOutputs(tp::CueOut::Outs34, l, r, cl, cr, 2, 2, out);
+  check(near(out[0], 0.5f) && near(out[1], 0.3f), "3 / 4 without a second pair is the plain mix");
+
+  const std::filesystem::path dir = std::filesystem::temp_directory_path() / "tp_cue";
+  std::filesystem::create_directories(dir);
+  std::vector<float> sig(96000);
+  uint32_t seed = 5;
+  for (float& v : sig) v = 0.3f * ((float)((seed = seed * 1664525u + 1013904223u) >> 8) / 8388608.0f - 1.0f);
+  const std::string path = (dir / "noise.wav").string();
+  writeWav(path, sig, nullptr, true, 32);   // mono: its level must be the file's here too
+  tp::session::Clip c;
+  c.frames = (int64_t)sig.size();   // 4 beats at 120
+  c.bpm = 120.0;
+  c.sync = true;
+  c.loop = true;
+  tp::session::TimePoint t;
+  t.sampleRate = 48000;
+  t.bpm = 120.0;
+  t.playing = true;
+  // `blocks` of 256 from the clock's place, after the file is in
+  const auto run = [&](tp::perform::Cue& cue, int blocks, int64_t origin) {
+    std::vector<float> a((size_t)blocks * 256), b(a.size());
+    for (int i = 0; i < blocks; i++) {
+      cue.block(t, origin);
+      cue.renderCue(256, a.data() + i * 256, b.data() + i * 256);
+      t.frame += 256;
+      t.beat += 256.0 / (48000.0 * 60.0 / t.bpm);
+    }
+    return a;
+  };
+  const auto load = [&](tp::perform::Cue& cue) {
+    std::string why;
+    for (int i = 0; i < 400; i++) {
+      cue.collect(&why);
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+      if (i > 60 && !why.empty()) break;
+    }
+    return why;
+  };
+  const auto worst = [&](const std::vector<float>& got, int64_t place, float gain) {
+    float most = 0.0f;
+    for (size_t i = 256; i < got.size(); i++) most = std::max(most, std::fabs(got[i] - gain * sig[(size_t)((place + (int64_t)i) % 96000)]));
+    return most;
+  };
+  {
+    tp::perform::Cue cue;
+    cue.setLevel(255);
+    t.frame = 256 * 1000;
+    t.beat = (double)t.frame / 24000.0;
+    check(worst(run(cue, 4, -1), 0, 0.0f) == 0.0f, "nothing cued is silence");
+    cue.start(3, 0, c, path, 120.0);
+    load(cue);
+    const int64_t at = t.frame;
+    const float off = worst(run(cue, 600, -1), at, 1.0f);
+    check(off < 1e-3f, "a loop is where it would be had it gone round since beat 0, at its file's level (" + std::to_string(off) + ")");
+    // its track plays it from another place: the cue goes there
+    const int64_t origin = t.frame - 5000;
+    run(cue, 1, origin);
+    const int64_t from = t.frame - origin;
+    const float moved = worst(run(cue, 300, origin), from, 1.0f);
+    check(moved < 1e-3f, "and where its track is, when that plays it (" + std::to_string(moved) + ")");
+    cue.stop();
+    const std::vector<float> after = run(cue, 8, -1);
+    float jump = 0.0f;
+    for (size_t i = 256; i < after.size(); i++) jump = std::max(jump, std::fabs(after[i]));
+    check(jump == 0.0f && cue.clip() < 0, "stopped, it is silent within a block");
+  }
+  {
+    tp::perform::Cue cue;   // a one-shot, with the transport stopped
+    t.playing = false;
+    c.loop = false;
+    c.sync = false;
+    c.start = 0;
+    c.end = 24000;
+    cue.setLevel(255);
+    cue.start(1, 0, c, path, 120.0);
+    load(cue);
+    const std::vector<float> got = run(cue, 120, -1);
+    float off = 0.0f, tail = 0.0f;
+    for (size_t i = 256; i < 23900; i++) off = std::max(off, std::fabs(got[i] - sig[i]));
+    for (size_t i = 24000; i < got.size(); i++) tail = std::max(tail, std::fabs(got[i]));
+    check(off < 1e-3f && tail == 0.0f, "a one-shot is heard with the grid stopped, once (" + std::to_string(off) + ")");
+    std::string why;
+    cue.collect(&why);
+    check(cue.clip() < 0 && why.empty(), "and is over when it ends");
+    cue.start(1, 0, c, (dir / "gone.wav").string(), 120.0);
+    check(!load(cue).empty() && cue.clip() < 0, "a file that is not there says so");
+    t.playing = true;
+  }
+}
+
 int main() {
   offline();
+  cueIsHeard();
   repeatIsHeard();
   eqIsHeard();
   stretchIsHeard();

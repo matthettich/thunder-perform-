@@ -96,10 +96,31 @@ std::string num(double v) {
 
 }  // namespace
 
+void routeOutputs(CueOut cue, const float* left, const float* right, const float* cueLeft, const float* cueRight, int frames,
+                  int channels, float* out) {
+  if (channels < 4 && cue == CueOut::Outs34) cue = CueOut::None;
+  for (int i = 0; i < frames; i++, out += channels) {
+    for (int c = 2; c < channels; c++) out[c] = 0.0f;
+    if (cue == CueOut::Split) {
+      out[0] = 0.5f * (cueLeft[i] + cueRight[i]);
+      out[1] = 0.5f * (left[i] + right[i]);
+      continue;
+    }
+    out[0] = left[i];
+    out[1] = right[i];
+    if (cue == CueOut::Outs34) {
+      out[2] = cueLeft[i];
+      out[3] = cueRight[i];
+    }
+  }
+}
+
 HostCore::HostCore(HostOptions options) : options_(std::move(options)) {
   block_ = options_.blockFrames > 0 ? options_.blockFrames : 256;
   left_.assign(kScratch, 0.0f);
   right_.assign(kScratch, 0.0f);
+  cueLeft_.assign(kScratch, 0.0f);
+  cueRight_.assign(kScratch, 0.0f);
 }
 
 HostCore::~HostCore() { stop(); }
@@ -149,21 +170,23 @@ void HostCore::stop() {
   // next start(), where a fresh hello belongs.
   frames_.store(0, std::memory_order_relaxed);
   sampleRate_.store(0, std::memory_order_release);
+  channels_.store(0, std::memory_order_release);
   resetMeters();
 }
 
 // THE AUDIO THREAD. No allocation, no locks, no I/O: the engine renders into the scratch pair, the host
 // interleaves it into the device's buffer and keeps the meters (atomics).
-void HostCore::audioCallback(float* interleaved, int frames, void* user) {
-  static_cast<HostCore*>(user)->onAudio(interleaved, frames);
+void HostCore::audioCallback(float* interleaved, int frames, int channels, void* user) {
+  static_cast<HostCore*>(user)->onAudio(interleaved, frames, channels);
 }
 
-void HostCore::onAudio(float* interleaved, int frames) {
+void HostCore::onAudio(float* interleaved, int frames, int channels) {
+  channels_.store(channels, std::memory_order_release);
   // One acquire load for the whole callback: the engine cannot be swapped out from under it (stop() closes the output
   // first, which joins this thread), and reading it atomically is what makes that true by construction.
   thunder_core* core = core_.load(std::memory_order_acquire);
   if (!core || frames <= 0) {
-    if (frames > 0) std::memset(interleaved, 0, sizeof(float) * 2 * (size_t)frames);
+    if (frames > 0) std::memset(interleaved, 0, sizeof(float) * (size_t)channels * (size_t)frames);
     return;
   }
   // The block's first frame on the host's timeline: what the session's clock and the engine's `at` both name. Read
@@ -177,16 +200,19 @@ void HostCore::onAudio(float* interleaved, int frames) {
 
   // The engine whose pads the grid starts: rendered on the same frames, added to the test core's output.
   PadRender* pads = padRender_.load(std::memory_order_acquire);
+  CueRender* cue = cueRender_.load(std::memory_order_acquire);
+  const CueOut cueOut = cueOut_.load(std::memory_order_acquire);
   double ss = 0.0;
   float pk = 0.0f;
   for (int done = 0; done < frames;) {
     const int n = std::min(frames - done, kScratch);
     thunder_process(core, left_.data(), right_.data(), n);
     if (pads) pads->renderPads(blockStart + done, n, left_.data(), right_.data());
+    if (cue) cue->renderCue(n, cueLeft_.data(), cueRight_.data());   // silence when there is none; its clock runs on either way
+    routeOutputs(cueOut, left_.data(), right_.data(), cueLeft_.data(), cueRight_.data(), n, channels,
+                 interleaved + (size_t)done * (size_t)channels);
     for (int i = 0; i < n; i++) {
-      const float l = left_[i], r = right_[i];
-      interleaved[2 * (done + i)] = l;
-      interleaved[2 * (done + i) + 1] = r;
+      const float l = left_[i], r = right_[i];   // the meters are the mix's, wherever it goes
       ss += (double)l * l + (double)r * r;
       const float a = std::fabs(l) > std::fabs(r) ? std::fabs(l) : std::fabs(r);
       if (a > pk) pk = a;

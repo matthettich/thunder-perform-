@@ -17,6 +17,7 @@
 #include "audiofile.h"
 #include "stretch.h"
 #include "perform.h"
+#include "cue.h"
 #include "thunder/live.h"
 
 namespace tp {
@@ -43,8 +44,19 @@ std::string padKey(const std::string& path, const session::Clip& clip) {
          std::to_string((long long)clip.start) + "|" + std::to_string((long long)clip.end);
 }
 
+// Where the EQ's bands meet.
+constexpr double kLowHz = 250.0, kMidHz = 800.0, kHighHz = 2500.0;
+
+constexpr double kPadRootNote = 48.0;   // the note that plays a pad as recorded (live.h, thunder_live_note_on)
+constexpr double kNoEndSecs = 3600.0;   // a legato start in a pad whose length is not known: it runs to the pad's end
+
+// A clip's pad is the engine's pad: this is the one number, and it is the engine's (live.h, THUNDER_LIVE_PADS).
+static_assert(kEnginePads == THUNDER_LIVE_PADS, "a clip's pad index must be an engine pad");
+
+}  // namespace
+
 // A file's samples to a pad's.
-void prepare(const session::Clip& clip, std::vector<float>* left, std::vector<float>* right) {
+void prepareSamples(const session::Clip& clip, std::vector<float>* left, std::vector<float>* right) {
   // Only the clip's part of the file becomes the pad, so its length, its loop and its beats are the pad's own. An edge
   // cut inside the sound gets a fade too short to hear as one: without it every pass would click.
   const int64_t have = (int64_t)left->size();
@@ -69,17 +81,6 @@ void prepare(const session::Clip& clip, std::vector<float>* left, std::vector<fl
     for (float& v : *right) v = (float)(v * gain);
   }
 }
-
-// Where the EQ's bands meet.
-constexpr double kLowHz = 250.0, kMidHz = 800.0, kHighHz = 2500.0;
-
-constexpr double kPadRootNote = 48.0;   // the note that plays a pad as recorded (live.h, thunder_live_note_on)
-constexpr double kNoEndSecs = 3600.0;   // a legato start in a pad whose length is not known: it runs to the pad's end
-
-// A clip's pad is the engine's pad: this is the one number, and it is the engine's (live.h, THUNDER_LIVE_PADS).
-static_assert(kEnginePads == THUNDER_LIVE_PADS, "a clip's pad index must be an engine pad");
-
-}  // namespace
 
 EnginePads::EnginePads(HostCore& host) : host_(host) {}
 
@@ -215,7 +216,7 @@ bool EnginePads::loadPads(const session::Set& set, const std::string& setFolder,
       fail(why.empty() ? clip.audio + ": the samples did not load" : why);
       continue;
     }
-    prepare(clip, &left, &right);
+    prepareSamples(clip, &left, &right);
     const int rc = thunder_live_pad_set(L, i, left.data(), right.empty() ? nullptr : right.data(), (int64_t)left.size(),
                                         (double)info.rate);
     if (rc != THUNDER_LIVE_OK) {
@@ -263,7 +264,7 @@ void EnginePads::stretchFor(const session::Set& set, const std::string& setFolde
       session::AudioFileInfo info;
       std::string why;
       if (!session::readAudioSamples(job.path, &made.left, &made.right, &info, &why)) continue;
-      prepare(job.clip, &made.left, &made.right);
+      prepareSamples(job.clip, &made.left, &made.right);
       const int64_t frames = (int64_t)made.left.size();
       const int64_t want = (int64_t)std::llround((double)frames * job.scale);
       if (frames < 1 || !session::stretchSamples(&made.left, &made.right, info.rate, want, job.clip.loop)) continue;

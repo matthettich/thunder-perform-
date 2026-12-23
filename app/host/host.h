@@ -42,6 +42,21 @@ class PadRender {
   virtual void renderPads(int64_t blockStart, int frames, float* left, float* right) = 0;
 };
 
+// The headphones' renderer, in the same callback: it WRITES `frames` frames of the cue. The same rules as PadRender's.
+class CueRender {
+ public:
+  virtual ~CueRender() = default;
+  virtual void renderCue(int frames, float* left, float* right) = 0;
+};
+
+// Where the cue goes. Split: left is the cue and right is the mix, both mono, for a splitter cable on a stereo output.
+// Outs34: the mix stays on 1 / 2 and the cue is on 3 / 4.
+enum class CueOut { None, Split, Outs34 };
+
+// One block to the device's channels; those that carry nothing are silent. Outs34 on fewer than four is None.
+void routeOutputs(CueOut cue, const float* left, const float* right, const float* cueLeft, const float* cueRight, int frames,
+                  int channels, float* interleaved);
+
 struct HostOptions {
   int blockFrames = 256;    // the audio callback's block (the engine's max_block)
   int sampleRate = 0;       // 0: the device's own rate
@@ -75,6 +90,11 @@ class HostCore {
   // renderer object is about to go away: the callback never waits for one that is already inside renderPads().
   void setPadRender(PadRender* render) { padRender_.store(render, std::memory_order_release); }
   PadRender* padRender() const { return padRender_.load(std::memory_order_acquire); }
+
+  void setCueRender(CueRender* render) { cueRender_.store(render, std::memory_order_release); }   // as setPadRender
+  void setCueOut(CueOut out) { cueOut_.store(out, std::memory_order_release); }   // any time
+  CueOut cueOut() const { return cueOut_.load(std::memory_order_acquire); }
+  int outputChannels() const { return channels_.load(std::memory_order_acquire); }   // the device's, 0 before its first block
 
   // UI thread, a UI -> host message: one JSON object with a "t" (see docs/CORE-BRIDGE.md).
   // Returns the reply line ("" when the command needs no reply). One thread (the window's) is the contract: replies
@@ -110,8 +130,8 @@ class HostCore {
   static ToneResult selfTest(double seconds = 1.0);
 
  private:
-  static void audioCallback(float* interleaved, int frames, void* user);
-  void onAudio(float* interleaved, int frames);
+  static void audioCallback(float* interleaved, int frames, int channels, void* user);
+  void onAudio(float* interleaved, int frames, int channels);
   void resetMeters();
   std::string enginePost(const std::string& json);
   std::string helloLine() const;
@@ -124,6 +144,9 @@ class HostCore {
   std::atomic<thunder_core*> core_{nullptr};
   std::atomic<BlockSink*> sink_{nullptr};
   std::atomic<PadRender*> padRender_{nullptr};
+  std::atomic<CueRender*> cueRender_{nullptr};
+  std::atomic<CueOut> cueOut_{CueOut::None};
+  std::atomic<int> channels_{0};
   std::atomic<bool> running_{false};
   // The engine's test tone: set by test.play/test.stop, cleared when the audio stops. This is what `stats` reports
   // as "playing" — not `running_`, which only says the output is open.
@@ -137,7 +160,7 @@ class HostCore {
   std::atomic<double> sumSquares_{0.0};     // since the last takeWindow()
   std::atomic<int64_t> windowFrames_{0};    // frames in that same window: the RMS's denominator
 
-  std::vector<float> left_, right_;   // the audio thread's scratch, sized before the device opens and never resized after
+  std::vector<float> left_, right_, cueLeft_, cueRight_;   // the audio thread's scratch, sized before the device opens and never resized after
 
   // UI thread only
   std::mutex mu_;

@@ -883,6 +883,7 @@ void Ui::frame() {
     padErrorSaid_ = perform_.padError();
     if (!padErrorSaid_.empty()) note("pad: " + padErrorSaid_);
   }
+  if (const std::string why = perform_.takeCueError(); !why.empty()) note("cue: " + why);
 
   ImGuiIO& io = ImGui::GetIO();
   ImGui::SetNextWindowPos(ImVec2(0, 0));
@@ -1069,8 +1070,8 @@ void Ui::frame() {
         ImGui::SetCursorScreenPos(p);
         ImGui::PushID(10000 + s * 64 + t);
         ImGui::InvisibleButton("##pad", size);
-        const bool activated = ImGui::IsItemActivated() && !editing_;
-        const bool deactivated = ImGui::IsItemDeactivated() && !editing_;
+        bool activated = ImGui::IsItemActivated() && !editing_;
+        const bool deactivated = ImGui::IsItemDeactivated() && !editing_ && !cueing_;
         const bool hovered = ImGui::IsItemHovered();
         // EDIT, or the right mouse button: choose the pad for the panel below without launching it.
         const bool chosen = (editing_ && ImGui::IsItemActivated()) || (hovered && ImGui::IsMouseClicked(1));
@@ -1080,6 +1081,10 @@ void Ui::frame() {
           selectedScene_ = s;
         }
         const ImVec2 q(p.x + size.x, p.y + size.y);
+        if (cueing_ && activated) {
+          cuePad(t, s);
+          activated = false;   // the room hears nothing of it
+        }
         if (cell.kind == session::CellKind::Empty) {
           if (hovered) dl->AddRectFilled(p, q, kPanel);
           dl->AddRect(p, q, kDim);
@@ -1134,6 +1139,11 @@ void Ui::frame() {
                       ink, name.c_str());
         }
 
+        if (cell.clip == perform_.cuedClip()) {   // in the headphones
+          dl->AddRect(ImVec2(p.x + S(2), p.y + S(2)), ImVec2(q.x - S(2), q.y - S(2)), kGreen, 0.0f, 0, S(3));
+          dl->AddText(gFont, smallSize, ImVec2(p.x + S(8), q.y - S(8) - smallSize), kInk, "CUE");
+        }
+
         if (activated) {
           std::string why;
           if (perform_.press(t, s, &why) < 0 && !why.empty()) note(why);
@@ -1145,7 +1155,10 @@ void Ui::frame() {
     // The corner under the scenes: EDIT turns the pads into a way to choose one, without launching it.
     ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(S(2), S(2)));
     ImGui::SetCursorScreenPos(ImVec2(origin.x, origin.y + headerH + gap + (float)scenes * (cellH + gap)));
-    if (stateButton("EDIT", editing_, kInk, kInverse, ImVec2(sceneW, stopH))) editing_ = !editing_;
+    if (stateButton("EDIT", editing_, kInk, kInverse, ImVec2(sceneW, stopH))) {
+      editing_ = !editing_;
+      if (editing_) setCueing(false);
+    }
     editBox_ = rectOf(ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
 
     // The stop row: one per track, under its column.
@@ -1199,7 +1212,10 @@ void Ui::frame() {
         mixBox_[(int)MixControl::Page][i] = rectOf(ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
       }
       ImGui::PopStyleVar();
-      dl->AddText(gFont, smallSize, ImVec2(origin.x, xfadeY + (mixRowH - smallSize) * 0.5f), kMuted, "XFADE");
+      ImGui::SetCursorScreenPos(ImVec2(origin.x, xfadeY));
+      if (stateButton("CUE", cueing_, kGreen, kInverse, ImVec2(labelW, mixRowH))) setCueing(!cueing_);
+      if (ImGui::IsItemHovered()) ImGui::SetTooltip("press pads to hear them in the headphones only");
+      cueBox_ = rectOf(ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
 
       // Each fader keeps a number beside it: a slider alone on a strip that narrow says nothing about where it sits,
       // and the skin has no numeric field. The number is drawn, not part of the slider, so the grab can never hide it.
@@ -1324,6 +1340,8 @@ void Ui::frame() {
         mix.setCrossfader((double)milli / (double)session::MixerState::kFaderSteps);
       }
       mixBox_[(int)MixControl::Crossfader][0] = rectOf(ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
+      dl->AddText(gFont, smallSize, ImVec2(left + S(6), xfadeY + (mixRowH - smallSize) * 0.5f), kMuted, "A");
+      dl->AddText(gFont, smallSize, ImVec2(left + xfadeW - S(6) - gFont->CalcTextSizeA(smallSize, FLT_MAX, 0.0f, "B").x, xfadeY + (mixRowH - smallSize) * 0.5f), kMuted, "B");
       std::snprintf(number, sizeof number, "%d%%", (int)std::lround(mix.crossfader() * 100.0));
       dl->AddText(gFont, smallSize, ImVec2(left + xfadeW + S(5), xfadeY + (mixRowH - smallSize) * 0.5f), kInk,
                   number);
@@ -1348,7 +1366,11 @@ void Ui::frame() {
 
   // ---- the clip panel: the pad picked last, its file and how it launches (decision 26: the stored file is re-checked
   // here, where a person can act on the answer, and nowhere on the audio path)
-  {
+  const float panelTop = ImGui::GetCursorScreenPos().y;
+  if (cueing_) {
+    cuePanel(width);
+    ImGui::SetCursorScreenPos(ImVec2(ImGui::GetCursorScreenPos().x, std::max(panelTop + panelH_, ImGui::GetCursorScreenPos().y)));
+  } else {
     const bool picked = set.inGrid(selectedTrack_, selectedScene_);
     const session::Cell sel = picked ? set.cell(selectedTrack_, selectedScene_) : session::Cell{};
     const session::Clip* target = sel.kind == session::CellKind::Clip ? set.clip(sel.clip) : nullptr;
@@ -1550,6 +1572,8 @@ void Ui::frame() {
 
   ImGui::Dummy(ImVec2(0, S(2)));
 
+  if (!cueing_) panelH_ = ImGui::GetCursorScreenPos().y - panelTop;
+
   // ---- output meter
   {
     const float h = S(12);
@@ -1612,6 +1636,60 @@ Ui::CellBox Ui::cellBox(int track, int scene) const {
   box.min = p;
   box.max = ImVec2(p.x + padW_, p.y + padH_);
   return box;
+}
+
+void Ui::setCueing(bool on) {
+  if (cueing_ == on) return;
+  cueing_ = on;
+  if (!on) {
+    perform_.stopCue();
+    return;
+  }
+  editing_ = false;
+  // An interface with a second pair has an obvious place for it. Split changes what the room hears, so that is asked for.
+  if (host_.cueOut() == CueOut::None && host_.outputChannels() >= 4) host_.setCueOut(CueOut::Outs34);
+}
+
+void Ui::cuePad(int track, int scene) {
+  std::string why;
+  if (!perform_.cue(track, scene, &why)) note(why);
+}
+
+void Ui::cuePanel(float width) {
+  const float gap = ImGui::GetStyle().ItemSpacing.x * 0.5f;
+  ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(gap, S(6)));
+  const session::Clip* clip = perform_.set().clip(perform_.cuedClip());
+  ImGui::TextUnformatted(fit(clip ? "IN THE HEADPHONES  ·  " + clip->name : std::string("PRESS A PAD TO HEAR IT IN THE HEADPHONES"), gFont, ImGui::GetFontSize(), width).c_str());
+
+  static const char* const kNames[3] = {"NO CUE", "SPLIT", "OUT 3/4"};
+  static const CueOut kOuts[3] = {CueOut::None, CueOut::Split, CueOut::Outs34};
+  const bool pair = host_.outputChannels() >= 4;
+  const float each = std::min(S(130), (width - 2.0f * gap) / 3.0f), h = S(34);
+  for (int i = 0; i < 3; i++) {
+    if (i) ImGui::SameLine();
+    ImGui::BeginDisabled(i == 2 && !pair);
+    if (stateButton(kNames[i], host_.cueOut() == kOuts[i], i ? kGreen : kInk, kInverse, ImVec2(each, h))) {
+      host_.setCueOut(kOuts[i]);
+      if (i == 0) perform_.stopCue();
+    }
+    ImGui::EndDisabled();
+    cueOutBox_[i] = rectOf(ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
+  }
+  int level = perform_.cuePlayer().level();
+  ImGui::SetNextItemWidth(3.0f * each + 2.0f * gap);
+  ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(S(6), S(8)));
+  if (ImGui::SliderInt("##cuelevel", &level, 0, 255, "CUE LEVEL %d")) perform_.cuePlayer().setLevel(level);
+  ImGui::PopStyleVar();
+  const char* const help = host_.cueOut() == CueOut::Split    ? "Left is the cue, right is the mix, both in mono: use a splitter cable."
+                           : host_.cueOut() == CueOut::Outs34 ? "The mix stays on outputs 1 and 2."
+                           : pair                             ? "Pick where the headphones are."
+                                                              : "This output is stereo only. SPLIT makes the mix mono, on the right side.";
+  ImGui::PushStyleColor(ImGuiCol_Text, ImGui::ColorConvertU32ToFloat4(kMuted));
+  ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + width);
+  ImGui::TextUnformatted(help);
+  ImGui::PopTextWrapPos();
+  ImGui::PopStyleColor();
+  ImGui::PopStyleVar();
 }
 
 Ui::Box Ui::stopBox(int track) const {
@@ -1701,6 +1779,7 @@ void Ui::finger(int id, Touch what, float x, float y) {
     }
     for (int s = 0; s < gridScenes_; s++) {
       if (!cellBox(t, s).contains(at) || !set.inGrid(t, s)) continue;
+      if (cueing_) return cuePad(t, s);
       const session::CellKind kind = set.cell(t, s).kind;
       if (kind == session::CellKind::Stop) perform_.stopTrack(t);
       if (kind != session::CellKind::Clip) return;
@@ -1732,6 +1811,7 @@ void Ui::finger(int id, Touch what, float x, float y) {
   }
   for (int i = 0; i < 3; i++)
     if (mixBox(i, MixControl::Page).contains(at)) mixPage_ = i;
+  if (cueBox_.contains(at)) setCueing(!cueing_);
 }
 
 Ui::Box Ui::mixBox(int track, MixControl which) const {

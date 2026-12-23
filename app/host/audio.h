@@ -13,8 +13,8 @@ namespace tp {
 
 class AudioOut {
  public:
-  // `interleaved` is stereo f32, `frames` frames (2 * frames floats). Called on the audio thread.
-  using Callback = void (*)(float* interleaved, int frames, void* user);
+  // `interleaved` is f32, `frames` frames of `channels` each (2 or more). Called on the audio thread.
+  using Callback = void (*)(float* interleaved, int frames, int channels, void* user);
 
   virtual ~AudioOut() = default;
   // Opens and starts the output. `sampleRate` 0 = the device's own. On success *outRate is the rate the

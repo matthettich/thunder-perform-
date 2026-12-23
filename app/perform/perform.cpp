@@ -28,6 +28,7 @@ Perform::Perform(HostCore& host, session::Set set, PadOutput* pads)
   transport_.init(48000, set.bpm);
   mixer_.load(launcher_.set());   // the launcher holds the copy: the mixer takes the set's own fader positions
   host_.setBlockSink(this);
+  host_.setCueRender(&cue_);
 }
 
 Perform::~Perform() {
@@ -35,6 +36,7 @@ Perform::~Perform() {
   // callback can be inside advanceBlock() when this destructor returns.
   host_.stop();
   host_.setBlockSink(nullptr);
+  host_.setCueRender(nullptr);
 }
 
 // ---- the set -------------------------------------------------------------------------------------------------------
@@ -47,6 +49,7 @@ bool Perform::setSet(const session::Set& set, std::string* error) {
   if (wasRunning) host_.stop();
   clockReady_.store(false, std::memory_order_release);
   pads_->allPadsStopped();
+  cue_.stop();
   launcher_.setSet(set);
   mixer_.load(set);   // the new set's fader positions: its file is the truth a swap brings in
   wantedBpm_ = set.bpm;
@@ -86,7 +89,29 @@ int Perform::freeClip(const session::Set& set) const {
   return (int)set.clips.size();
 }
 
+bool Perform::cue(int track, int scene, std::string* error) {
+  const session::Set& open = set();
+  const auto refuse = [error](const char* why) {
+    if (error) *error = why;
+    return false;
+  };
+  if (!open.inGrid(track, scene)) return refuse("cue: the slot is outside the grid");
+  const session::Cell& cell = open.cell(track, scene);
+  const session::Clip* clip = cell.kind == session::CellKind::Clip ? open.clip(cell.clip) : nullptr;
+  if (!clip) return refuse("cue: that pad has no clip");
+  if (cue_.clip() == cell.clip) {
+    cue_.stop();
+    return true;
+  }
+  if (clip->audio.empty()) return refuse("cue: the clip has no file");
+  const CueOut out = host_.cueOut();
+  if (out == CueOut::None || (out == CueOut::Outs34 && host_.outputChannels() < 4)) return refuse("cue: pick an output for it first");
+  cue_.start(cell.clip, track, *clip, session::resolveSetPath(mediaFolder_, clip->audio), bpm());
+  return true;
+}
+
 void Perform::collect() {
+  cue_.collect(&cueError_);
   enginePads_.followEq();
   enginePads_.collect();
   const double now = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
@@ -297,6 +322,8 @@ void Perform::advanceBlock(int64_t blockStart, int frames) {
   transport_.advance(frames);
   const int count = launcher_.advance(now, frames);
   if (now.frame != blockStart) frameMismatches_.fetch_add(1, std::memory_order_relaxed);
+  const int cued = cue_.liveTrack();
+  cue_.block(now, cued >= 0 && launcher_.playingClip(cued) == cue_.liveClip() ? launcher_.playingOrigin(cued) : -1);
 
   for (int i = 0; i < count; i++) {
     const session::Launcher::Event& e = launcher_.events()[i];
