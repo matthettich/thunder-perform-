@@ -92,6 +92,38 @@ if(WIN32)   # the shell includes <windows.h>, whose min / max macros break std::
 endif()
 tp_warnings(tp_session)
 
+# ---- The render cache and its worker: no engine, so the ThreadSanitizer build can run its queue test ----------
+add_library(tp_song_cache STATIC song/cache.cpp)
+target_include_directories(tp_song_cache PUBLIC song)
+target_link_libraries(tp_song_cache PUBLIC tp_session Threads::Threads)
+target_compile_features(tp_song_cache PUBLIC cxx_std_17)
+target_compile_definitions(tp_song_cache PRIVATE TP_ENGINE_PIN="${TP_ENGINE_PIN}")   # a new engine, a new render
+tp_warnings(tp_song_cache)
+if(MSVC)
+  target_compile_definitions(tp_song_cache PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
+endif()
+
+# ---- The song reader and render: a Thunder Plus project, what a render of it misses, and the render (phase 6) -----
+# The engine's pad filler and fit check are compiled in place from its Android shell, as its desktop build does
+# (thunder-plus/native/desktop/CMakeLists.txt), and use the core's private headers. Neither leaves this library.
+set(TP_ENGINE_SHELL "${CMAKE_CURRENT_SOURCE_DIR}/../thunder-plus/native/android/app/src/main/cpp")
+set(TP_ENGINE_SHELL_SOURCES "${TP_ENGINE_SHELL}/pad_filler.cpp" "${TP_ENGINE_SHELL}/songfit.cpp")
+add_library(tp_song STATIC song/songfile.cpp song/fit.cpp song/usage.cpp song/length.cpp song/pads.cpp
+  song/wavfile.cpp song/render.cpp song/cache_build.cpp ${TP_ENGINE_SHELL_SOURCES})
+target_include_directories(tp_song PUBLIC song)
+target_include_directories(tp_song SYSTEM PRIVATE
+  "${TP_ENGINE_SHELL}" "${CMAKE_CURRENT_SOURCE_DIR}/../thunder-plus/native/core/src")
+target_link_libraries(tp_song PUBLIC tp_song_cache PRIVATE thunder_core)
+target_compile_features(tp_song PUBLIC cxx_std_17)
+tp_warnings(tp_song)
+if(MSVC)   # the engine's files use clock_gettime: the same forced include as its desktop build. No warnings of ours.
+  set_source_files_properties(${TP_ENGINE_SHELL_SOURCES} PROPERTIES COMPILE_OPTIONS
+    "/FI${CMAKE_CURRENT_SOURCE_DIR}/../thunder-plus/native/desktop/shared/posix_shim.h;/w")
+  target_compile_definitions(tp_song PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
+else()
+  set_source_files_properties(${TP_ENGINE_SHELL_SOURCES} PROPERTIES COMPILE_OPTIONS "-w")
+endif()
+
 # ---- The performance: the session on the host's clock ------------------------------------------------------------
 # The layer the grid presses. It owns the transport and the launcher, is the host's BlockSink (one session block per
 # audio callback) and hands each event to a PadOutput, which is the engine's scheduled pad start (docs/DECISIONS.md
@@ -164,12 +196,17 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   # A developer tool: the mixer's CPU cost with eight tracks playing, offline (the figures in docs/DECISIONS.md).
   add_executable(thunder_perform_bench dev/bench_mixer.cpp)
   target_link_libraries(thunder_perform_bench PRIVATE tp_perform)
+
+  # A developer tool: renders a Thunder Plus project to a WAV (app/song/render.h).
+  add_executable(thunder_perform_song dev/render_song.cpp)
+  target_link_libraries(thunder_perform_song PRIVATE tp_song)
 endif()
 
 # ---- Windows: Win32 + Direct3D 11 ------------------------------------------------------------------------------
 if(WIN32 AND THUNDER_BUILD_SHELLS)
   add_executable(ThunderPerform WIN32
     platform/win/main_win.cpp
+    platform/win/icon.rc
     "${imgui_SOURCE_DIR}/backends/imgui_impl_win32.cpp"
     "${imgui_SOURCE_DIR}/backends/imgui_impl_dx11.cpp")
   # comdlg32: GetOpenFileNameW/GetSaveFileNameW, the shell's file dialogs (decision 28).
@@ -183,18 +220,30 @@ if(APPLE AND THUNDER_BUILD_SHELLS)
   enable_language(OBJCXX)
   add_executable(ThunderPerform MACOSX_BUNDLE
     platform/mac/main_mac.mm
+    icons/icon.icns
     "${imgui_SOURCE_DIR}/backends/imgui_impl_osx.mm"
     "${imgui_SOURCE_DIR}/backends/imgui_impl_metal.mm")
   # GameController: imgui_impl_osx lights up gamepad navigation through GCController.
   target_link_libraries(ThunderPerform PRIVATE tp_ui
     "-framework Cocoa" "-framework Metal" "-framework MetalKit" "-framework QuartzCore" "-framework GameController")
   target_compile_options(ThunderPerform PRIVATE -fobjc-arc -Wno-deprecated-declarations)
+  set_source_files_properties(icons/icon.icns PROPERTIES MACOSX_PACKAGE_LOCATION Resources)
   set_target_properties(ThunderPerform PROPERTIES
+    MACOSX_BUNDLE_ICON_FILE icon.icns
     OUTPUT_NAME "Thunder Perform"
     MACOSX_BUNDLE_BUNDLE_NAME "Thunder Perform"
     MACOSX_BUNDLE_GUI_IDENTIFIER "com.matthettich.thunderperform"
     MACOSX_BUNDLE_SHORT_VERSION_STRING "${TP_APP_VERSION_STRING}"
     MACOSX_BUNDLE_BUNDLE_VERSION "${TP_APP_VERSION_STRING}"
-    MACOSX_BUNDLE_INFO_STRING "Thunder Perform (phase 0 shell, unsigned)")
+    MACOSX_BUNDLE_INFO_STRING "Thunder Perform (phase 0 shell, unsigned)"
+    BUILD_WITH_INSTALL_RPATH ON
+    INSTALL_RPATH "@executable_path/../Frameworks")
+  # The engine's chip cores travel inside the app (Contents/Frameworks), and the app looks nowhere else for them: a bundle
+  # that only starts on the machine that built it fails here too.
+  add_custom_command(TARGET ThunderPerform POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_BUNDLE_CONTENT_DIR:ThunderPerform>/Frameworks"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_FILE:nuked_opl3> $<TARGET_FILE:nuked_opn2> $<TARGET_FILE:nuked_opm>
+            "$<TARGET_BUNDLE_CONTENT_DIR:ThunderPerform>/Frameworks"
+    VERBATIM)
 endif()
 

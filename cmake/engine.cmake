@@ -5,9 +5,9 @@
 # docs/DECISIONS.md (the engine is built from the submodule, unchanged) and docs/IF-SOLD.md (no GPL-3.0-only code).
 include_guard(GLOBAL)
 
-# The engine's own options, at Thunder Perform's values. `THUNDER_ENGINE_FULL` is the one knob: it turns on the
-# engine's optional fetched DSP, effects and ...pump (needs git + network at configure); phase 0 and 1 build without.
-option(THUNDER_ENGINE_FULL "Build the engine's optional fetched DSP, effects and ...pump (needs git + network at configure)" OFF)
+# The engine's own options, at Thunder Perform's values. `THUNDER_ENGINE_FULL` is the one knob: the engine's fetched DSP,
+# effects and ...pump, which a Thunder Plus song needs to sound like itself (decision 50; needs git + network at configure).
+option(THUNDER_ENGINE_FULL "Build the engine's fetched DSP, effects and ...pump (needs git + network at configure)" ON)
 set(THUNDER_BUILD_TESTS OFF CACHE BOOL "" FORCE)             # the engine's tests are Thunder Plus's; ours cover the app
 set(THUNDER_BUILD_DESKTOP_TESTS OFF CACHE BOOL "" FORCE)     # the desktop host library is Thunder Plus's, not ours
 set(THUNDER_WITH_LXR OFF CACHE BOOL "" FORCE)                # GPL-3.0-only: never in this app (docs/IF-SOLD.md)
@@ -22,6 +22,13 @@ function(tp_add_engine repo_root binary_dir)
     message(FATAL_ERROR "The engine submodule is missing. Run: git submodule update --init --recursive")
   endif()
   add_subdirectory("${repo_root}/thunder-plus/native/core" "${binary_dir}")
+  # The engine leaves these out by itself, with a line in the log, where the compiler cannot build them (cl.exe). An app
+  # that plays songs without their effects must be somebody's choice, so say it here.
+  if(THUNDER_ENGINE_FULL AND NOT (TARGET thunder_dsp_tfx AND TARGET thunder_dsp_pe AND TARGET thunder_pump))
+    message(FATAL_ERROR "The engine was configured without its effects or ...pump. With cl.exe, build them with clang-cl "
+      "first and pass THUNDER_DSP_PREBUILT_DIR and THUNDER_PUMP_PREBUILT_DIR (README.md, 'Windows'), or choose a build "
+      "without them: -DTHUNDER_ENGINE_FULL=OFF")
+  endif()
 endfunction()
 
 # The engine commit this build was made from, short (8 characters), so the app can show it: sets `out_var` to the

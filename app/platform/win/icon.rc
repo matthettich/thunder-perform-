@@ -1,0 +1,2 @@
+// The app's icon (tools/make-icon.py). Explorer and the taskbar take the resource with the lowest id.
+1 ICON "../../icons/icon.ico"

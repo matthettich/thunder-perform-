@@ -23,6 +23,17 @@ android {
         }
     }
 
+    // One key for every build. Without this each CI runner made its own debug key, and Android refuses to update an app
+    // with one signed by a different key. A public throwaway for test builds, never for a release (docs/DECISIONS.md 49).
+    signingConfigs {
+        getByName("debug") {
+            storeFile = rootProject.file("ci-debug.keystore")
+            storePassword = "android"
+            keyAlias = "androiddebugkey"
+            keyPassword = "android"
+        }
+    }
+
     // One native library, two Java classes (ThunderActivity forwards the document picker's result, decision 29; MidiPorts
     // opens MIDI devices), no Kotlin and no assets. The classes live at src/main/java, which is where Gradle looks without a source set.
     externalNativeBuild {

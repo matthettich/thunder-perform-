@@ -60,6 +60,17 @@ add_library(thunderperform SHARED
   "${REPO}/app/session/stretch.cpp"
   "${REPO}/app/host/host.cpp"
   "${REPO}/app/host/audio.cpp"
+  "${REPO}/app/song/songfile.cpp"
+  "${REPO}/app/song/fit.cpp"
+  "${REPO}/app/song/usage.cpp"
+  "${REPO}/app/song/length.cpp"
+  "${REPO}/app/song/pads.cpp"
+  "${REPO}/app/song/wavfile.cpp"
+  "${REPO}/app/song/render.cpp"
+  "${REPO}/app/song/cache.cpp"
+  "${REPO}/app/song/cache_build.cpp"
+  "${REPO}/thunder-plus/native/android/app/src/main/cpp/pad_filler.cpp"
+  "${REPO}/thunder-plus/native/android/app/src/main/cpp/songfit.cpp"
   "${imgui_SOURCE_DIR}/backends/imgui_impl_android.cpp"
   "${imgui_SOURCE_DIR}/backends/imgui_impl_opengl3.cpp"
   "${ANDROID_NDK}/sources/android/native_app_glue/android_native_app_glue.c")
@@ -86,6 +97,17 @@ target_include_directories(thunderperform SYSTEM PRIVATE
   "$<TARGET_PROPERTY:thunder_stb_vorbis,INTERFACE_INCLUDE_DIRECTORIES>")
 set_source_files_properties("${REPO}/app/session/vendor/dr_impl.c" "${REPO}/app/session/vendor/vorbis_impl.c"
   PROPERTIES COMPILE_OPTIONS "-w;-fwrapv")
+
+# The song reader and render (app/CMakeLists.txt's tp_song): only its own files see the engine's private headers, and the
+# engine's two files keep their warnings to themselves.
+set(TP_ENGINE_SHELL "${REPO}/thunder-plus/native/android/app/src/main/cpp")
+set_source_files_properties("${REPO}/app/song/songfile.cpp" "${REPO}/app/song/fit.cpp"
+  "${REPO}/app/song/usage.cpp" "${REPO}/app/song/length.cpp" "${REPO}/app/song/pads.cpp"
+  "${REPO}/app/song/wavfile.cpp" "${REPO}/app/song/render.cpp" "${REPO}/app/song/cache_build.cpp"
+  "${TP_ENGINE_SHELL}/pad_filler.cpp" "${TP_ENGINE_SHELL}/songfit.cpp"
+  PROPERTIES INCLUDE_DIRECTORIES "${TP_ENGINE_SHELL};${REPO}/thunder-plus/native/core/src")
+set_source_files_properties("${TP_ENGINE_SHELL}/pad_filler.cpp" "${TP_ENGINE_SHELL}/songfit.cpp"
+  PROPERTIES COMPILE_OPTIONS "-w")
 
 target_compile_features(thunderperform PRIVATE cxx_std_17)
 target_compile_options(thunderperform PRIVATE -Wall -Wextra)

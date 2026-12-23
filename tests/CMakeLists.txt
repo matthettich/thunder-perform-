@@ -28,6 +28,33 @@ tp_test(test_report)      # the --selftest JSON: escaped errors, and a report th
 tp_test(test_ui)          # the native window, built headlessly and driven like a finger would
 target_link_libraries(test_ui PRIVATE tp_ui)   # only the UI test needs Dear ImGui
 
+# Phase 6: the engine this build links has the effects and ...pump, and a song's track effects are heard (decision 50).
+if(THUNDER_ENGINE_FULL)
+  tp_test(test_engine_full)
+endif()
+
+# Phase 6: a project file read into song and kit, and what a render of it would miss (app/song).
+add_executable(test_song_file test_song_file.cpp)
+target_link_libraries(test_song_file PRIVATE tp_song)
+target_compile_definitions(test_song_file PRIVATE TP_ENGINE_SOUNDS="${CMAKE_CURRENT_SOURCE_DIR}/../thunder-plus/sounds")
+add_test(NAME test_song_file COMMAND test_song_file)
+
+# Phase 6: the song rendered to a clip's WAV (app/song/render.h), read back with the session's own reader.
+add_executable(test_song_render test_song_render.cpp)
+target_link_libraries(test_song_render PRIVATE tp_song tp_session Threads::Threads)
+target_compile_definitions(test_song_render PRIVATE TP_ENGINE_SOUNDS="${CMAKE_CURRENT_SOURCE_DIR}/../thunder-plus/sounds")
+add_test(NAME test_song_render COMMAND test_song_render)
+
+# Phase 6: rendered songs kept on disk and the thread that makes them (app/song/cache.h). One source, two programs:
+# test_song_queue has a stand-in for the render and no engine, so -DTP_TSAN=ON can run it.
+add_executable(test_song_queue test_song_cache.cpp)
+target_link_libraries(test_song_queue PRIVATE tp_song_cache)
+target_compile_definitions(test_song_queue PRIVATE TP_CACHE_NO_ENGINE)
+add_test(NAME test_song_queue COMMAND test_song_queue)
+add_executable(test_song_cache test_song_cache.cpp)
+target_link_libraries(test_song_cache PRIVATE tp_song)
+add_test(NAME test_song_cache COMMAND test_song_cache)
+
 # Phase 1: the session, with no host, device or window at all.
 tp_session_test(test_session)
 tp_session_test(test_transport)

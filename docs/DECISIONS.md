@@ -931,3 +931,64 @@ The audit that led to this is `GUI-AUDIT.md`.
   says so. A set that was changed is never touched.
 - **The right mouse button** opens a control's menu, as in Thunder Plus: the value to type in the unit it is shown in, RESET,
   LEARN MIDI, FORGET. On a pad it picks the pad, as before.
+
+## 49. Every Android test build has the same key, and the app has its own icon
+
+**Decision.** `app/platform/android/ci-debug.keystore` signs every debug APK, and CI fails if one is signed with another.
+
+- **Why.** Each CI runner used to make its own debug key, so no test build could be installed over the last one: Android
+  said "something went wrong" on Matt's phone. **A build from before this has to be uninstalled once.**
+- **It is public on purpose,** as Thunder Plus's own is: anyone can sign with it, so it is for test builds only. A release
+  gets a private key from repository secrets, and that will mean one more uninstall.
+- **The icon** is Thunder Plus's two dogs over a grid of clips in the skin's pink and green. `tools/make-icon.py` draws it for
+  all three platforms from the engine submodule's art.
+
+## 50. The whole engine is built, effects and ...pump included
+
+**Decision.** `THUNDER_ENGINE_FULL` is ON in every build (it was OFF since decision 6). A Thunder Plus song rendered without
+its track effects is a different song. `test_engine_full` renders one with and without an effect from each library.
+
+- **Windows takes two passes.** cl.exe cannot compile the effects or ...pump, so clang-cl makes them as static libraries
+  first and the app links those, as the engine's own desktop build does. CI keeps them until the engine's pin moves.
+- **Never quietly without.** The engine skips what a compiler cannot build; `cmake/engine.cmake` turns that into an error.
+- **The chip cores travel with the app** on the Mac (Contents/Frameworks) and Windows (DLLs beside the program). The Mac app
+  used to look for them in the folder it was built in, so it could only start on the machine that built it.
+- **The LGPL chip cores stay** as shared libraries, listed in `IF-SOLD.md` (Matt, 23 Dec 2026).
+- The ThreadSanitizer build stays without: it only needs the session.
+
+## 51. A song is read by the engine's own code, and what a render will miss is said beforehand
+
+**Decision.** `app/song` reads a `.thunder` project (`readSong`) and lists what a render of it would leave out (`checkSong`).
+The engine's fit check and pad filler are compiled in place into `tp_song`; their headers do not leave it.
+
+- **Only a file that cannot be loaded is refused.** Everything else renders, and the list goes on the clip (Matt, 23 Dec 2026).
+- **Only what the arrangement plays is reported,** in words for a musician, with Thunder Plus's own pad and track numbers.
+- **Preset samples and impulse responses stay out of what the engine is given:** no render reads them, and with them a song
+  can pass the engine's 16 MiB limit.
+- **An instrument says which pad plays,** in a kit of any size. The engine's pad filler takes more than 16 voices for "a voice
+  per track"; that setting is not in the file, and with it `ELECTRO`'s kick would play pad 08.
+- **Not seen yet:** scenes, macros and LFOs that move an effect's settings, and muted tracks (counted as played).
+
+## 52. A song renders to one loop, exactly as long as its steps
+
+**Decision.** `app/song/render` writes one stereo float WAV of the whole song. Its length comes from the engine's own sequencer:
+one that plays once counts the steps, one that loops says where the last step ends (the engine's reported end is where it starts).
+
+- **The tail is folded onto the start** (8 s at most), so the loop has no gap in its reverbs (Matt, 23 Dec 2026).
+- **Each pad is rendered from a kit holding only that voice,** which avoids the pad filler's voice-per-track guess (decision 51).
+- **The same song gives the same file:** a fixed seed. Nothing is normalised; a peak above full scale is reported.
+- **A pad that fails is a warning,** never a failed render. A song with tempo changes has no beat count.
+- **A song over 20 minutes is cut** there, with no tail and no beat count.
+- **Known:** a held note of a live engine (bass, voice, acid) is let go at the start of the last step, not at its end
+  (`thunder-plus/native/core/src/render/render.cpp:162`), so it can dip there in a loop. That needs an engine PR.
+- **Measured on two desktop cores:** `ELECTRO` (103 s) in about 30 s. The Fold's time is not known yet.
+
+## 53. A render is kept under everything that went into it
+
+**Decision.** `app/song/cache` names a render by a 128-bit hash of the song file's bytes, the options that change the sound, the
+engine's commit and `kRendererVersion`. The same song costs a file read; anything else makes a new one.
+
+- **One thread makes them, one at a time,** at low priority. The window polls it (`SongRenderer::state`); nothing calls back.
+- **A hit needs the `.json` and a WAV of the length it says.** The `.json` is written last, so a crash leaves a miss.
+- **The cache can always be made again,** so `prune` drops the least recently used first, never one that is in use.
+- **Raise `kRendererVersion`** whenever a change in `app/song` alters a render's sound or length.
