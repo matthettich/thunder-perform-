@@ -173,12 +173,19 @@ class Ui {
 
   // The mixer band's controls (decision 32). One per track, except the crossfader and its curve, which are the band's
   // own; ask for those with any track. Where each was drawn, so a test can press it with real mouse input.
-  enum class MixControl { Volume, Pan, Mute, Solo, Assign, Crossfader, Curve, Low, Mid, High, Filter, Page };
+  enum class MixControl { Volume, Pan, Mute, Solo, Assign, Crossfader, Curve, Low, Mid, High, Filter, Repeat, Page };
+  // Page is the band's tabs: `track` 0 is volume and pan, 1 the EQ, 2 the effects held down.
   Box mixBox(int track, MixControl which) const;
+  // Every finger after the first (the first is ImGui's mouse: it has only one). A touch shell calls this as the touch
+  // arrives; it acts at once on what the last frame drew there: a pad, a scene, a stop, a control of the mixer band.
+  // `id` is the shell's name for the finger from Down to Up. Cancel lets go of all of them. The window's thread.
+  enum class Touch { Down, Move, Up, Cancel };
+  void finger(int id, Touch what, float x, float y);
+  Box stopBox(int track) const;   // the grid's STOP under a track
   // Where the footer's SAVE button was drawn (the file the open set came from, written with the faders).
   Box saveBox() const { return saveBox_; }
   Box editBox() const { return editBox_; }   // the grid's EDIT button
-  void setEqPage(bool on) { eqPage_ = on; }
+  void setMixPage(int page) { mixPage_ = page; }
   void setEditing(bool on) { editing_ = on; }   // the EDIT button
   void select(int track, int scene) { selectedTrack_ = track; selectedScene_ = scene; }   // as a pad press picks it
   Box waveBox() const { return waveBox_; }   // the wave EDIT shows; an edge is dragged on it
@@ -204,7 +211,22 @@ class Ui {
 
   // Where the mixer band drew each of its controls, by control and track (MixControl has the column, the track the
   // row). Cleared at the top of every band, so a track the set has not got answers with no box.
-  bool eqPage_ = false;   // the mixer band shows the EQ and filter in the place of volume, pan and M / S / side
+  int mixPage_ = 0;   // 0 volume, pan and M / S / side; 1 EQ and filter; 2 beat repeat
+  // A finger beyond the first and what it came down on. A pad is held by it, a slider follows it, a repeat lasts as long.
+  struct Finger {
+    int id = -1;   // -1: free
+    int track = -1;
+    bool pad = false;
+    bool slider = false;
+    MixControl control = MixControl::Volume;
+    double repeat = 0.0;
+  };
+  Finger fingers_[10];
+  double mouseRepeat_[session::kMaxTracks] = {};   // what the first finger, or the mouse, holds
+  void slide(const Finger& f, float x, float y);
+  double repeatAt(int track, float x, float y) const;   // the step of the repeat pad under a point (held to its edges)
+  void applyRepeats();
+  float stopY_ = 0.0f, stopH_ = 0.0f, sceneX_ = 0.0f, sceneW_ = 0.0f;   // the stop row and the scene column
   Box mixBox_[(int)MixControl::Page + 1][session::kMaxTracks];
 
   HostCore& host_;

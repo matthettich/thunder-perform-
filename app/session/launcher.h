@@ -89,6 +89,14 @@ class Launcher {
   void requestResync(int clip) {
     if (clip >= 0 && clip < 256) resyncClips_[(size_t)clip / 64].fetch_or(1ull << (clip % 64), std::memory_order_release);
   }
+  // Beat repeat, held down: the last `beats` of what the track plays, over and over on that grid (0.5 is every 1/8), until
+  // it is set back to 0. The clip goes on underneath, silent, and is heard again from where it would have been. Any thread.
+  void setRepeat(int track, double beats) {
+    if (track >= 0 && track < kMaxTracks) repeatWant_[(size_t)track].store(beats > 0.0 ? (float)beats : 0.0f, std::memory_order_release);
+  }
+  double repeat(int track) const {
+    return track >= 0 && track < kMaxTracks ? (double)repeatWant_[(size_t)track].load(std::memory_order_acquire) : 0.0;
+  }
   // The pressing thread's copy: what the grid draws. The audio thread reads its own (`live_`).
   const Set& set() const { return set_; }
 
@@ -158,7 +166,16 @@ class Launcher {
     double clipBeats = 0.0;
     double originBeat = 0.0;     // the beat its first sample falls on
     bool resync = false;         // the tempo moved since its speed was set
+    bool looped = false;         // it has restarted: what came before its first sample is its own end
     int64_t resyncedAt = 0;      // when it last was: a dragged tempo slider must not restart the sound every block
+  };
+
+  // A beat repeat on a track, the audio thread's own. The part it repeats starts at `from`, as a fraction of the clip.
+  struct Roll {
+    double beats = 0.0;      // the grid it repeats on; 0: none
+    double from = 0.0;
+    double nextBeat = 0.0;   // the line of the next repeat
+    bool sounding = false;   // it has repeated: the track no longer sounds from the clip's own place
   };
 
   // One press, as the UI understood it when it made it. The audio thread resolves it again against the authoritative
@@ -198,6 +215,7 @@ class Launcher {
 
   // The audio thread.
   void adopt(const TimePoint& now);   // takes an updateSet() that is waiting; a removed track's stop is at `now`
+  void followRepeat(int track, const TimePoint& now);   // the button went down, up or to another size
   static void place(Playing* p, const TimePoint& now);   // the frames of a synced clip, from its beats
   void drain(uint32_t tail);
   void publish();
@@ -225,6 +243,8 @@ class Launcher {
   Pending pending_[kMaxTracks];
   Playing playing_[kMaxTracks];
   bool held_[kMaxTracks] = {};
+  Roll roll_[kMaxTracks];
+  std::atomic<float> repeatWant_[kMaxTracks] = {};
   Playing before_[kMaxTracks];      // playing_ as it was at the top of this block: the one-shot end pass needs it
   Event events_[kMaxEvents];
   int eventCount_ = 0;

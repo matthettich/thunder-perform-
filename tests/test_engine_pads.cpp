@@ -748,8 +748,69 @@ void eqIsHeard() {
   check(hp[0] < -40.0 && hp[2] > -1.5, "and to the right a high-pass" + say(hp));
 }
 
+// Beat repeat, the launcher and the engine together: a clip of noise, so every place in it is its own.
+void repeatIsHeard() {
+  const std::filesystem::path dir = std::filesystem::temp_directory_path() / "tp_engine_repeat";
+  std::filesystem::create_directories(dir / "media");
+  std::vector<float> sig(192000);
+  uint32_t seed = 1;
+  for (float& v : sig) v = 0.3f * ((float)((seed = seed * 1664525u + 1013904223u) >> 8) / 8388608.0f - 1.0f);
+  writeWav((dir / "media" / "noise.wav").string(), sig, &sig, true, 32);
+  tp::session::Set set;
+  set.reset(1, 1);
+  set.bpm = 120.0;
+  tp::session::Clip c;
+  c.name = "noise";
+  c.audio = "media/noise.wav";
+  c.loop = true;
+  c.frames = (int64_t)sig.size();   // 8 beats
+  set.addClip(0, 0, c);
+  tp::HostCore host(hostOptions());
+  tp::perform::EnginePads pads(host);
+  std::string why;
+  check(pads.open(48000, &why) && pads.loadPads(set, dir.string(), &why), "the repeat test's engine opens " + why);
+  tp::session::Launcher launcher(set);
+  tp::session::TimePoint t;
+  t.sampleRate = 48000;
+  t.bpm = 120.0;
+  t.playing = true;
+  launcher.requestLaunch(0, 0, t);
+  std::vector<float> l(144000), r(144000);
+  for (int64_t f = 0; f + 128 <= 144000; f += 128) {
+    if (f == 128 * 200) launcher.setRepeat(0, 0.25);   // beat 1.07: the 1/16 from beat 1
+    if (f == 128 * 600) launcher.setRepeat(0, 0.0);    // beat 3.2
+    t.frame = f;
+    t.beat = (double)f / 24000.0;
+    // The first quantum only opens the pad: the launch at 0 is moved to the next one, and the clip with it.
+    const int n = launcher.advance(t, 128);
+    for (int i = 0; i < n; i++) {
+      tp::perform::PadEvent e;
+      e.kind = launcher.events()[i].kind;
+      e.track = 0;
+      e.clip = 0;
+      e.frame = launcher.events()[i].frame;
+      e.offset = launcher.events()[i].offset;
+      if (f == 0) { e.frame = 128; e.offset = 128; }
+      pads.padEvent(e);
+    }
+    pads.renderPads(f, 128, l.data() + f, r.data() + f);
+  }
+  // how far `out` from `at` is from the clip at `from`, after the engine's crossfade at a cut (it falls by half every 3 ms)
+  auto off = [&](int64_t at, int64_t from, int64_t count) {
+    float most = 0.0f;
+    for (int64_t i = 2048; i < count; i++) most = std::max(most, std::fabs(l[(size_t)(at + i)] - sig[(size_t)(from + i)]));
+    return most;
+  };
+  check(off(1000, 1000, 28900) < 1e-4f, "the clip plays as it is up to the first line of the repeat (" + std::to_string(off(1000, 1000, 28900)) + ")");
+  float worst = 0.0f;
+  for (int k = 0; k < 7; k++) worst = std::max(worst, off(30000 + k * 6000, 24000, 5900));
+  check(worst < 1e-4f, "then the same 1/16 seven times (" + std::to_string(worst) + ")");
+  check(off(76800, 76800, 60000) < 1e-4f, "and let go, it is where it would have been (" + std::to_string(off(76800, 76800, 60000)) + ")");
+}
+
 int main() {
   offline();
+  repeatIsHeard();
   eqIsHeard();
   stretchIsHeard();
   mixerIsHeard();

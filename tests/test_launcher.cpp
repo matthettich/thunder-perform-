@@ -734,6 +734,117 @@ int main() {
     check(r.launcher.requestStop(6, r.t) >= 0, "requestStop is the call that slot wants");
   }
 
+  // ---- beat repeat: held from beat 1.3 to 3.6 on a synced 4-beat loop recorded at 90 BPM (32000 frames a beat)
+  {
+    Rig r;
+    r.set.reset(1, 2);
+    tp::session::Clip c;
+    c.name = "loop";
+    c.loop = true;
+    c.sync = true;
+    c.bpm = 90.0;
+    c.frames = 4 * 32000;
+    r.set.addClip(0, 0, c);
+    r.set.addClip(0, 1, c);
+    r.ready();
+    r.launcher.requestLaunch(0, 0, r.t);
+    std::vector<Launcher::Event> all;
+    auto to = [&](double beat) {
+      while (r.t.beat < beat - 1e-9)
+        for (const Launcher::Event& e : r.block(240)) all.push_back(e);
+    };
+    to(1.3);
+    r.launcher.setRepeat(0, 0.5);
+    all.clear();
+    to(3.6);
+    // the step the finger came down in is 1.0 .. 1.5: heard once already, then again on 1.5, 2.0, 2.5, 3.0, 3.5
+    bool grid = all.size() == 5;
+    for (size_t i = 0; i < all.size() && grid; i++)
+      grid = all[i].frame == 36000 + (int64_t)i * 12000 && all[i].offset == 32000 && near(all[i].rate, 120.0 / 90.0) && all[i].kind == EventKind::Resync;
+    check(grid, "a held repeat plays the 1/8 the finger came down in again on every 1/8 (" + std::to_string(all.size()) + ")");
+    r.launcher.setRepeat(0, 0.125);
+    all.clear();
+    to(3.8);
+    check(all.size() == 2 && all[0].frame == 87000 && all[1].frame == 90000 && all[0].offset == 32000, "a shorter step takes over on its next line, on the same part");
+    all.clear();
+    to(5.0);   // past the loop's own end at beat 4
+    bool silentLoop = !all.empty();
+    for (const Launcher::Event& e : all) silentLoop = silentLoop && e.kind == EventKind::Resync && e.offset == 32000;
+    check(silentLoop, "the loop goes round in silence under it");
+    r.launcher.setRepeat(0, 0.0);
+    all.clear();
+    to(5.2);
+    check(all.size() == 1 && all[0].frame == 120000 && all[0].offset == 32000, "letting go brings the clip back where it would have been (beat 5 is its beat 1)");
+    all.clear();
+    to(8.1);
+    check(all.size() == 1 && all[0].kind == EventKind::Retrigger && all[0].frame == 192000, "and its next restart is on time");
+
+    // let go before the first repeat: nothing was heard, so nothing is moved
+    to(9.1);
+    r.launcher.setRepeat(0, 1.0);
+    all.clear();
+    to(9.6);
+    r.launcher.setRepeat(0, 0.0);
+    to(10.2);
+    check(all.empty(), "a repeat let go before its first line changes nothing");
+
+    // a clip launched under a held repeat is taken from its start; a stop ends the sound and nothing comes back
+    r.launcher.setRepeat(0, 0.25);
+    r.launcher.requestLaunch(0, 1, r.t);   // lands on beat 12
+    to(11.99);
+    all.clear();
+    to(12.6);
+    check(all.size() == 3 && all[0].kind == EventKind::Launch && all[0].frame == 288000 && all[1].frame == 294000 && all[1].offset == 0 && all[2].frame == 300000,
+          "a clip launched under it repeats from its own start (" + std::to_string(all.size()) + ")");
+    r.launcher.requestStop(0, r.t);
+    to(16.0);
+    all.clear();
+    to(18.0);
+    check(all.size() == 1 && all[0].kind == EventKind::Stop, "a stop under a held repeat is a stop");
+    r.launcher.setRepeat(0, 0.0);
+
+    // a tempo change under it: the lines move with the beat and the speed follows
+    r.launcher.requestLaunch(0, 0, r.t);   // beat 20
+    to(20.6);
+    r.launcher.setRepeat(0, 0.5);
+    to(21.2);
+    r.t.bpm = 100.0;
+    all.clear();
+    const double b0 = r.t.beat;
+    const int64_t f0 = r.t.frame;
+    for (int i = 0; i < 300; i++) {
+      const int n = r.launcher.advance(r.t, 240);
+      for (int k = 0; k < n; k++) all.push_back(r.launcher.events()[k]);
+      r.t.frame += 240;
+      r.t.beat += 240.0 / 28800.0;
+    }
+    bool moved = all.size() >= 4;
+    for (size_t i = 0; i < all.size() && moved; i++) {
+      const double beat = b0 + (double)(all[i].frame - f0) / 28800.0;
+      moved = std::fabs(beat - (21.5 + 0.5 * (double)i)) < 1e-4 && near(all[i].rate, 100.0 / 90.0) && all[i].offset == 16000;
+    }
+    check(moved, "a tempo change under a held repeat keeps it on the grid (" + std::to_string(all.size()) + ")");
+  }
+
+  // ---- beat repeat on a one-shot that does not follow the tempo: it ends when it would have
+  {
+    Rig r;
+    r.set.reset(1, 1);
+    tp::session::Clip c;
+    c.name = "hit";
+    c.loop = false;
+    c.frames = 60000;   // 2.5 beats
+    r.set.addClip(0, 0, c);
+    r.ready();
+    r.launcher.requestLaunch(0, 0, r.t);
+    r.launcher.setRepeat(0, 1.0);
+    std::vector<Launcher::Event> all;
+    for (int i = 0; i < 400; i++)
+      for (const Launcher::Event& e : r.block(240)) all.push_back(e);
+    check(all.size() == 4 && all[1].frame == 24000 && all[1].offset == 0 && all[2].frame == 48000 && all[3].kind == EventKind::Stop && all[3].frame == 60000,
+          "a one-shot under a repeat still ends on time (" + std::to_string(all.size()) + ")");
+  }
+
   // ---- advance() allocates nothing: it is the call the audio callback makes every block
   {
     Rig r;

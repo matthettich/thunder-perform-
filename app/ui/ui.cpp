@@ -30,6 +30,10 @@ namespace tp {
 namespace ui {
 namespace {
 
+// The FX page's four steps, in beats, left to right and top to bottom.
+constexpr double kRepeatBeats[4] = {1.0, 0.5, 0.25, 0.125};
+constexpr const char* kRepeatNames[4] = {"1/4", "1/8", "1/16", "1/32"};
+
 Display gDisplay;
 float gUnits = 1.0f;   // display units per point: 1 on macOS (points), d on Windows/Android (pixels)
 ImFont* gFont = nullptr;
@@ -1017,6 +1021,10 @@ void Ui::frame() {
     padW_ = cellW;
     padH_ = cellH;
     gridTracks_ = tracks;
+    stopY_ = origin.y + headerH + gap + (float)scenes * (cellH + gap);
+    stopH_ = stopH;
+    sceneX_ = origin.x;
+    sceneW_ = sceneW;
     gridScenes_ = scenes;
 
     // Track names, above the pads.
@@ -1158,6 +1166,7 @@ void Ui::frame() {
     // The values are Perform::mixer()'s (decision 32), not the set's: a fader is moved while the audio runs, and the
     // launcher reads the set on the audio thread. The set is written back on a save and on an import's swap.
     // With EDIT on, the picked clip's wave takes its place: a phone has room for one of the two.
+    for (double& held : mouseRepeat_) held = 0.0;
     for (auto& row : mixBox_) {
       for (Ui::Box& box : row) box = Ui::Box();
     }
@@ -1177,30 +1186,53 @@ void Ui::frame() {
       const float spanW = (float)tracks * cellW + (float)(tracks - 1) * gap;
       const float left = origin.x + labelW + gap;
 
-      if (!eqPage_) {
-        dl->AddText(gFont, smallSize, ImVec2(origin.x, volY + (mixRowH - smallSize) * 0.5f), kMuted, "VOL");
-        dl->AddText(gFont, smallSize, ImVec2(origin.x, panY + (mixRowH - smallSize) * 0.5f), kMuted, "PAN");
-      } else {
-        dl->AddText(gFont, smallSize, ImVec2(origin.x, volY + (mixRowH - smallSize) * 0.5f), kMuted, "L M H");
-        dl->AddText(gFont, smallSize, ImVec2(origin.x, panY + (mixRowH - smallSize) * 0.5f), kMuted, "FILTER" + (labelW < S(50) ? 6 : 0));
+      // The band's three pages, one tab a row.
+      static const char* const kTabs[3] = {"MIX", "EQ", "FX"};
+      static const char* const kTabHelp[3] = {"volume, pan, mute, solo and crossfader side", "low, mid, high and a filter",
+                                              "beat repeat, for as long as it is held"};
+      const float tabY[3] = {volY, panY, btnY};
+      ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(S(2), S(2)));
+      for (int i = 0; i < 3; i++) {
+        ImGui::SetCursorScreenPos(ImVec2(origin.x, tabY[i]));
+        if (stateButton(kTabs[i], mixPage_ == i, kInk, kInverse, ImVec2(labelW, i == 2 ? mixBtnH : mixRowH))) mixPage_ = i;
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", kTabHelp[i]);
+        mixBox_[(int)MixControl::Page][i] = rectOf(ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
       }
-      ImGui::SetCursorScreenPos(ImVec2(origin.x, btnY));
-      if (stateButton("EQ", eqPage_, kInk, kInverse, ImVec2(labelW, mixBtnH))) eqPage_ = !eqPage_;
-      if (ImGui::IsItemHovered()) ImGui::SetTooltip(eqPage_ ? "back to volume and pan" : "EQ and filter for each track");
-      mixBox_[(int)MixControl::Page][0] = rectOf(ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
+      ImGui::PopStyleVar();
       dl->AddText(gFont, smallSize, ImVec2(origin.x, xfadeY + (mixRowH - smallSize) * 0.5f), kMuted, "XFADE");
 
       // Each fader keeps a number beside it: a slider alone on a strip that narrow says nothing about where it sits,
       // and the skin has no numeric field. The number is drawn, not part of the slider, so the grab can never hide it.
       const float readoutW = S(30);
       const float sliderW = std::max(S(40), cellW - readoutW);
-      char number[8];
+      char number[16];
       const float buttonW = (cellW - 2.0f * gap) / 3.0f;
       for (int t = 0; t < tracks; t++) {
         const float x = left + (float)t * (cellW + gap);
         ImGui::PushID(20000 + t);
 
-        if (eqPage_) {
+        if (mixPage_ == 2) {
+          // Beat repeat: four steps to a track. A finger holds one, and may slide to another without letting go.
+          ImGui::SetCursorScreenPos(ImVec2(x, volY));
+          ImGui::InvisibleButton("##repeat", ImVec2(cellW, btnY + mixBtnH - volY));
+          mixBox_[(int)MixControl::Repeat][(size_t)t] = rectOf(ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
+          if (ImGui::IsItemActive()) mouseRepeat_[t] = repeatAt(t, ImGui::GetIO().MousePos.x, ImGui::GetIO().MousePos.y);
+          const double held = mouseRepeat_[t] > 0.0 ? mouseRepeat_[t] : perform_.repeat(t);
+          const float w = (cellW - gap) * 0.5f, h = (btnY + mixBtnH - volY - gap) * 0.5f;
+          for (int k = 0; k < 4; k++) {
+            const ImVec2 a(x + (float)(k % 2) * (w + gap), volY + (float)(k / 2) * (h + gap)), b(a.x + w, a.y + h);
+            const bool on = held == kRepeatBeats[k];
+            dl->AddRectFilled(a, b, on ? kPink : kPanel);
+            dl->AddRect(a, b, kInk, 0.0f, 0, S(1));
+            const char* label = w < S(48) ? kRepeatNames[k] + 2 : kRepeatNames[k];   // "16" where "1/16" does not fit
+            const ImVec2 size = gFont->CalcTextSizeA(bodySize, FLT_MAX, 0.0f, label);
+            dl->AddText(gFont, bodySize, ImVec2((a.x + b.x - size.x) * 0.5f, (a.y + b.y - size.y) * 0.5f), kInk, label);
+          }
+          ImGui::PopID();
+          continue;
+        }
+
+        if (mixPage_ == 1) {
           // Low, mid, high: up is flat, down is gone. A double click puts one back. Then the filter: the middle is off,
           // left closes a low-pass, right opens a high-pass.
           const float bandW = (cellW - 2.0f * gap) / 3.0f;
@@ -1238,7 +1270,9 @@ void Ui::frame() {
         ImGui::SetNextItemWidth(sliderW);
         if (ImGui::SliderInt("##pan", &pan, 0, 255, "")) mix.setPan(t, pan);
         mixBox_[(int)MixControl::Pan][(size_t)t] = rectOf(ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
-        std::snprintf(number, sizeof number, "%d", mix.pan(t));
+        const int side100 = std::min(100, std::max(-100, (int)std::lround((double)(mix.pan(t) - 128) * 100.0 / 128.0)));
+        if (side100 == 0) std::snprintf(number, sizeof number, "C");
+        else std::snprintf(number, sizeof number, "%c%d", side100 < 0 ? 'L' : 'R', side100 < 0 ? -side100 : side100);
         dl->AddText(gFont, smallSize, ImVec2(x + sliderW + S(5), panY + (mixRowH - smallSize) * 0.5f), kInk, number);
 
         // Mute is the skin's kill, so it is pink when it is on; solo is the green bus block decision 27 kept for the
@@ -1309,6 +1343,8 @@ void Ui::frame() {
       ImGui::SetCursorScreenPos(ImVec2(origin.x, xfadeY + mixRowH + S(10)));
     }
   }
+
+  applyRepeats();   // once, with every track's finger known: a repeat must not be let go of for a moment
 
   // ---- the clip panel: the pad picked last, its file and how it launches (decision 26: the stored file is re-checked
   // here, where a person can act on the answer, and nowhere on the audio path)
@@ -1578,10 +1614,130 @@ Ui::CellBox Ui::cellBox(int track, int scene) const {
   return box;
 }
 
+Ui::Box Ui::stopBox(int track) const {
+  if (track < 0 || track >= gridTracks_ || stopH_ <= 0.0f) return Box();
+  const float x = gridX_ + (float)track * padStepX_;
+  return rectOf(ImVec2(x, stopY_), ImVec2(x + padW_, stopY_ + stopH_));
+}
+
+double Ui::repeatAt(int track, float x, float y) const {
+  const Box box = mixBox(track, MixControl::Repeat);
+  if (!box.valid) return 0.0;
+  return kRepeatBeats[(x >= (box.min.x + box.max.x) * 0.5f ? 1 : 0) + (y >= (box.min.y + box.max.y) * 0.5f ? 2 : 0)];
+}
+
+void Ui::applyRepeats() {
+  for (int t = 0; t < session::kMaxTracks; t++) {
+    double beats = mouseRepeat_[t];
+    for (const Finger& f : fingers_)
+      if (f.id >= 0 && f.track == t && f.repeat > 0.0) beats = f.repeat;
+    if (beats != perform_.repeat(t)) perform_.setRepeat(t, beats);
+  }
+}
+
+// A slider under a finger that ImGui does not know about: the value is the place on it, as ImGui's own would be.
+void Ui::slide(const Finger& f, float x, float y) {
+  const Box box = mixBox(f.track, f.control);
+  if (!box.valid) return;
+  const float edge = ImGui::GetStyle().GrabMinSize * 0.5f + 2.0f;
+  const double across = std::min(1.0, std::max(0.0, (double)((x - box.min.x - edge) / std::max(1.0f, box.max.x - box.min.x - 2.0f * edge))));
+  const double up = std::min(1.0, std::max(0.0, (double)((box.max.y - edge - y) / std::max(1.0f, box.max.y - box.min.y - 2.0f * edge))));
+  session::MixerState& mix = perform_.mixer();
+  switch (f.control) {
+    case MixControl::Volume: mix.setVolume(f.track, (int)std::lround(across * 255.0)); break;
+    case MixControl::Pan: mix.setPan(f.track, (int)std::lround(across * 255.0)); break;
+    case MixControl::Crossfader: mix.setCrossfader(across); break;
+    case MixControl::Low:
+    case MixControl::Mid:
+    case MixControl::High: mix.setEq(f.track, (int)f.control - (int)MixControl::Low, (int)std::lround(up * 255.0)); break;
+    case MixControl::Filter: {
+      const int v = (int)std::lround(across * 2000.0) - 1000;
+      mix.setFilter(f.track, std::abs(v) < 60 ? 0 : v);
+      break;
+    }
+    default: break;
+  }
+}
+
+void Ui::finger(int id, Touch what, float x, float y) {
+  const auto letGo = [this](Finger& f) {
+    if (f.pad) perform_.release(f.track);
+    f = Finger();
+  };
+  if (what == Touch::Cancel) {
+    for (Finger& f : fingers_)
+      if (f.id >= 0) letGo(f);
+    applyRepeats();
+    return;
+  }
+  Finger* f = nullptr;
+  for (Finger& each : fingers_)
+    if (each.id == (what == Touch::Down ? -1 : id)) { f = &each; break; }
+  if (!f || id < 0) return;
+  if (what == Touch::Up) {
+    letGo(*f);
+    applyRepeats();
+    return;
+  }
+  if (what == Touch::Move) {
+    if (f->slider) slide(*f, x, y);
+    if (f->repeat > 0.0) {
+      if (const double beats = repeatAt(f->track, x, y); beats > 0.0) f->repeat = beats;
+      applyRepeats();
+    }
+    return;
+  }
+
+  // Down. Something open over the grid (a menu) keeps the grid from every finger, as it does from the first.
+  if (editing_ || ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel)) return;
+  const ImVec2 at(x, y);
+  const session::Set& set = perform_.set();
+  f->id = id;   // held even over nothing, so its Up finds it
+  std::string why;
+  for (int t = 0; t < gridTracks_; t++) {
+    if (stopBox(t).contains(at)) {
+      if (perform_.stopTrack(t) < 0) note("the stop was refused");
+      return;
+    }
+    for (int s = 0; s < gridScenes_; s++) {
+      if (!cellBox(t, s).contains(at) || !set.inGrid(t, s)) continue;
+      const session::CellKind kind = set.cell(t, s).kind;
+      if (kind == session::CellKind::Stop) perform_.stopTrack(t);
+      if (kind != session::CellKind::Clip) return;
+      f->track = t;
+      f->pad = true;
+      if (perform_.press(t, s, &why) < 0 && !why.empty()) note(why);
+      return;
+    }
+    if (mixBox(t, MixControl::Repeat).contains(at)) {
+      f->track = t;
+      f->repeat = repeatAt(t, x, y);
+      applyRepeats();
+      return;
+    }
+    if (mixBox(t, MixControl::Mute).contains(at)) return perform_.mixer().setMute(t, !perform_.mixer().mute(t));
+    if (mixBox(t, MixControl::Solo).contains(at)) return perform_.mixer().setSolo(t, !perform_.mixer().solo(t));
+    for (MixControl c : {MixControl::Volume, MixControl::Pan, MixControl::Low, MixControl::Mid, MixControl::High, MixControl::Filter, MixControl::Crossfader}) {
+      if (!mixBox(t, c).contains(at)) continue;
+      f->track = t;
+      f->slider = true;
+      f->control = c;
+      slide(*f, x, y);
+      return;
+    }
+  }
+  for (int s = 0; s < gridScenes_; s++) {
+    const float top = gridY_ + (float)s * padStepY_;
+    if (rectOf(ImVec2(sceneX_, top), ImVec2(sceneX_ + sceneW_, top + padH_)).contains(at)) return (void)perform_.launchScene(s);
+  }
+  for (int i = 0; i < 3; i++)
+    if (mixBox(i, MixControl::Page).contains(at)) mixPage_ = i;
+}
+
 Ui::Box Ui::mixBox(int track, MixControl which) const {
   // The crossfader and its curve are the band's own: one box each, kept in the first column.
   const int column = which == MixControl::Crossfader || which == MixControl::Curve ? 0 : track;
-  if (column < 0 || column >= gridTracks_ || column >= session::kMaxTracks) return Box();
+  if (column < 0 || column >= (which == MixControl::Page ? 3 : gridTracks_) || column >= session::kMaxTracks) return Box();
   return mixBox_[(int)which][(size_t)column];
 }
 

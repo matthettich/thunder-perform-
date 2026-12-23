@@ -478,7 +478,7 @@ int main() {
         // the mixer band's EQ page: LOW pulled to the bottom, and the page put back
         {
           using C = tp::ui::Ui::MixControl;
-          press(imp.mixBox(0, C::Page));
+          press(imp.mixBox(1, C::Page));
           frame(imp);
           const tp::ui::Ui::Box lowBand = imp.mixBox(0, C::Low);
           const float bx = (lowBand.min.x + lowBand.max.x) * 0.5f;
@@ -494,6 +494,53 @@ int main() {
           check(stored.tracks[0].eq[0] < 10 && stored.tracks[0].eq[2] == 255, "and the set keeps it");
           press(imp.mixBox(0, C::Page));
           check(imp.mixBox(0, C::Volume).max.x > 0.0f, "and the volume page comes back");
+          // beat repeat on the FX page: held by the mouse, slid to another step, let go
+          press(imp.mixBox(2, C::Page));
+          frame(imp);
+          const tp::ui::Ui::Box rep = imp.mixBox(0, C::Repeat), rep1 = imp.mixBox(1, C::Repeat);
+          in.AddMousePosEvent(rep.min.x + 4.0f, rep.min.y + 4.0f);
+          frame(imp);
+          in.AddMouseButtonEvent(0, true);
+          frame(imp);
+          check(imp.perform().repeat(0) == 1.0, "the FX page's first step repeats every 1/4 while it is held");
+          in.AddMousePosEvent(rep.max.x - 4.0f, rep.max.y - 4.0f);
+          frame(imp);
+          check(imp.perform().repeat(0) == 0.125, "sliding to the last one makes it 1/32");
+          // a second finger holds another track's, a third plays a pad: three at once
+          using T = tp::ui::Ui::Touch;
+          imp.finger(7, T::Down, rep1.max.x - 4.0f, rep1.min.y + 4.0f);
+          check(imp.perform().repeat(1) == 0.5 && imp.perform().repeat(0) == 0.125, "a second finger holds a repeat of its own");
+          const tp::ui::Ui::CellBox pad = imp.cellBox(1, 1);
+          imp.finger(8, T::Down, (pad.min.x + pad.max.x) * 0.5f, (pad.min.y + pad.max.y) * 0.5f);
+          check(imp.perform().trackQueued(1), "a third finger launches a pad");
+          frame(imp);
+          check(imp.perform().repeat(1) == 0.5, "and the frame after keeps what the fingers hold");
+          imp.finger(8, T::Up, 0.0f, 0.0f);
+          imp.finger(7, T::Move, rep1.min.x + 4.0f, rep1.min.y + 4.0f);
+          check(imp.perform().repeat(1) == 1.0, "a second finger slides too");
+          imp.finger(7, T::Up, 0.0f, 0.0f);
+          in.AddMouseButtonEvent(0, false);
+          frame(imp);
+          frame(imp);
+          check(imp.perform().repeat(0) == 0.0 && imp.perform().repeat(1) == 0.0, "every one let go, nothing repeats");
+          const tp::ui::Ui::Box stop = imp.stopBox(1);
+          imp.finger(7, T::Down, stop.min.x + 4.0f, stop.min.y + 4.0f);
+          imp.finger(7, T::Up, 0.0f, 0.0f);
+          imp.finger(7, T::Down, rep.min.x + 4.0f, rep.min.y + 4.0f);
+          imp.finger(0, T::Cancel, 0.0f, 0.0f);
+          check(imp.perform().repeat(0) == 0.0, "a cancelled touch lets go");
+          press(imp.mixBox(1, C::Page));
+          frame(imp);
+          const tp::ui::Ui::Box hi = imp.mixBox(0, C::High), fil = imp.mixBox(1, C::Filter);
+          imp.finger(3, T::Down, (hi.min.x + hi.max.x) * 0.5f, hi.max.y - 1.0f);
+          imp.finger(4, T::Down, fil.min.x + 1.0f, (fil.min.y + fil.max.y) * 0.5f);
+          check(imp.perform().mixer().eq(0, 2) == 0 && imp.perform().mixer().filter(1) == -1000, "two fingers move two sliders");
+          imp.finger(3, T::Move, hi.min.x, hi.min.y);
+          imp.finger(4, T::Move, (fil.min.x + fil.max.x) * 0.5f, fil.min.y);
+          check(imp.perform().mixer().eq(0, 2) == 255 && imp.perform().mixer().filter(1) == 0, "and bring them back");
+          imp.finger(3, T::Up, 0.0f, 0.0f);
+          imp.finger(4, T::Up, 0.0f, 0.0f);
+          press(imp.mixBox(0, C::Page));
         }
         // EDIT shows the wave; its end is dragged to the middle and lands on a whole beat, then ALL-by-call puts it back
         press(imp.editBox());
