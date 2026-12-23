@@ -929,3 +929,5 @@ The audit that led to this is `GUI-AUDIT.md`.
 - **The first set makes a sound.** Loops are written into the app's folder (`demo/`, made by `demo.cpp`, no sample of anybody's):
   twelve bars at 120 BPM, and a TEST row at 90, 140 and 174 BPM with a drummer who drifts, for STRETCH, FIND and WARP. They are put on the starter set's pads, with the crossfader in the middle. A clip with no file is hatched and
   says so. A set that was changed is never touched.
+- **The right mouse button** opens a control's menu, as in Thunder Plus: the value to type in the unit it is shown in, RESET,
+  LEARN MIDI, FORGET. On a pad it picks the pad, as before.

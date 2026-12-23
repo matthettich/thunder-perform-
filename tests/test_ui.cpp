@@ -1312,6 +1312,49 @@ int main() {
     send(0x90, 40, 100);
     check(!ui.perform().playing(), "midi: PLAY / STOP stops");
 
+    // The right mouse button on a control: type, reset, learn, forget. On a pad it still picks the pad.
+    {
+      const auto right = [&](const tp::ui::Ui::Box& box) {
+        in.AddMousePosEvent((box.min.x + box.max.x) * 0.5f, (box.min.y + box.max.y) * 0.5f);
+        frame(ui);
+        in.AddMouseButtonEvent(1, true);
+        frame(ui);
+        in.AddMouseButtonEvent(1, false);
+        frame(ui, 3);
+      };
+      const auto key = [&](ImGuiKey k) {
+        in.AddKeyEvent(k, true);
+        frame(ui);
+        in.AddKeyEvent(k, false);
+        frame(ui, 2);
+      };
+      const size_t mapped = ui.perform().set().midi.size();
+      click(ui.mixBox(0, Mix::Page));
+      right(ui.mixBox(1, Mix::Volume));
+      in.AddInputCharactersUTF8("-6");
+      frame(ui, 2);
+      key(ImGuiKey_Enter);
+      check(std::abs(20.0 * std::log10(tp::session::MixerState::faderGain(mix.volume(1))) + 6.0) < 0.3, "menu: a volume is typed in dB (" + std::to_string(mix.volume(1)) + ")");
+      right(ui.mixBox(1, Mix::Volume));
+      click(ui.menuItem(0));
+      check(mix.volume(1) == tp::session::MixerState::kUnityVolume, "menu: RESET puts it back");
+      right(ui.mixBox(1, Mix::Volume));
+      click(ui.menuItem(2));
+      check(ui.perform().set().midi.size() == mapped - 1, "menu: FORGET takes its knob away");
+      right(ui.mixBox(1, Mix::Solo));
+      check(!ui.menuItem(0).valid && ui.menuItem(1).valid && !ui.menuItem(2).valid, "menu: a button has only LEARN");
+      click(ui.menuItem(1));
+      check(ui.mapping() && ui.picked() && ui.picked()->target == MidiTarget::Solo && ui.picked()->track == 1, "menu: which turns MIDI on with it picked");
+      ui.setMapping(false);
+      right(ui.cellBox(2, 1));
+      check(!ui.menuItem(1).valid, "menu: not on a pad");
+      tp::session::MidiBinding pan;
+      pan.target = MidiTarget::Pan;
+      check(ui.typeValue(pan, "-50,5") && mix.pan(0) == 63 && !ui.typeValue(pan, "loud") && !ui.typeValue(pan, "nan") && mix.pan(0) == 63, "menu: a comma is a point, and a word is nothing");
+      ui.resetValue(pan);
+      ui.storeMidi();
+    }
+
     ui.resizeGrid(4, 4);
     tp::ui::Ui other(host);
     other.setProfileFolder(dir.string());

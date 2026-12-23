@@ -16,5 +16,7 @@
 | 10 | The clip colours were not from the skin | Blue, green, magenta, amber | Those, as a band down the pad |
 | 11 | No double-click reset on volume, pan and crossfader | On every value | On every fader |
 
-**Not done:** Reset / Type / Learn on the right mouse button (right-click picks a pad here), level meters per track (the engine
+**Since then:** the right mouse button on any control but a pad opens its value to type, RESET, LEARN MIDI and FORGET.
+
+**Not done:** the same menu under a finger (a long press is a hold here), level meters per track (the engine
 reports them only inside a song), choosing another skin, icons for an app menu, and a look at it all on the real phone.
