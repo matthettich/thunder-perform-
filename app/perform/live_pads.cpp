@@ -70,6 +70,9 @@ void prepare(const session::Clip& clip, std::vector<float>* left, std::vector<fl
   }
 }
 
+// Where the EQ's bands meet.
+constexpr double kLowHz = 250.0, kMidHz = 800.0, kHighHz = 2500.0;
+
 constexpr double kPadRootNote = 48.0;   // the note that plays a pad as recorded (live.h, thunder_live_note_on)
 constexpr double kNoEndSecs = 3600.0;   // a legato start in a pad whose length is not known: it runs to the pad's end
 
@@ -97,7 +100,7 @@ bool EnginePads::open(int sampleRate, std::string* error) {
   o.max_block = kMaxBlock;
   // Room for a whole set's samples (32-bit float in memory): the engine's own default is a phone song's.
   o.max_pad_bytes = kPadBytes;
-  o.flags = 0;   // no MIDI, no effects and no master chain: a pad start needs the pads and the voices only
+  o.flags = THUNDER_LIVE_F_EFFECTS;   // the track effects (the EQ and the filter); no MIDI, no master chain
   char why[256];
   why[0] = 0;
   thunder_live* made = thunder_live_create(&o, why, sizeof why);
@@ -121,6 +124,21 @@ bool EnginePads::open(int sampleRate, std::string* error) {
   snapMixer_.store(true, std::memory_order_release);
   live_ = made;
   rate_ = rate;
+  // Every track gets the same six slots, once, while nobody else sends the engine commands yet: a plan goes through the
+  // command ring, whose one producer is the audio thread from the next line on. All dry: until a knob moves they pass the
+  // sound untouched, sample for sample.
+  static const char slots[] =
+      "[{\"type\":\"filter\",\"mix\":0},{\"type\":\"filter\",\"mix\":0},{\"type\":\"filter\",\"mix\":0},"
+      "{\"type\":\"filter\",\"mix\":0},{\"type\":\"filter\",\"mix\":0},{\"type\":\"filter\",\"mix\":0}]";
+  hasEq_ = true;
+  for (int t = 0; t < session::kMaxTracks; t++) {
+    hasEq_ = hasEq_ && thunder_live_fx_plan(made, t, (const uint8_t*)slots, sizeof slots - 1, 120.0) == THUNDER_LIVE_OK &&
+             thunder_live_fx_commit(made, t, THUNDER_LIVE_NOW) == THUNDER_LIVE_OK;
+    for (int k = 0; k < 4; k++) {
+      eqNow_[t][k] = k < 3 ? 1.0f : 0.0f;
+      eqSent_[t][k] = true;   // flat is what the plan says already
+    }
+  }
   host_.setPadRender(this);   // the callback renders it from its next block on
   return true;
 }
@@ -282,6 +300,43 @@ bool EnginePads::takeStretched(const std::function<void(int)>& ready) {
     if (ready) ready(m->pad);
   }
   return more;
+}
+
+void EnginePads::followEq() {
+  if (!live_ || !hasEq_ || !mixer_) return;
+  // One engine filter module: mode (0 low-pass, 1 high-pass, 3 notch), slope (0: 12 dB, 1: 24), cutoff, resonance, how much.
+  auto send = [&](int track, int slot, double mode, double slope, double hz, double res, double mix) {
+    const double v[9] = {mode, slope, std::min(hz, 0.44 * (double)rate_), res, 0.0, 0.0, 4.0, 0.0, mix};
+    return thunder_live_fx_values(live_, track, slot, THUNDER_LIVE_FXV_MOD, v, 9, THUNDER_LIVE_NOW) == THUNDER_LIVE_OK;
+  };
+  const int tracks = std::min(mixer_->trackCount(), (int)session::kMaxTracks);
+  for (int t = 0; t < tracks; t++) {
+    for (int k = 0; k < 4; k++) {
+      const float knob = k < 3 ? (float)mixer_->eq(t, k) / 255.0f : (float)mixer_->filter(t) / 1000.0f;
+      const float want = k < 3 ? knob * knob : knob;
+      float& now = eqNow_[t][k];
+      if (want == now && eqSent_[t][k]) continue;
+      // Half of the way each frame, so a kill is a few short steps and not one click.
+      if (want != now) now = std::fabs(want - now) < 0.004f ? want : now + (want - now) * 0.5f;
+      eqSent_[t][k] = false;
+      bool ok = true;
+      if (k == 1) {
+        ok = send(t, 4, 3.0, 0.0, kMidHz, 0.0, 1.0 - now);
+      } else if (k == 0 || k == 2) {
+        // Two gentle filters in a row, each doing half: together they take a band out steeply, and part way neither can
+        // cancel against its own dry sound, as one steep filter would.
+        const double mix = 1.0 - std::sqrt((double)now);
+        for (int i = 0; i < 2; i++)
+          ok = send(t, (k == 0 ? 0 : 2) + i, k == 0 ? 1.0 : 0.0, 0.0, k == 0 ? kLowHz : kHighHz, 0.0, mix) && ok;
+      } else {
+        const double f = std::fabs((double)now);
+        const double hz = now < 0.0f ? 20000.0 * std::pow(80.0 / 20000.0, f) : 20.0 * std::pow(8000.0 / 20.0, f);
+        ok = send(t, 5, now < 0.0f ? 0.0 : 1.0, 1.0, hz, 0.25, std::min(1.0, f / 0.05));
+      }
+      eqSent_[t][k] = ok;
+      if (!ok) return;   // the ring (16) is full: the rest goes out with the next frame
+    }
+  }
 }
 
 void EnginePads::collect() {

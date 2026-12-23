@@ -56,6 +56,8 @@ struct Track {
   bool mute = false;
   bool solo = false;
   CrossfaderAssign crossfader = CrossfaderAssign::Off;
+  int eq[3] = {255, 255, 255};   // low, mid, high: 255 is flat, 0 takes the band out (decision 39)
+  int filter = 0;                // -1000 .. 1000: 0 off, below a low-pass closing, above a high-pass opening
 };
 
 struct Scene {

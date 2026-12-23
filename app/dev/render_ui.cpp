@@ -141,6 +141,7 @@ int main(int argc, char** argv) {
   std::string out = "ui.ppm";
   std::string setPath;
   bool playing = false;
+  bool eq = false;   // the mixer band on its EQ page
   std::string import;
   double seconds = 0.6;
   int width = 1280, height = 800;
@@ -149,6 +150,7 @@ int main(int argc, char** argv) {
     if (a == "--out" && i + 1 < argc) out = argv[++i];
     else if (a == "--set" && i + 1 < argc) setPath = argv[++i];
     else if (a == "--playing") playing = true;
+    else if (a == "--eq") eq = true;
     else if (a == "--import" && i + 1 < argc) import = argv[++i];   // into the second scene's first pad, with EDIT on
     else if (a == "--seconds" && i + 1 < argc) seconds = std::atof(argv[++i]);
     else if (a == "--size" && i + 2 < argc) { width = std::atoi(argv[++i]); height = std::atoi(argv[++i]); }
@@ -187,6 +189,7 @@ int main(int argc, char** argv) {
     if (!ui.importSelected(import, &why)) std::fprintf(stderr, "no import: %s\n", why.c_str());
     ui.setEditing(true);
   }
+  ui.setEqPage(eq);
   ui.start();
   if (playing) {
     // The second scene's row, so the shot shows a launcher mid-set: every track queued or playing. The presses land on

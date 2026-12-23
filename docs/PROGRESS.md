@@ -12,7 +12,7 @@ frame it was launched on, and the mixer band changes what is heard. **Start from
 | 0 | Repo, engine submodule, native UI, CI, test tone | 100% | Built; the Fold test is still Matt's |
 | 1 | Grid, scenes, launch rules, mixer, crossfader, audio clips | 90% | Built; the Fold test and the review doc are left |
 | 2 | Stretch, tempo detection, warp markers, clip editor | 75% | Tempo found on import, clips follow the set by speed or stretched, start / end on the wave; warp markers are left |
-| 3 | DJ EQ / filter, sends, FX, cue output | 0% | |
+| 3 | DJ EQ / filter, sends, FX, cue output | 25% | EQ with kills and a filter on every track; held-down FX, sends and the cue are left |
 | 4 | MIDI Learn, controller profiles | 0% | |
 | 5 | STEM module (Thunder Plus `beta` + `native`) | 0% | |
 | 6 | Rendered Thunder Plus clips, stem faders | 0% | |
@@ -26,8 +26,10 @@ frame it was launched on, and the mixer band changes what is heard. **Start from
    gets wrong, and correct `tempo.cpp` from that.
 3. **Phase 2, warp markers:** for a file whose tempo wanders (a live drummer, an old record). `TempoAnalysis::beatFrames`
    has the beats; `stretchSamples` would take the file piece by piece between markers. Also zoom in the wave.
-4. **Phase 3:** DJ EQ and filter per track, sends, momentary FX, the cue output. The engine has effect slots per track
-   already: look there first, as with the stretch (decision 38).
+4. **Phase 3, the rest:** held-down effects (beat repeat can be the launcher's own: a `Resync` every 1/8 from one place),
+   sends, and the cue output. A send needs a bus: the engine only has buses inside its chains, so read `live.h` "CHAINS"
+   first.
+5. **The engine pin:** move it when matthettich/thunder-plus#984 is merged (decision 39: the EQ's cost on the phone).
 
 ## The engine
 

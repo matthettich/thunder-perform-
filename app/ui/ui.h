@@ -173,11 +173,12 @@ class Ui {
 
   // The mixer band's controls (decision 32). One per track, except the crossfader and its curve, which are the band's
   // own; ask for those with any track. Where each was drawn, so a test can press it with real mouse input.
-  enum class MixControl { Volume, Pan, Mute, Solo, Assign, Crossfader, Curve };
+  enum class MixControl { Volume, Pan, Mute, Solo, Assign, Crossfader, Curve, Low, Mid, High, Filter, Page };
   Box mixBox(int track, MixControl which) const;
   // Where the footer's SAVE button was drawn (the file the open set came from, written with the faders).
   Box saveBox() const { return saveBox_; }
   Box editBox() const { return editBox_; }   // the grid's EDIT button
+  void setEqPage(bool on) { eqPage_ = on; }
   void setEditing(bool on) { editing_ = on; }   // the EDIT button
   void select(int track, int scene) { selectedTrack_ = track; selectedScene_ = scene; }   // as a pad press picks it
   Box waveBox() const { return waveBox_; }   // the wave EDIT shows; an edge is dragged on it
@@ -203,7 +204,8 @@ class Ui {
 
   // Where the mixer band drew each of its controls, by control and track (MixControl has the column, the track the
   // row). Cleared at the top of every band, so a track the set has not got answers with no box.
-  Box mixBox_[(int)MixControl::Curve + 1][session::kMaxTracks];
+  bool eqPage_ = false;   // the mixer band shows the EQ and filter in the place of volume, pan and M / S / side
+  Box mixBox_[(int)MixControl::Page + 1][session::kMaxTracks];
 
   HostCore& host_;
   perform::Perform perform_;
