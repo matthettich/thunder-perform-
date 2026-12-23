@@ -153,6 +153,8 @@ void testClean() {
 void testPads() {
   Project p;
   p.voice0 = R"({"name":"Break","layers":[{"on":true,"type":"sample","level":1,"sample":{"b64":"AAAA","sr":48000}}]})";
+  none(p, "a sample in the file");
+  p.voice0 = R"({"name":"Break","layers":[{"on":true,"type":"sample","level":1,"sample":{"ref":"x","sr":48000}}]})";
   only(p, "sample-layer", "Pad 00 (Break)");
   p.voice0 = R"({"layers":[{"on":true,"type":"grains","level":1,"sample":{"ref":"abc"}}]})";
   only(p, "sample-layer", "Pad 00");
@@ -161,6 +163,8 @@ void testPads() {
 
   const std::string layers = R"("layers":[{},{},{},{},{},{},{"on":false,"type":"sample","sample":{"b64":"AAAA"}}])";
   p.voice0 = R"({"engine":"pzip","pzip":{"source":0},"fileL":{"pzip":[6]},)" + layers + "}";
+  none(p, "a synth's own sound in the file");
+  p.voice0 = R"({"engine":"pzip","pzip":{"source":0},"fileL":{"pzip":[0]},"layers":[{"on":false,"type":"sample","sample":{"ref":"x"}}]})";
   only(p, "synth-sample", "Pad 00");
   p.voice0 = R"({"engine":"pzip","pzip":{"source":2},"fileL":{"pzip":[6]},)" + layers + "}";
   none(p, "a synth whose source is not its file");

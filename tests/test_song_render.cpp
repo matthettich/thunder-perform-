@@ -226,6 +226,27 @@ void testWarnings() {
   tp::RenderResult r = render(p, "warn.wav");
   check(warned(r, "MUT or GEN"), "a MUT note is said to be silent: " + all(r));
   p = Project();
+  // A sample saved in the file: left and right are its own (decision 56). 0.5 and -0.25 as 16-bit PCM, 4800 frames.
+  const auto pcm = [](int16_t v) {   // two frames are four bytes, so three pairs are one whole base64 group
+    static const char* const k = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    std::string bytes, out;
+    for (int i = 0; i < 4800; i++) bytes += {static_cast<char>(v & 0xff), static_cast<char>((v >> 8) & 0xff)};
+    for (size_t i = 0; i < bytes.size(); i += 3) {
+      const uint32_t w = (uint32_t(uint8_t(bytes[i])) << 16) | (uint32_t(uint8_t(bytes[i + 1])) << 8) | uint8_t(bytes[i + 2]);
+      for (int s = 18; s >= 0; s -= 6) out += k[(w >> s) & 63];
+    }
+    return out;
+  };
+  const auto sampled = [](const std::string& sample) {
+    return R"({"name":"Smp","layers":[{"on":true,"type":"sample","level":1,"sample":)" + sample + "}]}";
+  };
+  p.voices = sampled(R"({"sr":48000,"b64":")" + pcm(16384) + R"(","b64r":")" + pcm(-8192) + "\"}");
+  const tp::RenderResult smp = render(p, "sample.wav");
+  const Audio heard = load(at("sample.wav"));
+  check(smp.warnings.empty() && smp.peak > 0.05f, "a sample layer is heard " + all(smp));
+  check(heard.left[1000] > 0.01f && heard.right[1000] < -0.005f, "each side its own: " + std::to_string(heard.left[1000]) + ", " + std::to_string(heard.right[1000]));
+  p.voices = sampled(R"({"sr":48000,"b64":"not base64!"})");
+  check(warned(render(p, "sample.wav"), "could not be read"), "a damaged sample is said");
   p.voices = R"({"engine":"lxdrum","name":"Gone"})";
   r = render(p, "warn.wav");
   check(warned(r, "Pad 00 (Gone)") && warned(r, "no sound"), "a pad that cannot render: " + all(r));

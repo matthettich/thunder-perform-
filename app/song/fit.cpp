@@ -103,14 +103,14 @@ void addSongFit(const SongFile& file, const thunder::Song& song, const Usage& us
 
 // ---- What songFit does not look at ----------------------------------------------------------------------------------
 
-bool hasSample(Json layer) {
+// A sample the file only names: Thunder Plus keeps the sound itself in the browser that made it.
+bool lostSample(Json layer) {
   const Json s = layer.obj("sample");
-  return s.isObj() && (!s.get("b64").missing() || !s.get("data").missing() || !s.get("ref").missing());
+  return s.isObj() && s.str("b64").empty() && !s.str("ref").empty();
 }
 
-// A layer voice with a sample, grains or PWM layer of its own audio. The engine only reads a number array, which a
-// file never has (engine/layer_u23.cpp:21 and :52).
-bool usesSampleLayer(Json voice) {
+// A layer voice with a sample, grains or PWM layer whose audio is not in the file.
+bool losesSampleLayer(Json voice) {
   const std::string_view engine = voice.str("engine");
   if (!engine.empty() && engine != "layers") return false;
   const Json layers = voice.arr("layers");
@@ -118,14 +118,14 @@ bool usesSampleLayer(Json voice) {
     const Json layer = layers.at(i);
     const std::string_view type = layer.str("type");
     const bool on = !(layer.get("on").isBool() && !layer.get("on").asBool()) && layer.num("level", 1) > 0;
-    if (on && (type == "sample" || type == "grains" || type == "pwm") && hasSample(layer)) return true;
+    if (on && (type == "sample" || type == "grains" || type == "pwm") && lostSample(layer)) return true;
   }
   return false;
 }
 
 // The pump synths that can play a sound of the pad's own: where each keeps the layer number, and the SOURCE value that
 // means "File" (pump/synth/pump-synth-engine.js:276 FILE_SPEC; engine/xeng_voice.cpp:228).
-bool usesSynthSample(Json voice) {
+bool losesSynthSample(Json voice) {
   struct Slot { const char* engine; const char* param; int file; };
   static constexpr Slot kSlots[] = {{"pfreeze", "source", 0}, {"pzip", "source", 0}, {"pprism", "source_a", 0},
                                     {"pprism", "source_b", 1}, {"pbreak", "source", 14}};
@@ -139,7 +139,7 @@ bool usesSynthSample(Json voice) {
     const size_t which = slot.file == 1 ? 1 : 0;
     const Json index = base == "pfreeze" ? voice.get("frzL") : voice.obj("fileL").arr(base).at(which);
     if (index.isNum() && index.asNum() >= 0 && index.asNum() < 64 &&
-        hasSample(voice.arr("layers").at(static_cast<size_t>(index.asNum()))))
+        lostSample(voice.arr("layers").at(static_cast<size_t>(index.asNum()))))
       return true;
   }
   return false;
@@ -148,10 +148,10 @@ bool usesSynthSample(Json voice) {
 void addSamples(Json voices, const std::set<int>& pads, FitReport* report) {
   for (int pad : pads) {
     const Json voice = voices.at(static_cast<size_t>(pad));
-    if (usesSampleLayer(voice))
-      add(report, "sample-layer", padName(voices, pad) + " plays a sample. Sample layers cannot be rendered yet.");
-    if (usesSynthSample(voice))
-      add(report, "synth-sample", padName(voices, pad) + " feeds a sample to its synth, which cannot be rendered yet.");
+    if (losesSampleLayer(voice))
+      add(report, "sample-layer", padName(voices, pad) + " plays a sample that is not in the file. That layer will be silent.");
+    if (losesSynthSample(voice))
+      add(report, "synth-sample", padName(voices, pad) + " feeds its synth a sample that is not in the file.");
   }
 }
 
