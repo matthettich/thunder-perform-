@@ -157,6 +157,37 @@ int main() {
     check(t.fader == 0.2, "until the next press");
   }
   {
+    Rig r(knobOn(MidiTarget::Volume));
+    r.fader = 0.5;
+    r.knob(64);
+    r.mapper.forgetKnobs();
+    r.knob(126);
+    check(close(r.fader, 64 / 127.0), "a knob that was turned unseen does not take its fader along");
+  }
+  {
+    MidiBinding b;
+    midiLearn(msg(0x90, 40, 100), MidiTarget::Volume, 0, 0, &b);
+    b.mode = MidiMode::Toggle;
+    Rig r(b);
+    r.fader = 0.88;
+    r.send(msg(0x90, 40, 1));
+    r.fader = 0.4;   // a finger brings it back
+    r.send(msg(0x90, 40, 1));
+    check(r.fader == 0.0, "a toggle whose fader was moved cuts it again, and does not jump to the old place");
+    b.low = 0.1;
+    r.mapper.follow({b});
+    r.send(msg(0x90, 40, 1));
+    check(r.fader == 0.4, "and brings it back also when its range was changed meanwhile");
+    MidiBinding e = knobOn(MidiTarget::Volume, MidiMode::Rel1);
+    e.high = 0.5;
+    Rig out(e);
+    out.fader = 0.9;
+    out.knob(1);
+    check(out.fader == 0.9, "an encoder does not pull in a fader that is outside its range");
+    out.knob(127);
+    check(close(out.fader, 0.9 - 1 / 127.0, 1e-9), "but brings it in step by step");
+  }
+  {
     MidiBinding b;
     midiLearn(msg(0xb0, 21, 127), MidiTarget::Stop, 0, 0, &b);
     Rig r(b);

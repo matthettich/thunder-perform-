@@ -898,6 +898,7 @@ and that moves it from then on. The map is `Set::midi`, so SAVE keeps it. STORE 
 - **A knob has to meet its fader first** (PICKUP), so nothing jumps after a page or a finger has moved it. JUMP and three
   kinds of endless encoder are one button away. A note can take a fader as well: an EQ band or a volume goes out while it is
   held, a send comes all the way in, and back to where it was after.
+- **One knob may move several controls:** learning it for a second one leaves the first. FORGET takes one away.
 - **Every controller that is plugged in is heard, as one.** Two that send the same note on the same channel are the same.
 - **Messages are taken by the window, once a frame,** because presses belong to its thread (`Launcher`). A launch with a
   quantize is as exact as one from a finger. With quantize NONE it is up to a frame late, about 16 ms at worst.

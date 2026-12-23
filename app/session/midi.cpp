@@ -190,16 +190,23 @@ std::string midiSourceText(const MidiBinding& b) {
 
 void MidiMapper::follow(const std::vector<MidiBinding>& map) {
   if (map == map_) return;
-  // What stays in the map keeps what it remembers: learning one knob must not make the others meet their faders again.
+  // What stays in the map keeps what it remembers: learning one knob must not make the others meet their faders again, and
+  // a fader that a button holds can still be let go after its mode or range was changed.
   std::vector<State> state(map.size());
   for (size_t i = 0; i < map.size(); i++)
     for (size_t j = 0; j < map_.size(); j++)
-      if (map[i] == map_[j]) {
+      if (map[i].sameTarget(map_[j]) && map[i].source == map_[j].source && map[i].channel == map_[j].channel &&
+          map[i].number == map_[j].number) {
         state[i] = state_[j];
+        if (map[i] != map_[j]) state[i].knob = state[i].left = -1.0;   // the same knob is another place now
         break;
       }
   map_ = map;
   state_ = std::move(state);
+}
+
+void MidiMapper::forgetKnobs() {
+  for (State& s : state_) s.knob = s.left = -1.0;
 }
 
 void MidiMapper::letGo(std::vector<MidiAction>* out) {
@@ -241,12 +248,16 @@ void MidiMapper::handle(const MidiMessage& m, const Now& now, std::vector<MidiAc
       s.down = down;
       if (again && b.mode == MidiMode::Hold) continue;   // there already
       if (!down && b.mode == MidiMode::Toggle) continue;
+      const double at = now(b);
+      if (at < 0.0) continue;
+      if (std::abs(at - s.put) > kKeep) s.before = -1.0;   // something else has moved it since: it is not held any more
       if (s.before >= 0.0) {   // back to where it was
         out->push_back({MidiAction::Kind::Value, b, s.before});
         s.before = -1.0;
-      } else if (const double at = now(b); at >= 0.0 && down) {
+      } else if (down) {
         s.before = at;
-        out->push_back({MidiAction::Kind::Value, b, buttonValue(b)});
+        s.put = buttonValue(b);
+        out->push_back({MidiAction::Kind::Value, b, s.put});
       }
       continue;
     }
@@ -256,7 +267,8 @@ void MidiMapper::handle(const MidiMessage& m, const Now& now, std::vector<MidiAc
     const double bottom = std::min(b.low, b.high), top = std::max(b.low, b.high);
     if (isRelative(b.mode)) {
       const double way = b.high < b.low ? -1.0 : 1.0;
-      const double to = std::min(top, std::max(bottom, at + way * (double)relativeSteps(b.mode, m.data2) / 127.0));
+      // A fader outside the range comes in step by step, not at a jump.
+      const double to = std::min(std::max(top, at), std::max(std::min(bottom, at), at + way * (double)relativeSteps(b.mode, m.data2) / 127.0));
       out->push_back({MidiAction::Kind::Value, b, to});
       continue;
     }

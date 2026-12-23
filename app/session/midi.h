@@ -117,6 +117,8 @@ class MidiMapper {
 
   void follow(const std::vector<MidiBinding>& map);   // does nothing for the map it has
   void handle(const MidiMessage& m, const Now& now, std::vector<MidiAction>* out);
+  // The knobs may have been turned unseen (the controller was not listened to): each has to meet its fader again.
+  void forgetKnobs();
   void letGo(std::vector<MidiAction>* out);   // every button that is down comes up (the controller went away)
 
  private:
@@ -125,6 +127,7 @@ class MidiMapper {
     double knob = -1.0;      // where the knob was, 0 .. 1; -1 not known
     double left = -1.0;      // where the fader was left by this knob; -1: it has not met it
     double before = -1.0;    // where the fader was when a button took it; -1: it has not got it
+    double put = -1.0;       // and where the button put it
   };
   std::vector<MidiBinding> map_;
   std::vector<State> state_;

@@ -323,6 +323,7 @@ bool Ui::loadSet(const std::string& path, std::string* error) {
     if (error) *error = error_;
     return false;
   }
+  mapper_ = session::MidiMapper();   // what the old set's faders were is nothing to this one
   // The set's own folder is what its stored audio paths are relative to; only a set that loaded may name it.
   setFolder_ = session::setFolderFor(path);
   setPath_ = path;   // SAVE writes back here without asking again (decision 28)
@@ -2087,6 +2088,7 @@ int notched(int v, int mark, int by) { return std::abs(v - mark) <= by ? mark : 
 
 void Ui::setMidiInput(midi::Input* input) {
   letGoMidi();
+  mapper_.forgetKnobs();
   midi_ = input;
   midiGeneration_ = input ? input->generation() : 0;
 }
@@ -2130,6 +2132,7 @@ const MidiBinding* Ui::bindingFor(const MidiBinding& target) const {
 void Ui::setMapping(bool on) {
   if (mapping_ == on) return;
   letGoMidi();
+  mapper_.forgetKnobs();
   if (on) {
     setCueing(false);
     editing_ = false;
@@ -2148,6 +2151,7 @@ void Ui::letGoMidi() {
   for (const HeldPad& p : midiPads_) perform_.release(p.track, p.clip);
   midiPads_.clear();
   for (double& r : midiRepeat_) r = 0.0;
+  for (unsigned char& steps : midiSteps_) steps = 0;
   midiSlower_ = midiFaster_ = false;
   applyRepeats();
   applyNudge();
@@ -2159,6 +2163,7 @@ void Ui::readMidi() {
   if (midi_->generation() != midiGeneration_) {
     midiGeneration_ = midi_->generation();
     letGoMidi();   // the lift of what was held on one that is gone will not come
+    mapper_.forgetKnobs();
     const std::vector<std::string> names = midi_->devices();
     std::string all;
     for (const std::string& n : names) all += (all.empty() ? "" : ", ") + n;
@@ -2289,8 +2294,15 @@ void Ui::actButton(const MidiBinding& b, bool down) {
     case MidiTarget::Repeat: {
       double& held = midiRepeat_[b.track];
       const double beats = kRepeatBeats[b.index];
-      if (down) held = toggle && held == beats ? 0.0 : beats;
-      else if (!toggle && held == beats) held = 0.0;   // another step may have been pressed since: that one stays
+      unsigned char& steps = midiSteps_[b.track];
+      if (!toggle) steps = (unsigned char)(down ? steps | 1 << b.index : steps & ~(1 << b.index));
+      if (down) {
+        held = toggle && held == beats ? 0.0 : beats;
+      } else if (!toggle && held == beats) {   // back to a step that is still held, if there is one
+        held = 0.0;
+        for (int k = 0; k < 4; k++)
+          if (steps & 1 << k) held = kRepeatBeats[k];
+      }
       applyRepeats();
       return;
     }

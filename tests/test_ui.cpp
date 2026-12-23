@@ -1180,6 +1180,8 @@ int main() {
     check(ui.perform().repeat(0) == 0.125, "midi: a repeat is held");
     frame(ui, 3);
     check(ui.perform().repeat(0) == 0.125, "midi: and stays held from frame to frame");
+    ui.midiMessage({0x90, 42, 0});
+    ui.midiMessage({0x90, 42, 90});
     send(0x80, 42, 0);
     check(ui.perform().repeat(0) == 0.0, "midi: until it is let go");
     send(0x80, 36, 0);

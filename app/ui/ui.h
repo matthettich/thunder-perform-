@@ -289,6 +289,7 @@ class Ui {
   struct HeldPad { int track, scene, clip; };
   std::vector<HeldPad> midiPads_;                 // pads a controller holds down
   double midiRepeat_[session::kMaxTracks] = {};   // and its repeats
+  unsigned char midiSteps_[session::kMaxTracks] = {};   // the steps held on each, a bit to a step
   bool midiSlower_ = false, midiFaster_ = false;
   bool slower_ = false, faster_ = false;          // the window's own nudge buttons
   Box midiBox_, midiModeBox_, playBox_, tapBox_, nudgeBox_[2];
