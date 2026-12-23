@@ -45,6 +45,16 @@ target_link_libraries(test_song_render PRIVATE tp_song tp_session Threads::Threa
 target_compile_definitions(test_song_render PRIVATE TP_ENGINE_SOUNDS="${CMAKE_CURRENT_SOURCE_DIR}/../thunder-plus/sounds")
 add_test(NAME test_song_render COMMAND test_song_render)
 
+# Phase 6: rendered songs kept on disk and the thread that makes them (app/song/cache.h). One source, two programs:
+# test_song_queue has a stand-in for the render and no engine, so -DTP_TSAN=ON can run it.
+add_executable(test_song_queue test_song_cache.cpp)
+target_link_libraries(test_song_queue PRIVATE tp_song_cache)
+target_compile_definitions(test_song_queue PRIVATE TP_CACHE_NO_ENGINE)
+add_test(NAME test_song_queue COMMAND test_song_queue)
+add_executable(test_song_cache test_song_cache.cpp)
+target_link_libraries(test_song_cache PRIVATE tp_song)
+add_test(NAME test_song_cache COMMAND test_song_cache)
+
 # Phase 1: the session, with no host, device or window at all.
 tp_session_test(test_session)
 tp_session_test(test_transport)
