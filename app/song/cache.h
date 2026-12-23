@@ -63,8 +63,8 @@ struct SongState {
   std::string message;                       // one sentence for the person, when Failed
 };
 
-// Makes the render for a cache miss: writes a float WAV at `outWav` and fills `info`. False with `error` when it cannot,
-// or when `cancel` was set. It runs on the worker. Tests pass their own, so the queue needs no engine.
+// Makes the render for a cache miss: writes a float WAV at `outWav` and fills `info`. False with `error` when it
+// cannot, or when `cancel` was set. It runs on the worker. Tests pass their own, so the queue needs no engine.
 using SongBuild = std::function<bool(const std::string& fileBytes, const RenderOptions& options,
                                      const std::string& outWav, const std::function<void(double)>& progress,
                                      const std::atomic<bool>* cancel, SongInfo* info, std::string* error)>;

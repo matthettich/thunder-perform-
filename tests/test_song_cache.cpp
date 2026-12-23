@@ -224,7 +224,8 @@ void testFailureKeepsTheOld() {
   check(!tp::findSong(where, bad.key, &found) && readAll(good.song.wavPath) == wav &&
             tp::findSong(where, good.key, &found),
         "and leaves the good one alone");
-  check(finished(r, r.requestBytes("fail")).status == SongStatus::Failed && fake.renders == 3, "asked again, tried again");
+  const tp::SongState retried = finished(r, r.requestBytes("fail"));
+  check(retried.status == SongStatus::Failed && fake.renders == 3, "asked again, tried again");
 
   const auto block = r.requestBytes("wait");
   const auto a = r.requestBytes("fail twice"), b = r.requestBytes("fail twice");
