@@ -62,13 +62,14 @@ struct Digest {
   uint64_t a = 0, b = 0;
 };
 
+constexpr uint64_t kC1 = 0x87c37b91114253d5ULL, kC2 = 0x4cf5ad432745937fULL;
+
 Digest hash128(std::string_view data) {
-  constexpr uint64_t c1 = 0x87c37b91114253d5ULL, c2 = 0x4cf5ad432745937fULL;
   const auto* p = reinterpret_cast<const unsigned char*>(data.data());
   const size_t n = data.size();
   uint64_t h1 = 0, h2 = 0;
-  const auto first = [](uint64_t k) { return rotl(k * c1, 31) * c2; };
-  const auto second = [](uint64_t k) { return rotl(k * c2, 33) * c1; };
+  const auto first = [](uint64_t k) { return rotl(k * kC1, 31) * kC2; };
+  const auto second = [](uint64_t k) { return rotl(k * kC2, 33) * kC1; };
   size_t at = 0;
   for (; at + 16 <= n; at += 16) {
     h1 ^= first(word(p + at, 8));
