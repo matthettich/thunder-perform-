@@ -26,7 +26,6 @@ frame it was launched on, and the mixer band changes what is heard. **Start from
    gets wrong, and correct `tempo.cpp` from that.
 3. **Phase 2, WARP on real recordings:** the same, with a live drummer and an old record.
 4. **Phase 3, the cue on a real interface** (outputs 3 / 4 have only been tested as numbers).
-5. **The engine pin:** move it when matthettich/thunder-plus#984 is merged (decision 39: the EQ's cost on the phone).
 
 ## The engine
 
