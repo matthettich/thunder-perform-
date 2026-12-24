@@ -1,6 +1,6 @@
 # Phase 5 and stem faders: the plan
 
-24 Dec 2026. **Nothing here is built. It waits for Matt's OK.** Read from `thunder-plus` `beta` 0dfeb810 and `native` bfc9f46e. "Unverified" marks what was
+24 Dec 2026. **Approved by Matt, 24 Dec 2026** (decision 60). Read from `thunder-plus` `beta` 0dfeb810 and `native` bfc9f46e. "Unverified" marks what was
 not checked.
 
 ## 1. In short
@@ -134,6 +134,8 @@ S5, S7 and S8 do not need STEM and can run beside S1 to S3. S2, S3 and S5 are au
 - **Web and engine must match.** The filters are written once in the page and ported, with golden files, as the other effects are.
 
 ## 9. For Matt to decide
+
+**Yes to all five, 24 Dec 2026.**
 
 1. **The insert is the next slot,** not an effect inside STEM. Recommended: yes.
 2. **Stage 1 in Thunder Plus** (keep effects from newer versions), released before STEM. Recommended: yes, soon, since every build without it can lose them.
