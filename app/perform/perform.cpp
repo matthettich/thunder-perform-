@@ -27,6 +27,7 @@ Perform::Perform(HostCore& host, session::Set set, PadOutput* pads)
   // A rate and a tempo to be usable before the first block; play() anchors the clock to the device's real rate.
   transport_.init(48000, set.bpm);
   mixer_.load(launcher_.set());   // the launcher holds the copy: the mixer takes the set's own fader positions
+  takeStemFaders(launcher_.set(), nullptr);
   host_.setBlockSink(this);
   host_.setCueRender(&cue_);
 }
@@ -52,6 +53,7 @@ bool Perform::setSet(const session::Set& set, std::string* error) {
   cue_.stop();
   launcher_.setSet(set);
   mixer_.load(set);   // the new set's fader positions: its file is the truth a swap brings in
+  takeStemFaders(set, nullptr);
   wantedBpm_ = set.bpm;
   transport_.init(rate, set.bpm);   // the grid starts again from zero: a new set is a new performance
   // The new set's clips go into the engine with the audio stopped, so the set is ready before its first block (and an
@@ -72,11 +74,27 @@ bool Perform::editSet(const session::Set& set, std::string* error) {
   }
   // The samples first: the launcher only learns of a clip once the audio side has its pad, so its first launch is heard.
   padsStale_ = true;
+  takeStemFaders(set, &launcher_.set());   // before the pads: they start with them
   if (loadEnginePads(set) && host_.running()) enginePads_.waitPadsAdopted();
   mixer_.resize(set);
   launcher_.updateSet(set);
   if (error) error->clear();
   return true;
+}
+
+void Perform::takeStemFaders(const session::Set& set, const session::Set* before) {
+  for (int i = 0; i < kEnginePads; i++) {
+    const session::Clip* clip = set.clip(i);
+    const session::Clip* was = before ? before->clip(i) : nullptr;
+    for (int id = 0; id < session::kStemIds; id++) {
+      const session::StemFader want = clip ? clip->faders[id] : session::StemFader();
+      // An edit leaves the live values alone unless it is about them, or the clip is another one now, or its stems were
+      // taken away.
+      const bool cleared = was && clip && clip->stemGroups.empty() && !was->stemGroups.empty();
+      if (before && clip && was && !cleared && was->faders[id] == want && was->song == clip->song) continue;
+      enginePads_.setStemFader(i, id, want);
+    }
+  }
 }
 
 bool Perform::moveTo(const session::Set& set, const std::string& folder, std::string* error) {
@@ -120,6 +138,7 @@ bool Perform::cue(int track, int scene, std::string* error) {
 void Perform::collect() {
   cue_.collect(&cueError_);
   enginePads_.followEq(bpm());
+  enginePads_.followStems();
   enginePads_.collect();
   const double now = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
   const double tempo = bpm();
@@ -164,10 +183,17 @@ void Perform::setFolder(std::string folder) {
   if (loadEnginePads() && host_.running()) enginePads_.waitPadsAdopted();
 }
 
+session::Set Perform::liveSet() const {
+  session::Set copy = launcher_.set();
+  for (int i = 0; i < (int)copy.clips.size() && i < kEnginePads; i++)
+    for (int id = 0; id < session::kStemIds; id++) copy.clips[(size_t)i].faders[id] = enginePads_.stemFader(i, id);
+  return copy;
+}
+
 bool Perform::saveSet(const std::string& path, std::string* error) const {
   // The tempo the performance is at belongs in the file even if the set was loaded at another one, and so do the
   // fader positions: they are moved in Perform::mixer(), not in the launcher's copy of the set (decision 32).
-  session::Set copy = launcher_.set();
+  session::Set copy = liveSet();
   copy.bpm = transport_.bpm();
   mixer_.store(&copy);
   return session::saveSet(copy.compacted(), path, error);

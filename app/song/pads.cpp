@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cmath>
 #include <map>
+#include <memory>
 #include <set>
 
 #include "chop.h"
@@ -17,6 +18,15 @@
 #include "usage.h"
 
 namespace tp {
+
+// What the engine's pad filler made, and the SoundFont's bytes when they were read here.
+struct PadCache {
+  std::map<int, std::unique_ptr<tpa::PadSet>> pads;
+  std::vector<uint8_t> font;
+};
+
+std::shared_ptr<PadCache> makePadCache() { return std::make_shared<PadCache>(); }
+
 namespace {
 
 using thunder::Json;
@@ -31,6 +41,7 @@ struct Filler {
   std::vector<std::string>* warnings;
   std::vector<uint64_t> tracks;   // per pad: bit t = track t may play it (the live host's own rule)
   int font = kNoFont;
+  PadCache* cache = nullptr;
   std::map<int, std::set<double>> rates = {};   // per pad: the rates its notes start at, when a SoundFont pad needs them
 
   void warn(int pad, const char* what) { warnings->push_back(padName(kit.arr("voices"), pad) + " " + what); }
@@ -109,9 +120,10 @@ bool addFont(Filler& f) {
   if (f.font != kNoFont) return true;
   const uint8_t* bytes = f.options.gmFont;
   size_t size = f.options.gmFontBytes;
-  std::vector<uint8_t> read;
+  std::vector<uint8_t> local;
+  std::vector<uint8_t>& read = f.cache ? f.cache->font : local;
   if (!bytes || size == 0) {
-    read = f.options.gmFontRead();
+    if (read.empty()) read = f.options.gmFontRead();
     bytes = read.data();
     size = read.size();
   }
@@ -149,9 +161,15 @@ void setSoundFont(Filler& f, int pad, const tpa::SfPadSpec& sf) {
 
 void fillPad(Filler& f, int pad) {
   const std::string oneKit = oneVoiceKit(f.kit, pad);
-  tpa::PadSet set;
-  if (!tpa::renderPads(oneKit, f.song.bpm, f.song.lpb, f.options.sampleRate, &set))
-    return f.warn(pad, "could not be rendered and will be silent.");
+  std::unique_ptr<tpa::PadSet> own;
+  std::unique_ptr<tpa::PadSet>& held = f.cache ? f.cache->pads[pad] : own;
+  if (!held) {
+    auto made = std::make_unique<tpa::PadSet>();
+    if (!tpa::renderPads(oneKit, f.song.bpm, f.song.lpb, f.options.sampleRate, made.get()))
+      return f.warn(pad, "could not be rendered and will be silent.");
+    held = std::move(made);
+  }
+  const tpa::PadSet& set = *held;
   for (const tpa::SfPadSpec& sf : set.sf) setSoundFont(f, pad, sf);
   bool buffer = false;
   for (const tpa::RenderedPad& p : set.pads) {
@@ -200,13 +218,14 @@ void collectRates(Filler& f, const std::set<int>& pads, const std::function<void
 }  // namespace
 
 void fillPads(thunder_render* handle, const SongFile& file, const thunder::Song& song, const RenderOptions& options,
-              const std::function<void(double)>& tick, std::vector<std::string>* warnings) {
+              const std::function<void(double)>& tick, std::vector<std::string>* warnings, PadCache* cache) {
   thunder::JsonDoc doc;
   if (file.kit.empty() || !doc.parse(file.kit) || !doc.root().arr("voices").isArr()) {
     warnings->push_back("The file has no pads, so the song may be silent.");
     return;
   }
   Filler f{handle, song, options, doc.root(), warnings, std::vector<uint64_t>(THUNDER_LIVE_PADS, 0)};
+  f.cache = cache;
   const Json voices = f.kit.arr("voices");
   const std::set<int> pads = padsToFill(f, file.renderSong);
   collectRates(f, pads, tick);

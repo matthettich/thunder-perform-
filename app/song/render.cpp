@@ -38,6 +38,7 @@ struct Job {
   const RenderOptions& options;
   const std::function<void(double)>& progress;
   const std::atomic<bool>* cancel;
+  PadCache* pads;
   RenderResult result;
   double done = 0;
 
@@ -206,7 +207,7 @@ void run(Job& job, const std::string& outPath) {
   setImpulses(job.file, handle.get(), &result.warnings);
   job.report(0);
   const auto tick = [&job](double fraction) { job.report(kPadShare * fraction); };
-  fillPads(handle.get(), job.file, *song, job.options, tick, &result.warnings);
+  fillPads(handle.get(), job.file, *song, job.options, tick, &result.warnings, job.pads);
   job.report(kPadShare);
 
   std::vector<float> tail;
@@ -225,8 +226,8 @@ void run(Job& job, const std::string& outPath) {
 }  // namespace
 
 RenderResult renderSong(const SongFile& file, const RenderOptions& options, const std::string& outPath,
-                        const std::function<void(double)>& progress, const std::atomic<bool>* cancel) {
-  Job job{file, options, progress, cancel, RenderResult()};
+                        const std::function<void(double)>& progress, const std::atomic<bool>* cancel, PadCache* pads) {
+  Job job{file, options, progress, cancel, pads, RenderResult()};
   try {
     try {
       run(job, outPath);

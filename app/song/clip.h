@@ -22,4 +22,7 @@ bool keepSong(const std::string& setFolder, const std::string& file, std::string
 // file as the loop at the song's tempo; a new render of the same length keeps the part, tempo and sync the person set.
 void applySong(session::Clip* clip, const std::string& key, const CachedSong& song);
 
+// Puts a finished stem render on the clip (its groups stay as asked; the plain render stays the clip's audio).
+void applyStems(session::Clip* clip, const std::string& stemKey, const std::vector<session::StemLayer>& layers);
+
 }  // namespace tp

@@ -18,6 +18,16 @@ namespace session {
 bool stretchSamples(std::vector<float>* left, std::vector<float>* right, int rate, int64_t outFrames, bool loop,
                     const std::vector<WarpPoint>* warp = nullptr);
 
+// The same for any number of channels of one length, through ONE stretcher. One or two channels are exactly
+// stretchSamples.
+bool stretchChannels(std::vector<std::vector<float>>* channels, int rate, int64_t outFrames, bool loop,
+                     const std::vector<WarpPoint>* warp = nullptr);
+
+// Stereo layers (left, right, left, right ...) at their real levels, stretched so that they add up to what their sum
+// would be: the sum goes through the same stretcher as a guide, loud enough to decide every phase, and is thrown away.
+bool stretchLayers(std::vector<std::vector<float>>* channels, int rate, int64_t outFrames, bool loop,
+                   const std::vector<WarpPoint>* warp = nullptr);
+
 // The warp alone, by speed: the clip keeps its length, and its pitch moves as much as the playing did. Quick.
 void warpSamples(std::vector<float>* left, std::vector<float>* right, const std::vector<WarpPoint>& warp, bool loop);
 

@@ -221,6 +221,21 @@ double Clip::beats() const {
   return whole >= 1.0 && std::fabs(n - whole) <= 0.02 ? whole : n;
 }
 
+bool Clip::setStemGroups(std::vector<StemGroup> groups) {
+  if (!fromSong() || !validStemGroups(groups)) return false;
+  stemGroups = std::move(groups);
+  stemKey.clear();
+  layers.clear();
+  return true;
+}
+
+void Clip::clearStems() {
+  stemGroups.clear();
+  stemKey.clear();
+  layers.clear();
+  for (StemFader& f : faders) f = StemFader();
+}
+
 void Set::reset(int trackCount, int sceneCount) {
   trackCount = std::min(kMaxTracks, std::max(1, trackCount));
   sceneCount = std::min(kMaxScenes, std::max(1, sceneCount));
@@ -314,6 +329,15 @@ bool Set::valid(std::string* error) const {
     if (c.rate < kMinRate || c.rate > kMaxRate) return bad("clip " + std::to_string(i) + ": the rate is out of range");
     if (!std::isfinite(c.bpm) || c.bpm < 0.0 || c.bpm > 1000.0) return bad("clip " + std::to_string(i) + ": the tempo must be 0 .. 1000");
     if (!std::isfinite(c.gainDb)) return bad("clip " + std::to_string(i) + ": the gain is not finite");
+    if (!validStemGroups(c.stemGroups)) return bad("clip " + std::to_string(i) + ": its stem groups are not 1 .. 8, each once");
+    if (c.layers.size() > (size_t)kStemIds) return bad("clip " + std::to_string(i) + ": too many stem layers");
+    for (const StemLayer& l : c.layers)
+      if (l.id < 0 || l.id > kMaxStemGroups || l.file.empty() || !std::isfinite(l.scale) || l.scale < 0.0 || l.scale > 1e6)
+        return bad("clip " + std::to_string(i) + ": a stem layer is not one");
+    for (const StemFader& f : c.faders)
+      if (!(f.level >= 0.0 && f.level <= kMaxStemLevel && f.lowCutHz >= 0.0 && f.lowCutHz <= kMaxStemCutHz &&
+            f.highCutHz >= 0.0 && f.highCutHz <= kMaxStemCutHz))
+        return bad("clip " + std::to_string(i) + ": a stem fader is out of range");
   }
   std::vector<bool> seen(clips.size(), false);
   for (size_t i = 0; i < cells.size(); i++) {
@@ -500,6 +524,44 @@ std::string toJson(const Set& set) {
       for (const std::string& n : c.songNotes) notes.array.push_back(json::Value::of(n));
       o.set("songNotes", std::move(notes));
     }
+    // Only when there is something to say: a set without stems is written as it always was.
+    if (!c.stemGroups.empty()) {
+      json::Value groups = json::Value::arrayOf();
+      for (const StemGroup& g : c.stemGroups) {
+        json::Value one = json::Value::objectOf();
+        one.set("id", json::Value::of(g.id));
+        one.set("name", json::Value::of(g.name));
+        one.set("kind", json::Value::of(std::string(g.kind == StemGroup::Kind::Effect ? "effect" : "tracks")));
+        if (g.kind == StemGroup::Kind::Tracks) one.set("tracks", json::Value::of((double)g.tracks));
+        groups.array.push_back(std::move(one));
+      }
+      o.set("stemGroups", std::move(groups));
+    }
+    if (!c.stemKey.empty()) o.set("stemKey", json::Value::of(c.stemKey));
+    if (!c.layers.empty()) {
+      json::Value layers = json::Value::arrayOf();
+      for (const StemLayer& l : c.layers) {
+        json::Value one = json::Value::objectOf();
+        one.set("id", json::Value::of(l.id));
+        one.set("file", json::Value::of(l.file));
+        one.set("scale", json::Value::of(l.scale));
+        if (l.silent) one.set("silent", json::Value::of(true));
+        layers.array.push_back(std::move(one));
+      }
+      o.set("stems", std::move(layers));
+    }
+    json::Value faders = json::Value::arrayOf();
+    for (int id = 0; id < kStemIds; id++) {
+      const StemFader& f = c.faders[id];
+      if (f.flat()) continue;
+      json::Value one = json::Value::objectOf();
+      one.set("id", json::Value::of(id));
+      one.set("level", json::Value::of(f.level));
+      one.set("lowCut", json::Value::of(f.lowCutHz));
+      one.set("highCut", json::Value::of(f.highCutHz));
+      faders.array.push_back(std::move(one));
+    }
+    if (!faders.array.empty()) o.set("stemFaders", std::move(faders));
     clips.array.push_back(std::move(o));
   }
   root.set("clips", std::move(clips));
@@ -660,6 +722,37 @@ bool fromJson(const std::string& text, Set* out, std::string* error) {
         for (const json::Value& v : notes->array) {
           if (c.songNotes.size() >= Clip::kMaxSongNotes) break;
           if (v.isString()) c.songNotes.push_back(cutUtf8(v.string, Clip::kMaxSongNoteBytes));
+        }
+      }
+      if (const json::Value* groups = o.find("stemGroups"); groups && groups->isArray()) {
+        for (const json::Value& v : groups->array) {
+          if (c.stemGroups.size() > (size_t)kMaxStemGroups) break;   // valid() refuses it
+          StemGroup g;
+          g.id = clampInt(numOr(v.find("id"), 0), 0, 255);
+          g.name = cutUtf8(textOr(v.find("name"), ""), 64);
+          g.kind = textOr(v.find("kind"), "tracks") == "effect" ? StemGroup::Kind::Effect : StemGroup::Kind::Tracks;
+          const double mask = numOr(v.find("tracks"), 0.0);
+          g.tracks = mask >= 0.0 && mask <= 4294967295.0 ? (uint32_t)mask : 0u;
+          c.stemGroups.push_back(std::move(g));
+        }
+      }
+      c.stemKey = textOr(o.find("stemKey"), "");
+      if (const json::Value* layers = o.find("stems"); layers && layers->isArray()) {
+        for (const json::Value& v : layers->array) {
+          if (c.layers.size() > (size_t)kStemIds) break;
+          StemLayer l;
+          l.id = clampInt(numOr(v.find("id"), -1), -1, 255);
+          l.file = textOr(v.find("file"), "");
+          l.scale = numOr(v.find("scale"), 1.0);
+          l.silent = flagOr(v.find("silent"), false);
+          c.layers.push_back(std::move(l));
+        }
+      }
+      if (const json::Value* faders = o.find("stemFaders"); faders && faders->isArray()) {
+        for (const json::Value& v : faders->array) {
+          const int id = clampInt(numOr(v.find("id"), -1), -1, 255);
+          if (id < 0 || id >= kStemIds) return bad("clip " + std::to_string(i) + ": a stem fader names no group");
+          c.faders[id] = {numOr(v.find("level"), 1.0), numOr(v.find("lowCut"), 0.0), numOr(v.find("highCut"), 0.0)};
         }
       }
       set.clips.push_back(std::move(c));

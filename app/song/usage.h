@@ -21,6 +21,7 @@ struct Usage {
 
 bool chops(const thunder::SongInst& inst);
 Usage scanUsage(const thunder::Song& song);
+std::set<int> trackInstruments(const thunder::Song& song, int track);   // those with a note on that track
 std::set<int> usedPads(const thunder::Song& song, const Usage& use);
 
 // As the Thunder Plus page writes them: pads and instruments in hex from 00.

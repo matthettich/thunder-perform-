@@ -10,6 +10,8 @@
 #include <string>
 #include <vector>
 
+#include "stems.h"
+
 namespace tp {
 namespace json {
 struct Value;
@@ -56,7 +58,9 @@ class MidiQueue {
 // What a controller can move. Track and Index say which one (Index: a pad's scene, a scene, a repeat's step).
 enum class MidiTarget {
   Pad, Scene, Stop, Volume, Pan, Mute, Solo, Low, Mid, High, Filter, Delay, Reverb, Repeat, Crossfader,
-  Play, Tap, NudgeDown, NudgeUp, Cue, Count
+  Play, Tap, NudgeDown, NudgeUp, Cue,
+  // A stem group of the stem clip on a track (decision 62): `index` is the group's id, 0 REST.
+  StemLevel, StemLowCut, StemHighCut, Count
 };
 const char* midiTargetName(MidiTarget t);   // as in the file
 bool midiTargetIsFader(MidiTarget t);       // a place between two ends, not a button

@@ -249,6 +249,32 @@ int main() {
     check(writeFileWhole(path, text, &why) && !loadMidiMap(path, &map, &why), "a set is not a controller map: " + why);
     std::filesystem::remove(path, ec);
   }
+  // ---- the stem faders (decision 62): by track and group id
+  {
+    std::vector<MidiBinding> map;
+    int number = 20;
+    for (MidiTarget t : {MidiTarget::StemLevel, MidiTarget::StemLowCut, MidiTarget::StemHighCut}) {
+      MidiBinding b;
+      check(midiLearn(msg(0xb0, number++, 64), t, 2, 8, &b) && b.track == 2 && b.index == 8 && b.mode == MidiMode::Pickup,
+            std::string("a knob learns ") + midiTargetName(t));
+      map.push_back(b);
+    }
+    check(midiFromJson(midiToJson(map)) == map, "and is written and read back");
+    MidiBinding rest;
+    check(midiLearn(msg(0xb0, 30, 64), MidiTarget::StemLevel, 0, 0, &rest), "REST too");
+    MidiBinding none = rest;
+    none.index = 9;
+    check(!none.valid(), "there is no group 9");
+    tp::json::Value v = midiToJson(map);
+    v.array[1].set("target", tp::json::Value::of(std::string("stemFormant")));
+    check(midiFromJson(v).size() == 2, "a target from a newer version is left out");
+    MidiBinding key;
+    check(midiLearn(msg(0x90, 40, 100), MidiTarget::StemLevel, 0, 1, &key) && key.mode == MidiMode::Hold, "a key cuts a stem");
+    Rig r(key);
+    r.fader = 0.8;
+    r.send(msg(0x90, 40, 100));
+    check(r.fader == 0.0, "to off");
+  }
   std::printf("%s\n", failures == 0 ? "PASS" : "FAIL");
   return failures == 0 ? 0 : 1;
 }

@@ -19,6 +19,7 @@
 
 #include "fit.h"
 #include "render.h"
+#include "stems.h"
 
 namespace tp {
 
@@ -57,13 +58,35 @@ struct CachedSong {
 // for SongRenderer::prune.
 bool findSong(const std::string& folder, const std::string& key, CachedSong* out);
 
+// ---- Stems (decision 61) --------------------------------------------------------------------------------------------
+// The layers of a song under one group list: <stemKey>.s<id>.wav and <stemKey>.rest.wav, 16-bit, and
+// <stemKey>.stems.json, written last. The plain render keeps its own name.
+
+// The plain render's key and the groups' ids, kinds and tracks. Names do not change the sound.
+std::string stemsKey(const std::string& songKey, const std::vector<session::StemGroup>& groups);
+
+// True when `folder` holds a whole set under `stemKey`; the layers come groups in id order, REST last. A hit is a use.
+bool findStems(const std::string& folder, const std::string& stemKey, std::vector<session::StemLayer>* out);
+
+// Makes the layers for a cache miss from the finished plain render: writes <prefix>.s<id>.wav and <prefix>.rest.wav
+// and fills `layers` (file names are filled in by the cache). It may make other files that begin <prefix>.pass, and
+// removes them. It runs on the worker. Tests pass their own.
+using StemBuild = std::function<bool(const std::string& fileBytes, const RenderOptions& options,
+                                     const std::vector<session::StemGroup>& groups, const std::string& plainWav,
+                                     const std::string& prefix, const std::function<void(double)>& progress,
+                                     const std::atomic<bool>* cancel, std::vector<session::StemLayer>* layers,
+                                     std::string* error)>;
+
 enum class SongStatus { Unknown, Waiting, Rendering, Ready, Failed, Cancelled };
 
 struct SongState {
   SongStatus status = SongStatus::Unknown;   // Unknown: never asked for, or forgotten
   double progress = 0;                       // 0 to 1
   std::string key;                           // empty until the worker has read the file
-  CachedSong song;                           // when Ready
+  CachedSong song;                           // when Ready, and for a stem request as soon as `plainReady`
+  bool plainReady = false;                   // the plain render is in `song`
+  std::string stemKey;                       // of a stem request
+  std::vector<session::StemLayer> layers;    // of a stem request, when Ready
   std::string message;                       // one sentence for the person, when Failed
 };
 
@@ -80,13 +103,17 @@ class SongRenderer {
   using Id = uint64_t;   // never 0
 
   explicit SongRenderer(std::string folder);   // renders with the engine (cache_build.cpp)
-  SongRenderer(std::string folder, SongBuild build);
+  SongRenderer(std::string folder, SongBuild build, StemBuild stems = nullptr);
   SongRenderer(const SongRenderer&) = delete;
   SongRenderer& operator=(const SongRenderer&) = delete;
   ~SongRenderer();   // cancels what is running and waits for the worker
 
   Id requestFile(std::string path, const RenderOptions& options = RenderOptions());
   Id requestBytes(std::string fileBytes, const RenderOptions& options = RenderOptions());
+  // The plain render first (made if it is not there, under its usual key), then its stems. state().plainReady says
+  // when the plain one can be played; the status is Ready when the stems are in too. Progress runs over all passes.
+  Id requestStemsFile(std::string path, const RenderOptions& options, std::vector<session::StemGroup> groups);
+  Id requestStemsBytes(std::string fileBytes, const RenderOptions& options, std::vector<session::StemGroup> groups);
   SongState state(Id id) const;
   void cancel(Id id);   // a finished request is left as it is
   void forget(Id id);   // cancels, then drops the request
@@ -101,6 +128,7 @@ class SongRenderer {
     std::string path, bytes;   // one of the two; the worker's once queued
     bool fromFile = false;
     RenderOptions options;
+    std::vector<session::StemGroup> groups;   // empty: the plain render only
     Id id = 0;
     std::atomic<bool> cancel{false};
     std::atomic<double> progress{0};
@@ -115,13 +143,16 @@ class SongRenderer {
   void cancelLocked(Job& job);
   void work();
   void handle(Job& job);
-  void make(Job& job, const std::string& key);
+  bool make(Job& job, const std::string& key, double share, CachedSong* song);
+  void makeStems(Job& job, const CachedSong& plain, const std::string& key, double done);
+  void remember(Job& job, const std::string& key, const std::string& error);
   void ready(Job& job, const CachedSong& song);
   void fail(Job& job, const std::string& message);
   void hold(const std::string& key);   // prune leaves this one alone
 
   const std::string folder_;
   const SongBuild build_;
+  const StemBuild stemBuild_;
 
   mutable std::mutex mutex_;   // the queue, the requests and their states
   std::condition_variable wake_;
@@ -133,7 +164,7 @@ class SongRenderer {
   bool stop_ = false;
 
   std::mutex files_;   // publishing and pruning; taken before mutex_, never while holding it
-  std::string busy_;   // the key being made, guarded by files_
+  std::set<std::string> busy_;   // the keys being made or read, guarded by files_
 
   std::thread thread_;   // last: it uses all of the above
 };

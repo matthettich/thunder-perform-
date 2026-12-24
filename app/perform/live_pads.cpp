@@ -49,6 +49,23 @@ std::string padKey(const std::string& path, const session::Clip& clip) {
          std::to_string((long long)clip.start) + "|" + std::to_string((long long)clip.end) + marks;
 }
 
+// A stem clip's layers are one more thing the pad is made from. Empty when it has none, or a file of theirs is gone.
+std::string stemKeyOf(const std::string& setFolder, const session::Clip& clip) {
+  std::string out;
+  if (!clip.fromSong()) return out;
+  for (const session::StemLayer& l : clip.layers) {
+    const std::string path = session::resolveSetPath(setFolder, l.file);
+    std::error_code ec;
+    const auto size = std::filesystem::file_size(path, ec);
+    if (ec) return std::string();
+    out += "|" + std::to_string(l.id) + ":" + path + ":" + std::to_string((unsigned long long)size) + ":" + std::to_string(l.scale);
+  }
+  return out;
+}
+
+// How long a layer's level and cuts take to move.
+constexpr double kStemRampMs = 10.0;
+
 // Where the EQ's bands meet.
 constexpr double kLowHz = 250.0, kMidHz = 800.0, kHighHz = 2500.0;
 
@@ -88,7 +105,14 @@ void prepareSamples(const session::Clip& clip, std::vector<float>* left, std::ve
   }
 }
 
-EnginePads::EnginePads(HostCore& host) : host_(host) {}
+EnginePads::EnginePads(HostCore& host) : host_(host) {
+  for (int i = 0; i < kEnginePads; i++)
+    for (int id = 0; id < session::kStemIds; id++) {
+      stemLevel_[i][id].store(1.0f, std::memory_order_relaxed);
+      stemLow_[i][id].store(0.0f, std::memory_order_relaxed);
+      stemHigh_[i][id].store(0.0f, std::memory_order_relaxed);
+    }
+}
 
 EnginePads::~EnginePads() {
   workshop_->stop.store(true, std::memory_order_release); close(); }
@@ -106,7 +130,7 @@ bool EnginePads::open(int sampleRate, std::string* error) {
   o.sample_rate = (double)rate;
   o.max_block = kMaxBlock;
   // Room for a whole set's samples (32-bit float in memory): the engine's own default is a phone song's.
-  o.max_pad_bytes = kPadBytes;
+  o.max_pad_bytes = padBudget_ ? padBudget_ : kPadBytes;
   o.flags = THUNDER_LIVE_F_EFFECTS;   // the track effects (the EQ and the filter); no MIDI, no master chain
   char why[256];
   why[0] = 0;
@@ -120,6 +144,8 @@ bool EnginePads::open(int sampleRate, std::string* error) {
   right_.assign((size_t)kMaxBlock, 0.0f);
   std::memset(hasAudio_, 0, sizeof hasAudio_);
   for (std::string& key : padKey_) key.clear();
+  for (auto& ids : layerIds_) ids.clear();
+  for (std::string& why : stemNote_) why.clear();
   for (int i = 0; i < kEnginePads; i++) {
     padScale_[i].store(1.0, std::memory_order_relaxed);
     padTried_[i] = 1.0;
@@ -162,7 +188,115 @@ void EnginePads::close() {
   // The engine took its pads with it: the next open() has an empty pool, so loadPads() starts from nothing.
   std::memset(hasAudio_, 0, sizeof hasAudio_);
   for (std::string& key : padKey_) key.clear();
+  for (auto& ids : layerIds_) ids.clear();
   loaded_ = 0;
+}
+
+void EnginePads::setStemFader(int clip, int id, const session::StemFader& f) {
+  if (clip < 0 || clip >= kEnginePads || id < 0 || id >= session::kStemIds) return;
+  // NaN takes the low end.
+  const auto held = [](double v, double top) { return (float)(v > 0.0 ? std::min(v, top) : 0.0); };
+  stemLevel_[clip][id].store(held(f.level, session::kMaxStemLevel), std::memory_order_relaxed);
+  stemLow_[clip][id].store(held(f.lowCutHz, session::kMaxStemCutHz), std::memory_order_relaxed);
+  stemHigh_[clip][id].store(held(f.highCutHz, session::kMaxStemCutHz), std::memory_order_relaxed);
+  stemDirty_[clip].store(true, std::memory_order_release);
+}
+
+session::StemFader EnginePads::stemFader(int clip, int id) const {
+  session::StemFader f;
+  if (clip < 0 || clip >= kEnginePads || id < 0 || id >= session::kStemIds) return f;
+  f.level = stemLevel_[clip][id].load(std::memory_order_relaxed);
+  f.lowCutHz = stemLow_[clip][id].load(std::memory_order_relaxed);
+  f.highCutHz = stemHigh_[clip][id].load(std::memory_order_relaxed);
+  return f;
+}
+
+void EnginePads::sendStems(int pad) {
+  stemDirty_[pad].exchange(false, std::memory_order_acq_rel);   // first: a value set meanwhile is sent next time
+  if (!live_) return;
+  for (size_t k = 0; k < layerIds_[pad].size(); k++) {
+    const session::StemFader f = stemFader(pad, layerIds_[pad][k]);
+    thunder_live_pad_layer(live_, pad, (int)k, f.level, f.lowCutHz, f.highCutHz, kStemRampMs);
+  }
+}
+
+void EnginePads::followStems() {
+  if (!live_) return;
+  for (int i = 0; i < kEnginePads; i++)
+    if (!layerIds_[i].empty() && stemDirty_[i].load(std::memory_order_acquire)) sendStems(i);
+}
+
+bool EnginePads::readLayers(const session::Clip& clip, const std::string& setFolder, bool warp,
+                            std::vector<std::vector<float>>* audio, int* rate, std::string* error) {
+  session::Clip part = clip;
+  part.gainDb = 0.0;   // the gain goes into the layers' scales
+  audio->clear();
+  size_t length = 0;
+  for (const session::StemLayer& l : clip.layers) {
+    std::vector<float> left, right;
+    session::AudioFileInfo info;
+    if (!session::readAudioSamples(session::resolveSetPath(setFolder, l.file), &left, &right, &info, error)) return false;
+    if (right.size() != left.size() || (!audio->empty() && (left.size() != length || info.rate != *rate))) {
+      *error = clip.name + ": its stems do not fit together";
+      return false;
+    }
+    length = left.size();
+    *rate = info.rate;
+    prepareSamples(part, &left, &right, warp);
+    audio->push_back(std::move(left));
+    audio->push_back(std::move(right));
+  }
+  return !audio->empty() && !audio->front().empty();
+}
+
+// Each layer to 16 bits with a scale of its own. A layer nothing was done to comes out as its file's very samples; one
+// that the warp or the stretcher took past full scale is scaled down rather than clipped.
+std::unique_ptr<EnginePads::Layers> EnginePads::packLayers(const session::Clip& clip,
+                                                           std::vector<std::vector<float>>* audio, int rate) {
+  auto out = std::make_unique<Layers>();
+  out->frames = (int64_t)audio->front().size();
+  out->rate = rate;
+  const double gain = std::pow(10.0, clip.gainDb / 20.0);
+  for (size_t k = 0; k < clip.layers.size(); k++) {
+    float peak = 0.0f;
+    for (size_t c = 2 * k; c < 2 * k + 2; c++)
+      for (float v : (*audio)[c]) peak = std::max(peak, std::fabs(v));
+    const double down = peak > 32767.0f / 32768.0f && std::isfinite(peak) ? (double)peak * 32768.0 / 32767.0 : 1.0;
+    for (size_t c = 2 * k; c < 2 * k + 2; c++) {
+      std::vector<float>& from = (*audio)[c];
+      std::vector<int16_t> to(from.size());
+      for (size_t i = 0; i < from.size(); i++) {
+        const double v = std::isfinite(from[i]) ? (double)from[i] / down * 32768.0 : 0.0;
+        to[i] = (int16_t)std::lround(std::max(-32768.0, std::min(32767.0, v)));
+      }
+      std::vector<float>().swap(from);
+      out->audio.push_back(std::move(to));
+    }
+    out->scale.push_back((float)std::min(1e6, clip.layers[k].scale * gain * down / 32768.0));
+    out->ids.push_back(clip.layers[k].id);
+  }
+  return out;
+}
+
+int EnginePads::takeLayers(int pad, std::unique_ptr<Layers> layers) {
+  thunder_live_layers l;
+  std::memset(&l, 0, sizeof l);
+  l.size = (uint32_t)sizeof l;
+  l.n_layers = (int32_t)layers->scale.size();
+  l.frames = layers->frames;
+  l.rate = (double)layers->rate;
+  for (int k = 0; k < l.n_layers && k < THUNDER_LIVE_MAX_LAYERS; k++) {
+    l.l[k] = layers->audio[(size_t)(2 * k)].data();
+    l.r[k] = layers->audio[(size_t)(2 * k + 1)].data();
+    l.scale[k] = layers->scale[(size_t)k];
+  }
+  thunder_live_collect(live_);   // what was retired and is silent no longer counts against this one
+  // No copy: the engine reads these and gives them back when nothing plays them.
+  const int rc = thunder_live_pad_layers_take(live_, pad, &l, [](void* p) { delete static_cast<Layers*>(p); }, layers.get());
+  if (rc != THUNDER_LIVE_OK) return rc;
+  layerIds_[pad] = layers.release()->ids;
+  sendStems(pad);   // a new pad is at unity
+  return rc;
 }
 
 bool EnginePads::loadPads(const session::Set& set, const std::string& setFolder, std::string* error) {
@@ -190,6 +324,8 @@ bool EnginePads::loadPads(const session::Set& set, const std::string& setFolder,
     thunder_live_pad_set(L, i, nullptr, nullptr, 0, 1.0);
     hasAudio_[i] = false;
     padKey_[i].clear();
+    layerIds_[i].clear();
+    stemNote_[i].clear();
   }
   // A clip past the engine's 256 pads cannot be heard at all: say which one, rather than loading the ones before it and
   // leaving that clip to launch into silence.
@@ -206,16 +342,43 @@ bool EnginePads::loadPads(const session::Set& set, const std::string& setFolder,
         thunder_live_pad_set(L, i, nullptr, nullptr, 0, 1.0);
         hasAudio_[i] = false;
         padKey_[i].clear();
+        layerIds_[i].clear();
+        stemNote_[i].clear();
       }
       continue;
     }
     const std::string path = session::resolveSetPath(setFolder, clip.audio);
-    const std::string key = padKey(path, clip);
+    const std::string stems = stemKeyOf(setFolder, clip);
+    std::string key = padKey(path, clip);
+    if (!key.empty()) key += stems;
     if (hasAudio_[i] && !key.empty() && key == padKey_[i] &&
         (clip.stretched() || padScale(i) == 1.0)) {   // already this file at this gain
       padFrames_[i].store(clip.lengthFrames(rate_), std::memory_order_relaxed);
       loaded_++;
+      if (!stemNote_[i].empty()) fail(stemNote_[i]);
       continue;
+    }
+    stemNote_[i].clear();
+    if (!stems.empty()) {   // one layered pad; when that cannot be, the plain clip below
+      std::vector<std::vector<float>> audio;
+      int rate = 0;
+      std::string why;
+      if (readLayers(clip, setFolder, true, &audio, &rate, &why)) {
+        const int rc = takeLayers(i, packLayers(clip, &audio, rate));
+        if (rc == THUNDER_LIVE_OK) {
+          padFrames_[i].store(clip.lengthFrames(rate_), std::memory_order_relaxed);
+          padScale_[i].store(1.0, std::memory_order_release);
+          padTried_[i] = clip.warped() ? 0.0 : 1.0;
+          hasAudio_[i] = true;
+          padKey_[i] = key;
+          loaded_++;
+          continue;
+        }
+        why = rc == THUNDER_LIVE_E_LIMIT ? std::string("there is no room for its stems")
+                                         : "the engine refused its stems (" + std::to_string(rc) + ")";
+      }
+      stemNote_[i] = clip.name + ": " + why + ", so it plays as one file";
+      fail(stemNote_[i]);
     }
     std::vector<float> left, right;
     session::AudioFileInfo info;
@@ -231,6 +394,7 @@ bool EnginePads::loadPads(const session::Set& set, const std::string& setFolder,
       fail(clip.audio + ": the engine refused the pad (" + std::to_string(rc) + ")");
       continue;
     }
+    layerIds_[i].clear();
     padFrames_[i].store(clip.lengthFrames(rate_), std::memory_order_relaxed);
     padScale_[i].store(1.0, std::memory_order_release);   // as recorded, until stretchFor()'s are in
     padTried_[i] = clip.warped() ? 0.0 : 1.0;   // a warped clip is stretched even at its own tempo: its pitch wavers until then
@@ -251,6 +415,7 @@ void EnginePads::stretchFor(const session::Set& set, const std::string& setFolde
     session::Clip clip;
     std::string path, key;
     double scale;
+    bool layered;
   };
   std::vector<Job> jobs;
   for (int i = 0; i < (int)set.clips.size() && i < kEnginePads; i++) {
@@ -259,16 +424,44 @@ void EnginePads::stretchFor(const session::Set& set, const std::string& setFolde
     const double scale = clip.bpm / bpm;
     if (std::fabs(scale - padTried_[i]) <= 1e-6 * scale) continue;
     padTried_[i] = scale;
-    jobs.push_back({i, clip, session::resolveSetPath(setFolder, clip.audio), padKey_[i], scale});
+    jobs.push_back({i, clip, session::resolveSetPath(setFolder, clip.audio), padKey_[i], scale, layered(i)});
   }
   if (jobs.empty()) return;
   workshop_->busy.store(true, std::memory_order_release);
-  std::thread([jobs = std::move(jobs), shop = workshop_] {
+  std::thread([jobs = std::move(jobs), shop = workshop_, setFolder] {
     for (const Job& job : jobs) {
       if (shop->stop.load(std::memory_order_acquire)) break;
       Made made;
       made.pad = job.pad;
       made.key = job.key;
+      if (job.layered) {
+        // Every layer through one stretcher, so they stay in step with each other.
+        std::vector<std::vector<float>> audio;
+        int rate = 0;
+        std::string why;
+        if (!readLayers(job.clip, setFolder, false, &audio, &rate, &why)) continue;
+        const std::vector<session::WarpPoint> warp = job.clip.warpPoints();
+        const int64_t frames = (int64_t)audio.front().size();
+        const int64_t want = (int64_t)std::llround((double)frames * job.scale);
+        session::Clip part = job.clip;   // at their real levels from here, so that the guide is their sum
+        for (size_t k = 0; k < part.layers.size(); k++) {
+          for (size_t c = 2 * k; c < 2 * k + 2; c++)
+            for (float& v : audio[c]) v *= (float)part.layers[k].scale;
+          part.layers[k].scale = 1.0;
+        }
+        if (!session::stretchLayers(&audio, rate, want, job.clip.loop, &warp)) {
+          made.failed = job.clip.name;
+          std::lock_guard<std::mutex> hold(shop->lock);
+          shop->made.push_back(std::move(made));
+          continue;
+        }
+        made.scale = (double)want / (double)frames;
+        made.layers = packLayers(part, &audio, rate);
+        made.failed = job.clip.name;   // for the engine's refusal
+        std::lock_guard<std::mutex> hold(shop->lock);
+        shop->made.push_back(std::move(made));
+        continue;
+      }
       session::AudioFileInfo info;
       std::string why;
       if (!session::readAudioSamples(job.path, &made.left, &made.right, &info, &why)) continue;
@@ -294,11 +487,19 @@ bool EnginePads::takeStretched(const std::function<void(int)>& ready) {
     made.swap(workshop_->made);
   }
   std::vector<const Made*> in;
-  for (const Made& m : made) {
+  for (Made& m : made) {
     if (!live_ || !hasAudio_[m.pad] || padKey_[m.pad] != m.key) continue;   // another file, part or gain by now
-    if (thunder_live_pad_set(live_, m.pad, m.left.data(), m.right.empty() ? nullptr : m.right.data(), (int64_t)m.left.size(),
-                             (double)m.rate) == THUNDER_LIVE_OK)
-      in.push_back(&m);
+    if (!m.layers && !m.failed.empty()) {
+      stretchNote_ = m.failed + ": its stems could not be stretched, so they follow the tempo by speed";
+      continue;
+    }
+    const bool stems = m.layers != nullptr;
+    const int rc = m.layers ? takeLayers(m.pad, std::move(m.layers))
+                            : thunder_live_pad_set(live_, m.pad, m.left.data(), m.right.empty() ? nullptr : m.right.data(),
+                                                   (int64_t)m.left.size(), (double)m.rate);
+    if (rc == THUNDER_LIVE_OK) in.push_back(&m);
+    else if (stems)
+      stretchNote_ = m.failed + ": no room for its stretched stems, so they follow the tempo by speed";
   }
   if (in.empty()) return more;
   thunder_live_pads_publish(live_);

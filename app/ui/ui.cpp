@@ -235,6 +235,9 @@ std::string fit(const std::string& text, ImFont* font, float size, float maxWidt
 // Thunder Plus sets its bar and its panels in cells: a hairline box, a small label over a bold value, on ink when it is on.
 // ImGui does the pressing and these do the drawing, over it, so the values, the keyboard and the tests see ordinary widgets.
 
+// A value within `by` of a mark is the mark: the little width of 0 dB and the middle.
+int notched(int v, int mark, int by) { return std::abs(v - mark) <= by ? mark : v; }
+
 float tiny() { return gFont->FontSize * ImGui::GetIO().FontGlobalScale * 0.74f; }
 float gap4() { return S(4); }
 ImU32 fade(ImU32 color) { return ImGui::GetColorU32(color); }   // a disabled control's alpha
@@ -403,6 +406,7 @@ void shutdown() {
 
 Ui::Ui(HostCore& host, session::Set set, std::string setFolder)
     : host_(host), perform_(host, std::move(set)), setFolder_(std::move(setFolder)) {
+  forgetStems();
   perform_.setFolder(setFolder_);   // the set's clips resolve their files against it, and load into the engine from it
   lastMeter_ = nowSeconds();
   bpm_ = perform_.bpm();
@@ -424,6 +428,8 @@ bool Ui::loadSet(const std::string& path, std::string* error) {
     return false;
   }
   mapper_ = session::MidiMapper();   // what the old set's faders were is nothing to this one
+  forgetStems();
+  closeGroups();
   dropSongs();
   // The set's own folder is what its stored audio paths are relative to; only a set that loaded may name it.
   setFolder_ = session::setFolderFor(path);
@@ -450,7 +456,7 @@ bool Ui::edit(const std::function<bool(session::Set*, std::string*)>& change, co
     if (error) *error = why;
     return false;
   };
-  session::Set copy = perform_.set();
+  session::Set copy = perform_.liveSet();
   std::string why;
   if (!change(&copy, &why)) return fail(why.empty() ? "nothing changed" : why);
   if (!perform_.editSet(copy, &why)) return fail(why.empty() ? "the edit was refused" : why);
@@ -477,6 +483,7 @@ bool Ui::importSelected(const std::string& path, std::string* error) {
     clip.song.clear();
     clip.songKey.clear();
     clip.songNotes.clear();
+    clip.clearStems();
     const bool fresh = cell.kind != session::CellKind::Clip;
     if (!session::importClipAudio(&clip, setFolder_, path, why)) {
       if (why->empty()) *why = "the file did not import";
@@ -556,6 +563,7 @@ bool Ui::importSong(const std::string& path, std::string* error) {
       clip->song = stored;
       clip->songKey.clear();
       clip->songNotes.clear();
+      clip->clearStems();
       return true;
     }
     session::Clip clip;
@@ -610,8 +618,154 @@ void Ui::dropSongs() {
 
 double Ui::songProgress(int index) const {
   for (const SongJob& job : songJobs_)
-    if (job.clip == index) return job.progress;
+    if (job.clip == index && !job.stems) return job.progress;   // stems leave the pad as it is
   return -1.0;
+}
+
+double Ui::stemProgress(int index) const {
+  for (const SongJob& job : songJobs_)
+    if (job.clip == index && job.stems) return job.progress;
+  return -1.0;
+}
+
+bool Ui::setClipStems(int index, std::vector<session::StemGroup> groups, std::string* error) {
+  const bool clear = groups.empty();
+  unsigned kept = 1u;   // REST
+  for (const session::StemGroup& g : groups)
+    if (g.id >= 1 && g.id <= session::kMaxStemGroups) kept |= 1u << g.id;
+  const bool done = edit([&](session::Set* set, std::string* why) {
+    session::Clip* clip = set->clip(index);
+    if (!clip || !clip->setStemGroups(std::move(groups))) { *why = "stems need a song clip and 1 to 8 groups"; return false; }
+    // A group that is gone leaves no fader behind for the next one of its number.
+    for (int id = 0; id < session::kStemIds; id++)
+      if (clear || !(kept >> id & 1u)) clip->faders[id] = session::StemFader();
+    return true;
+  }, "stems", error);
+  if (!done) return false;
+  for (int id = 0; id < session::kStemIds; id++)
+    if (clear || !(kept >> id & 1u)) perform_.setStemFader(index, id, session::StemFader());
+  stemFail_.erase(index);
+  askStems(index);
+  return true;
+}
+
+// ---- the stem clips (decision 62) --------------------------------------------------------------------------------------
+
+void Ui::forgetStems() {
+  for (int& last : lastStem_) last = -1;
+  pickedSeen_ = -1;
+  stemFail_.clear();
+}
+
+bool Ui::stemClipOn(int index, int track) const {
+  const session::Set& set = perform_.set();
+  const session::Clip* clip = set.clip(index);
+  if (!clip || clip->stemGroups.empty()) return false;
+  for (int s = 0; s < set.sceneCount() && set.inGrid(track, s); s++) {
+    const session::Cell& cell = set.cell(track, s);
+    if (cell.kind == session::CellKind::Clip && cell.clip == index) return true;
+  }
+  return false;
+}
+
+void Ui::noteStems() {
+  const session::Set& set = perform_.set();
+  const int picked = set.inGrid(selectedTrack_, selectedScene_) ? selectedTrack_ * session::kMaxScenes + selectedScene_ : -1;
+  const int chosen = picked < 0 ? -1 : set.clipAt(selectedTrack_, selectedScene_);
+  if (picked != pickedSeen_ && chosen >= 0 && stemClipOn(chosen, selectedTrack_)) lastStem_[selectedTrack_] = chosen;
+  pickedSeen_ = picked;
+  for (int t = 0; t < set.trackCount(); t++) {
+    const int playing = perform_.playingClip(t);
+    if (playing >= 0 && stemClipOn(playing, t)) lastStem_[t] = playing;
+  }
+}
+
+int Ui::stemTarget(int track) const {
+  if (track < 0 || track >= perform_.set().trackCount()) return -1;
+  const int playing = perform_.playingClip(track);
+  if (playing >= 0 && stemClipOn(playing, track)) return playing;
+  // Stopped: the picked one, as the page shows it; else the one that was last.
+  const int chosen = perform_.set().inGrid(selectedTrack_, selectedScene_) ? perform_.set().clipAt(selectedTrack_, selectedScene_) : -1;
+  if (selectedTrack_ == track && chosen >= 0 && stemClipOn(chosen, track)) return chosen;
+  return lastStem_[track] >= 0 && stemClipOn(lastStem_[track], track) ? lastStem_[track] : -1;
+}
+
+int Ui::stemClip() const {
+  const session::Set& set = perform_.set();
+  const int track = selectedTrack_ >= 0 && selectedTrack_ < set.trackCount() ? selectedTrack_ : 0;
+  const int playing = perform_.playingClip(track);
+  const session::Clip* on = playing >= 0 ? set.clip(playing) : nullptr;
+  if (on && !on->stemGroups.empty()) return playing;
+  const int chosen = set.inGrid(selectedTrack_, selectedScene_) ? set.clipAt(selectedTrack_, selectedScene_) : -1;
+  if (const session::Clip* c = chosen >= 0 ? set.clip(chosen) : nullptr; c && c->fromSong()) return chosen;
+  return on && on->fromSong() ? playing : -1;
+}
+
+bool Ui::hasGroup(int index, int id) const {
+  const session::Clip* clip = perform_.set().clip(index);
+  if (!clip || clip->stemGroups.empty()) return false;
+  if (id == 0) return true;
+  for (const session::StemGroup& g : clip->stemGroups)
+    if (g.id == id) return true;
+  return false;
+}
+
+namespace {
+// A cut's way: off at one end (the bottom for a low cut, the top for a high cut), 20 Hz .. 20 kHz by the octave.
+constexpr double kCutLow = 20.0, kCutHigh = 20000.0;
+double cutHz(bool high, double place) {
+  const int p = (int)std::lround(std::min(1.0, std::max(0.0, place)) * 1000.0);
+  if (p == (high ? 1000 : 0)) return 0.0;
+  return kCutLow * std::pow(kCutHigh / kCutLow, high ? p / 999.0 : (p - 1) / 999.0);
+}
+double cutPlace(bool high, double hz) {
+  if (!(hz > 0.0)) return high ? 1.0 : 0.0;
+  const double x = std::min(1.0, std::max(0.0, std::log(hz / kCutLow) / std::log(kCutHigh / kCutLow)));
+  return (high ? std::round(x * 999.0) : 1.0 + std::round(x * 999.0)) / 1000.0;
+}
+std::string cutText(double hz) {
+  char b[16];
+  if (!(hz > 0.0)) return "OFF";
+  if (hz < 999.5) std::snprintf(b, sizeof b, "%.0f Hz", hz);
+  else std::snprintf(b, sizeof b, "%.1f kHz", hz / 1000.0);
+  return b;
+}
+}  // namespace
+
+double Ui::stemPlace(int clip, session::MidiTarget target, int id) const {
+  const session::StemFader f = perform_.stemFader(clip, id);
+  if (target == session::MidiTarget::StemLevel) return session::MixerState::faderFor(f.level) / 255.0;   // the track fader's law
+  const bool high = target == session::MidiTarget::StemHighCut;
+  return cutPlace(high, high ? f.highCutHz : f.lowCutHz);
+}
+
+void Ui::stemPut(int clip, session::MidiTarget target, int id, double place) {
+  session::StemFader f = perform_.stemFader(clip, id);
+  if (target == session::MidiTarget::StemLevel) f.level = session::MixerState::faderGain(std::min(1.0, std::max(0.0, place)) * 255.0);
+  else if (target == session::MidiTarget::StemHighCut) f.highCutHz = cutHz(true, place);
+  else f.lowCutHz = cutHz(false, place);
+  perform_.setStemFader(clip, id, f);
+}
+
+// After the plain render: a clip whose stems are made costs a file read. A plain render still on its way asks for them
+// when it lands (takeSongs).
+void Ui::askStems(int index) {
+  SongRenderer* const r = songs();
+  const session::Clip* clip = perform_.set().clip(index);
+  for (size_t i = songJobs_.size(); i-- > 0;) {
+    if (songJobs_[i].clip != index) continue;
+    if (!songJobs_[i].stems) return;
+    if (r) r->forget(songJobs_[i].id);
+    songJobs_.erase(songJobs_.begin() + (std::ptrdiff_t)i);
+  }
+  if (!r || !clip || !clip->fromSong() || clip->stemGroups.empty()) return;
+  stemFail_.erase(index);
+  SongJob job;
+  job.stems = true;
+  job.clip = index;
+  job.song = clip->song;
+  job.id = r->requestStemsFile(session::resolveSetPath(setFolder_, clip->song), songOptions_, clip->stemGroups);
+  songJobs_.push_back(std::move(job));
 }
 
 void Ui::takeSongs() {
@@ -634,6 +788,27 @@ void Ui::takeSongs() {
       continue;
     }
     const std::string name = clip->name;
+    if (job.stems) {
+      // The plain render stays as it is whatever happens here.
+      if (state.status == SongStatus::Ready && !clip->stemGroups.empty() && clip->songKey == state.key &&
+          state.stemKey == stemsKey(state.key, clip->stemGroups)) {
+        bool same = clip->stemKey == state.stemKey && clip->layers.size() == state.layers.size();
+        for (size_t k = 0; same && k < state.layers.size(); k++) same = clip->layers[k].file == state.layers[k].file;
+        // Even the same layers are applied: their files may have just been made again, and the pad reads them then.
+        const std::string said = error_;
+        const bool put = edit([&](session::Set* set, std::string*) {
+          applyStems(set->clip(job.clip), state.stemKey, state.layers);
+          return true;
+        }, "stems");
+        if (put) error_ = said;   // what arrives by itself does not take a message off the screen
+        if (put && !same) note("song: '" + name + "': its stems are ready");
+      } else if (state.status == SongStatus::Failed) {
+        stemFail_[job.clip] = state.message.empty() ? "the stems could not be rendered" : state.message;
+        note("song: '" + name + "': " + stemFail_[job.clip]);
+      }
+      songs_->forget(job.id);
+      continue;
+    }
     if (state.status == SongStatus::Ready) {
       if (clip->songKey != state.key || clip->audio != state.song.wavPath) {
         const bool put = edit([&](session::Set* set, std::string*) {
@@ -669,12 +844,15 @@ void Ui::takeSongs() {
       note("song: '" + name + "': " + why);
     }
     songs_->forget(job.id);
+    if (state.status == SongStatus::Ready) askStems(job.clip);
   }
   if (!songJobs_.empty()) return;
   // All there: what this set plays stays, and of the rest only the newest few gigabytes.
   std::set<std::string> keep;
-  for (const session::Clip& clip : perform_.set().clips)
+  for (const session::Clip& clip : perform_.set().clips) {
     if (!clip.songKey.empty()) keep.insert(clip.songKey);
+    if (!clip.stemKey.empty()) keep.insert(clip.stemKey);
+  }
   songs_->prune(kSongCacheBytes, std::move(keep));
 }
 
@@ -1188,7 +1366,7 @@ bool Ui::save(std::string* error) {
   // change folders — a save to a known file always writes next to its own media.
   const std::string folder = session::setFolderFor(path);
   if (folder != setFolder_) {
-    session::Set copy = perform_.set();
+    session::Set copy = perform_.liveSet();
     if (!setFolder_.empty()) {
       for (session::Clip& clip : copy.clips) {
         if (clip.audio.empty()) continue;
@@ -1349,6 +1527,8 @@ void Ui::pump() {
   notePads();
   takeTempos();
   takeSongs();
+  noteStems();
+  if (const std::string why = perform_.takeStretchNote(); !why.empty()) note("pad: " + why);
 }
 
 void Ui::frame() {
@@ -1370,6 +1550,24 @@ void Ui::frame() {
                    ImGuiWindowFlags_NoBringToFrontOnFocus | ImGuiWindowFlags_NoScrollbar |
                    ImGuiWindowFlags_NoScrollWithMouse);
 
+  // The group editor takes the whole window.
+  groupsBox_ = Box();
+  if (groupsOpen()) {
+    const session::Clip* edited = perform_.set().clip(groups_.clip);
+    if (!edited || edited->song != groups_.song || ImGui::IsKeyPressed(ImGuiKey_Escape, false)) closeGroups();
+  }
+  if (groupsOpen()) {
+    if (mousePad_ >= 0 && !ImGui::IsMouseDown(0)) {
+      perform_.release(mousePad_, mouseClip_);
+      mousePad_ = mouseClip_ = -1;
+    }
+    for (double& held : mouseRepeat_) held = 0.0;
+    applyRepeats();
+    groupsEditor(ImGui::GetCursorScreenPos(), ImGui::GetContentRegionAvail().x, ImGui::GetContentRegionAvail().y);
+    ImGui::End();
+    return;
+  }
+
   // While controls are mapped they are only pictures of themselves: a press picks one (pickAt), and none of them acts.
   const bool mapping = mapping_;
   ImGui::PushStyleVar(ImGuiStyleVar_DisabledAlpha, mapping ? 1.0f : ImGui::GetStyle().DisabledAlpha);
@@ -1384,7 +1582,8 @@ void Ui::frame() {
   const bool low = room.y < S(640) || (room.y < S(820) && perform_.set().sceneCount() > 6);
   // A phone on its side has room for the grid and one thing more: the mixer, or the panel while it is being used.
   const bool tight = room.y < S(480), asked = editing_ || cueing_ || mapping;
-  const bool showPanel = !tight || asked, showMixer = !tight || !asked;
+  const bool stemsPage = mixPage_ == 4 && !editing_, stemsBig = stemsPage && !cueing_ && !mapping;
+  const bool showPanel = (!tight || asked) && !stemsBig, showMixer = !tight || !asked;
   const float gap = S(4);
   const float barH = wide ? S(46) : 2.0f * S(44) + gap + S(8);
   const float newsH = S(20);
@@ -1393,11 +1592,18 @@ void Ui::frame() {
   const float mixRowH = S(low ? 26 : 32), mixBtnH = S(low ? 24 : 28);
   const float mixH = 2.0f * (mixRowH + gap) + mixBtnH + S(8) + mixRowH;
   const float newsY = bottom - newsH, panelY = newsY - S(4) - (showPanel ? panelH : 0.0f);
-  const float mixY = panelY - S(10) - (showMixer ? mixH : 0.0f);
+  float bandH = mixH;
+  if (stemsPage && showMixer) {
+    // The STEMS page's faders stand up: it takes the panel's room as well, or what the grid can spare.
+    const float most = newsY - S(4) - (showPanel ? panelH : 0.0f) - S(10) - (origin.y + barH + S(10) + S(22) + S(4) + S(34) + S(4) + S(26) + S(8));
+    const float want = !stemsBig ? std::max(mixH, S(230)) : tight ? most : mixH + panelH;
+    bandH = std::max(mixH, std::min(want, most));
+  }
+  const float mixY = panelY - S(10) - (showMixer ? bandH : 0.0f);
 
   topBar(origin, width, barH, mapping);
   ImGui::BeginDisabled(mapping);
-  gridAndMixer(ImVec2(origin.x, origin.y + barH + S(10)), width, mixY, mixRowH, mixBtnH, showMixer);
+  gridAndMixer(ImVec2(origin.x, origin.y + barH + S(10)), width, mixY, mixRowH, mixBtnH, bandH, showMixer);
   ImGui::EndDisabled();
   ImGui::PopStyleVar();   // DisabledAlpha
   ImDrawList* dl = ImGui::GetWindowDrawList();
@@ -1632,7 +1838,19 @@ void Ui::topBar(const ImVec2& origin, float width, float height, bool mapping) {
 }
 
 // ---- the grid: a scene button per row, a pad per track, a stop button under each track; then the mixer on its columns
-void Ui::gridAndMixer(const ImVec2& origin, float width, float mixY, float mixRowH, float mixBtnH, bool mixer) {
+void Ui::pageTab(int i, const ImVec2& at, const ImVec2& size) {
+  const char* const kTabs[4] = {"MIX", "EQ", mixPage_ == 2 ? "FX 1/2" : mixPage_ == 3 ? "FX 2/2" : "FX", "STEMS"};
+  static const char* const kTabHelp[4] = {"volume, pan, mute, solo and crossfader side", "low, mid, high and a filter",
+                                          "beat repeat; press again for delay and reverb", "a song's stems on the picked track"};
+  const int on = mixPage_ == 4 ? 3 : std::min(mixPage_, 2);
+  ImGui::PushID(i);
+  if (cellButton("##tab", nullptr, kTabs[i], at, size, on == i)) pressTab(i);
+  ImGui::PopID();
+  tip(kTabHelp[i]);
+  mixBox_[(int)MixControl::Page][i] = rectOf(ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
+}
+
+void Ui::gridAndMixer(const ImVec2& origin, float width, float mixY, float mixRowH, float mixBtnH, float bandH, bool mixer) {
   ImDrawList* dl = ImGui::GetWindowDrawList();
   ImGuiIO& io = ImGui::GetIO();
   const session::Set& set = perform_.set();
@@ -1864,6 +2082,7 @@ void Ui::gridAndMixer(const ImVec2& origin, float width, float mixY, float mixRo
   for (auto& row : mixBox_) {
     for (Ui::Box& box : row) box = Ui::Box();
   }
+  groupsBox_ = Box();
   const float mixH = 2.0f * (mixRowH + gap) + mixBtnH + S(8) + mixRowH;
   waveBox_ = Box();
   if (!mixer) return;
@@ -1876,19 +2095,14 @@ void Ui::gridAndMixer(const ImVec2& origin, float width, float mixY, float mixRo
   session::MixerState& mix = perform_.mixer();
   const float volY = mixY, panY = volY + mixRowH + gap, btnY = panY + mixRowH + gap, xfadeY = btnY + mixBtnH + S(8);
   const float left = gridX_;
-
-  // The band's three pages, one tab a row.
-  const char* const kTabs[3] = {"MIX", "EQ", mixPage_ == 2 ? "FX 1/2" : mixPage_ == 3 ? "FX 2/2" : "FX"};
-  static const char* const kTabHelp[3] = {"volume, pan, mute, solo and crossfader side", "low, mid, high and a filter",
-                                          "beat repeat; press again for delay and reverb"};
-  const float tabY[3] = {volY, panY, btnY};
-  for (int i = 0; i < 3; i++) {
-    ImGui::PushID(i);
-    if (cellButton("##tab", nullptr, kTabs[i], ImVec2(origin.x, tabY[i]), ImVec2(sceneW, i == 2 ? mixBtnH : mixRowH), std::min(mixPage_, 2) == i)) pressTab(i);
-    ImGui::PopID();
-    tip(kTabHelp[i]);
-    mixBox_[(int)MixControl::Page][i] = rectOf(ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
+  if (mixPage_ == 4) {
+    stemsBand(origin.x, mixY, width, bandH);
+    return;
   }
+
+  // The band's four pages, one tab a row; the fourth's (STEMS) is beside the crossfader.
+  const float tabY[4] = {volY, panY, btnY, xfadeY};
+  for (int i = 0; i < 4; i++) pageTab(i, ImVec2(origin.x, tabY[i]), ImVec2(sceneW, i == 2 ? mixBtnH : mixRowH));
 
   char number[24];
   const float third = (cellW - 2.0f * gap) / 3.0f;
@@ -2006,7 +2220,8 @@ void Ui::gridAndMixer(const ImVec2& origin, float width, float mixY, float mixRo
 
   // The crossfader, the whole band's: A on the left, B on the right, and its curve under the tabs. A track assigned
   // Off ignores it (MixerState::trackGain says so, in one place the engine can share).
-  if (cellButton("##curve", sceneW > S(80) ? "CURVE" : nullptr, curveShort(mix.crossfaderCurve()), ImVec2(origin.x, xfadeY), ImVec2(sceneW, mixRowH))) {
+  const float curveX = origin.x + width - sceneW;
+  if (cellButton("##curve", sceneW > S(80) ? "CURVE" : nullptr, curveShort(mix.crossfaderCurve()), ImVec2(curveX, xfadeY), ImVec2(sceneW, mixRowH))) {
     const session::CrossfaderCurve to = mix.crossfaderCurve() == session::CrossfaderCurve::Smooth        ? session::CrossfaderCurve::ConstantPower
                                         : mix.crossfaderCurve() == session::CrossfaderCurve::ConstantPower ? session::CrossfaderCurve::Sharp
                                                                                                           : session::CrossfaderCurve::Smooth;
@@ -2015,7 +2230,7 @@ void Ui::gridAndMixer(const ImVec2& origin, float width, float mixY, float mixRo
   }
   tip("the crossfader's curve");
   mixBox_[(int)MixControl::Curve][0] = rectOf(ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
-  const float endW = S(24), xfadeW = origin.x + width - left - 2.0f * endW;
+  const float endW = S(24), xfadeW = curveX - gap - left - 2.0f * endW;
   int milli = (int)std::lround(mix.crossfader() * (double)session::MixerState::kFaderSteps);
   slot(ImVec2(left + endW, xfadeY), ImVec2(xfadeW, mixRowH));
   if (ImGui::SliderInt("##xfade", &milli, 0, session::MixerState::kFaderSteps, "")) mix.setCrossfader((double)milli / (double)session::MixerState::kFaderSteps);
@@ -2030,6 +2245,393 @@ void Ui::gridAndMixer(const ImVec2& origin, float width, float mixY, float mixRo
     const bool heard = (i ? gb : ga) > 0.01;
     drawCell(dl, a, b, nullptr, i ? "B" : "A", heard ? kInk : kPanel2, heard ? kInverse : kMuted);
   }
+}
+
+// ---- the STEMS page (decision 62): a fader a group of the stem clip on the picked track, and REST ----------------------
+
+namespace {
+
+// `text` as two lines of `maxW` at most, broken at a space when there is one: a strip is a few letters wide.
+void twoLines(const std::string& text, float size, float maxW, std::string out[2]) {
+  const auto fits = [&](const std::string& s) { return gBold->CalcTextSizeA(size, FLT_MAX, 0.0f, s.c_str()).x <= maxW; };
+  out[0] = text;
+  out[1].clear();
+  if (fits(text)) return;
+  size_t n = text.size();
+  while (n > 1 && !fits(text.substr(0, n))) n--;
+  const size_t space = text.rfind(' ', n);
+  if (space != std::string::npos && space > 0) n = space;
+  while (n > 1 && (text[n] & 0xc0) == 0x80) n--;   // not inside a letter
+  out[0] = text.substr(0, n);
+  std::string rest = text.substr(text[n] == ' ' ? n + 1 : n);
+  while (!rest.empty() && !fits(rest)) rest.pop_back();
+  out[1] = rest;
+}
+
+}  // namespace
+
+void Ui::stemsBand(float left, float top, float width, float height) {
+  ImDrawList* dl = ImGui::GetWindowDrawList();
+  const session::Set& set = perform_.set();
+  const float gap = S(4), small = tiny();
+  const bool wide = width > S(600);   // a row for everything but the strips; else the tabs have their own at the foot
+  const bool lowBand = height < S(190);
+  const float headH = lowBand ? S(26) : S(30), cutH = lowBand ? S(26) : S(32), tabH = S(lowBand ? 26 : 30);
+  const auto keep = [this](MixControl which, int column) { mixBox_[(int)which][(size_t)column] = rectOf(ImGui::GetItemRectMin(), ImGui::GetItemRectMax()); };
+  const auto twice = [] { return ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(0); };
+
+  const float tabsY = top + height - tabH;
+  const float tabW = wide ? S(52) : (width - 3.0f * gap) / 4.0f;
+  for (int i = 0; i < 4; i++)
+    if (wide) pageTab(i, ImVec2(left + width - (float)(4 - i) * (tabW + gap) + gap, top), ImVec2(tabW, headH));
+    else pageTab(i, ImVec2(left + (float)i * (tabW + gap), tabsY), ImVec2(tabW, tabH));
+
+  const int track = selectedTrack_ >= 0 && selectedTrack_ < set.trackCount() ? selectedTrack_ : 0;
+  const int index = stemClip();
+  const session::Clip* clip = index >= 0 ? set.clip(index) : nullptr;
+  const bool hasStems = clip && !clip->stemGroups.empty();
+  float headRight = wide ? left + width - 4.0f * (tabW + gap) - gap : left + width;
+
+  // The head: whose stems these are, how far they are, and the way to their groups.
+  char status[48] = "";
+  if (clip) {
+    if (const double done = songProgress(index); done >= 0.0 && (hasStems || clip->audio.empty()))
+      std::snprintf(status, sizeof status, "RENDERING THE SONG %d%%", (int)(done * 100.0));
+    else if (const double made = stemProgress(index); made >= 0.0) std::snprintf(status, sizeof status, "MAKING STEMS %d%%", (int)(made * 100.0));
+  }
+  std::string why;
+  if (hasStems && !*status && !perform_.layered(index)) {
+    why = perform_.stemNote(index);
+    if (why.empty()) {
+      const auto failed = stemFail_.find(index);
+      if (failed != stemFail_.end()) why = failed->second + " It plays as one file.";
+      else if (!clip->layers.empty() && !fileExists(session::resolveSetPath(setFolder_, clip->layers[0].file).c_str()))
+        why = "Its stem files are not there, so it plays as one file.";
+    }
+  }
+  if (hasStems) {
+    const float w = S(74);
+    headRight -= w;
+    if (cellButton("##groups", nullptr, "GROUPS", ImVec2(headRight, top), ImVec2(w, headH))) openGroups(index);
+    groupsBox_ = rectOf(ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
+    tip("which tracks are in which group");
+    headRight -= gap;
+  }
+  // The picked strip's cuts: beside the title on a desk, under the strips on a phone.
+  const float cutW = wide ? std::min(S(190), (headRight - left) * 0.32f) : (width - gap) * 0.5f;
+  if (wide && hasStems) headRight -= 2.0f * (cutW + gap);
+  const std::string title = set.tracks[(size_t)track].name + (clip ? " / " + clip->name : std::string());
+  const float titleSize = small * 1.12f;
+  const std::string head = *status ? std::string(status) : title;
+  dl->AddText(gBold, titleSize, ImVec2(left + S(2), top + (headH - titleSize) * 0.5f), *status ? kPink : kInk, fit(head, gBold, titleSize, headRight - left - S(6)).c_str());
+
+  float areaTop = top + headH + gap;
+  const float areaBottom = wide ? top + height : tabsY - gap - (hasStems ? cutH + gap : 0.0f);
+  if (!hasStems) {
+    const char* const say = clip ? "THIS SONG HAS NO STEMS YET" : "PICK A SONG CLIP ON A TRACK";
+    const float mid = (areaTop + areaBottom) * 0.5f;
+    const float w = gBold->CalcTextSizeA(small, FLT_MAX, 0.0f, say).x;
+    dl->AddText(gBold, small, ImVec2(left + std::max(0.0f, (width - w) * 0.5f), clip ? mid - S(24) - small : mid - small * 0.5f), kMuted, say);
+    if (clip) {
+      const float bw = std::min(width, S(180)), bh = std::min(S(40), areaBottom - mid + S(16));
+      if (cellButton("##groups", nullptr, "MAKE STEMS", ImVec2(left + (width - bw) * 0.5f, mid - S(16)), ImVec2(bw, bh), true)) openGroups(index);
+      groupsBox_ = rectOf(ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
+    }
+    return;
+  }
+  if (!why.empty()) {   // two lines at most
+    const float size = small * 0.95f;
+    dl->PushClipRect(ImVec2(left, areaTop), ImVec2(left + width, areaTop + 2.0f * size + S(2)), true);
+    dl->AddText(gFont, size, ImVec2(left + S(2), areaTop), kPink, why.c_str(), nullptr, width - S(4));
+    const float tall = gFont->CalcTextSizeA(size, FLT_MAX, width - S(4), why.c_str()).y;
+    dl->PopClipRect();
+    areaTop += std::min(tall, 2.0f * size) + gap;
+  }
+
+  // The strips: the groups in id order, REST last.
+  std::vector<std::pair<int, std::string>> strips;
+  for (int id = 1; id <= session::kMaxStemGroups; id++)
+    for (const session::StemGroup& g : clip->stemGroups)
+      if (g.id == id) strips.push_back({id, g.name.empty() ? "Group " + std::to_string(id) : g.name});
+  strips.push_back({0, "REST"});
+  if (!hasGroup(index, stemPick_)) stemPick_ = strips.front().first;
+  const int n = (int)strips.size();
+  const float between = S(2);
+  const float colW = std::min(S(92), (width - (float)(n - 1) * between) / (float)n);
+  const float nameSize = small * 0.86f;
+  const float nameH = lowBand ? S(24) : S(34), valueH = small + S(2);
+  const float faderTop = areaTop + nameH + S(2), faderH = std::max(S(16), areaBottom - faderTop - valueH);
+  for (int i = 0; i < n; i++) {
+    const int id = strips[(size_t)i].first;
+    const float x = left + (float)i * (colW + between);
+    ImGui::PushID(30000 + id);
+    ImGui::SetCursorScreenPos(ImVec2(x, areaTop));
+    if (ImGui::InvisibleButton("##name", ImVec2(colW, nameH))) stemPick_ = id;
+    keep(MixControl::StemName, id);
+    const bool picked = id == stemPick_;
+    dl->AddRectFilled(ImVec2(x, areaTop), ImVec2(x + colW, areaTop + nameH), fade(picked ? kInk : kPanel2));
+    std::string lines[2];
+    twoLines(strips[(size_t)i].second, nameSize, colW - S(4), lines);
+    const float block = lines[1].empty() ? nameSize : 2.0f * nameSize + S(1);
+    for (int k = 0; k < 2; k++) {
+      const float w = gBold->CalcTextSizeA(nameSize, FLT_MAX, 0.0f, lines[k].c_str()).x;
+      dl->AddText(gBold, nameSize, ImVec2(x + (colW - w) * 0.5f, areaTop + (nameH - block) * 0.5f + (float)k * (nameSize + S(1))), fade(picked ? kInverse : kInk), lines[k].c_str());
+    }
+
+    const session::StemFader f = perform_.stemFader(index, id);
+    int v = (int)std::lround(session::MixerState::faderFor(f.level));
+    ImGui::SetCursorScreenPos(ImVec2(x, faderTop));
+    if (ImGui::VSliderInt("##level", ImVec2(colW, faderH), &v, 0, 255, "")) {
+      // 0 dB catches a finger or the mouse; the keys step past it.
+      if (ImGui::GetIO().MouseDown[0]) v = notched(v, session::MixerState::kUnityVolume, 4);
+      stemPut(index, session::MidiTarget::StemLevel, id, v / 255.0);
+    }
+    if (twice()) stemPut(index, session::MidiTarget::StemLevel, id, session::MixerState::kUnityVolume / 255.0);
+    keep(MixControl::StemLevel, id);
+    const double level = perform_.stemFader(index, id).level;
+    const float at = (float)(session::MixerState::faderFor(level) / 255.0);
+    {
+      const ImVec2 a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax();
+      const float cap = S(6), y = b.y - cap * 0.5f - S(2) - (b.y - a.y - cap - S(4)) * at;
+      const float unity = b.y - cap * 0.5f - S(2) - (b.y - a.y - cap - S(4)) * (session::MixerState::kUnityVolume / 255.0f);
+      const bool gone = at <= 0.0f;
+      dl->AddRectFilled(a, b, fade(gone ? kPink : kPanel));
+      if (!gone) dl->AddRectFilled(ImVec2(a.x, y), b, fade(kPanel2));
+      dl->AddLine(ImVec2(a.x, unity), ImVec2(b.x, unity), fade(kMuted), S(1));
+      dl->AddRect(a, b, fade(kInk), 0.0f, 0, S(1));
+      dl->AddRectFilled(ImVec2(a.x + S(1), y - cap * 0.5f), ImVec2(b.x - S(1), y + cap * 0.5f), ImGui::IsItemActive() ? kPink : fade(kInk));
+    }
+    char number[16];
+    const double db = level > 0.0005 ? 20.0 * std::log10(level) : 0.0;
+    if (!(level > 0.0005)) std::snprintf(number, sizeof number, "OFF");
+    else if (std::fabs(db) < 0.05) std::snprintf(number, sizeof number, "0 dB");
+    else std::snprintf(number, sizeof number, std::fabs(db) >= 9.95 ? "%+.0f" : "%+.1f", db);
+    const float w = gFont->CalcTextSizeA(nameSize, FLT_MAX, 0.0f, number).x;
+    dl->AddText(gFont, nameSize, ImVec2(x + (colW - w) * 0.5f, faderTop + faderH + S(2)), fade(kInk), number);
+    ImGui::PopID();
+  }
+
+  // The picked strip's cuts.
+  const float cutY = wide ? top : tabsY - gap - cutH;
+  for (int k = 0; k < 2; k++) {
+    const bool high = k == 1;
+    const session::MidiTarget target = high ? session::MidiTarget::StemHighCut : session::MidiTarget::StemLowCut;
+    const float x = wide ? headRight + gap + (float)k * (cutW + gap) : left + (float)k * (cutW + gap);
+    ImGui::PushID(31000 + k);
+    int v = (int)std::lround(stemPlace(index, target, stemPick_) * 1000.0);
+    slot(ImVec2(x, cutY), ImVec2(cutW, wide ? headH : cutH));
+    if (ImGui::SliderInt("##cut", &v, 0, 1000, "")) stemPut(index, target, stemPick_, v / 1000.0);
+    endSlot();
+    if (twice()) stemPut(index, target, stemPick_, high ? 1.0 : 0.0);
+    keep(high ? MixControl::StemHigh : MixControl::StemLow, 0);
+    const session::StemFader f = perform_.stemFader(index, stemPick_);
+    const bool named = cutW > S(130);
+    const std::string value = (named ? std::string() : std::string(high ? "HC " : "LC ")) + cutText(high ? f.highCutHz : f.lowCutHz);
+    drawFader(dl, (float)stemPlace(index, target, stemPick_), high ? 1.0f : 0.0f, high ? "HIGH CUT" : "LOW CUT", value.c_str(), named);
+    ImGui::PopID();
+  }
+}
+
+// ---- the group editor: which of the song's tracks are in which group ----------------------------------------------------
+
+// What its tracks are called when they share a name, else the first track's name or first sound: a phone has no way to
+// type one here, and "Kick" says more than "Group 3".
+std::string Ui::autoName(int id) const {
+  std::string shared, lead;
+  bool first = true;
+  for (const SongTrack& t : groups_.tracks) {
+    if (groups_.of[t.track] != id) continue;
+    if (first) shared = t.name;
+    else if (t.name != shared) shared.clear();
+    first = false;
+    if (lead.empty()) lead = !t.name.empty() ? t.name : t.sound.substr(0, t.sound.find(','));
+  }
+  if (!shared.empty()) return shared;
+  return lead.empty() ? "Group " + std::to_string(id) : lead;
+}
+
+bool Ui::openGroups(int index) {
+  const session::Clip* clip = perform_.set().clip(index);
+  if (!clip || !clip->fromSong()) return false;
+  setMapping(false);
+  finger(0, Touch::Cancel, 0.0f, 0.0f);
+  groups_ = Groups();
+  groups_.clip = index;
+  groups_.song = clip->song;
+  std::string why;
+  const bool read = trackReader_(session::resolveSetPath(setFolder_, clip->song), &groups_.tracks, &why);
+  if (!read) groups_.why = why.empty() ? "The song could not be read." : why;
+  // What the clip has now, tracks that are not listed included.
+  for (const session::StemGroup& g : clip->stemGroups)
+    for (int t = 0; t < session::kMaxTracks; t++)
+      if (g.tracks >> t & 1u) groups_.of[t] = g.id;
+  for (const session::StemGroup& g : clip->stemGroups)
+    if (g.id >= 1 && g.id <= session::kMaxStemGroups && g.name != autoName(g.id)) groups_.names[g.id] = g.name;
+  if (!read) error_ = groups_.why;
+  return read;
+}
+
+void Ui::setTrackGroup(int track, int group) {
+  if (groupsOpen() && track >= 0 && track < session::kMaxTracks) groups_.of[track] = std::min(session::kMaxStemGroups, std::max(0, group));
+}
+
+void Ui::nameGroup(int id, const std::string& name) {
+  if (groupsOpen() && id >= 1 && id <= session::kMaxStemGroups) groups_.names[id] = name.substr(0, 40);
+}
+
+std::vector<session::StemGroup> Ui::editedGroups() const {
+  std::vector<session::StemGroup> out;
+  for (int id = 1; id <= session::kMaxStemGroups; id++) {
+    session::StemGroup g;
+    g.id = id;
+    for (int t = 0; t < session::kMaxTracks; t++)
+      if (groups_.of[t] == id) g.tracks |= 1u << t;
+    if (!g.tracks) continue;
+    g.name = groups_.names[id].empty() ? autoName(id) : groups_.names[id];
+    out.push_back(std::move(g));
+  }
+  return out;
+}
+
+bool Ui::makeStems() {
+  if (!groupsOpen()) return false;
+  std::vector<session::StemGroup> groups = editedGroups();
+  if (groups.empty() || !setClipStems(groups_.clip, std::move(groups))) return false;
+  closeGroups();
+  return true;
+}
+
+bool Ui::clearStems() {
+  if (!groupsOpen() || !setClipStems(groups_.clip, {})) return false;
+  closeGroups();
+  return true;
+}
+
+void Ui::groupsEditor(const ImVec2& origin, float width, float height) {
+  ImDrawList* dl = ImGui::GetWindowDrawList();
+  const session::Clip* clip = perform_.set().clip(groups_.clip);
+  const float gap = S(4), small = tiny(), body = small * 1.12f;
+  makeBox_ = cancelBox_ = clearBox_ = pagesBox_ = Box();
+  for (Box& b : rowBox_) b = Box();
+  for (Box& b : nameBox_) b = Box();
+  const bool low = height < S(480);
+  const bool hasStems = !clip->stemGroups.empty();
+
+  dl->AddRectFilled(origin, ImVec2(origin.x + width, origin.y + S(26)), kInk);
+  dl->AddText(gBold, body, ImVec2(origin.x + S(8), origin.y + (S(26) - body) * 0.5f), kInverse, fit("STEM GROUPS  ·  " + clip->name, gBold, body, width - S(16)).c_str());
+  float top = origin.y + S(26) + gap;
+
+  // From the bottom up: the buttons, what MAKE does, and the names.
+  const float buttonH = S(low ? 32 : 40), bottom = origin.y + height;
+  const std::vector<session::StemGroup> groups = editedGroups();
+  float y = bottom - buttonH;
+  const int buttons = hasStems ? 3 : 2;
+  const float bw = std::min(S(140), (width - (float)(buttons - 1) * gap) / (float)buttons);
+  ImGui::BeginDisabled(groups.empty() || !groups_.why.empty());
+  const bool make = cellButton("##make", nullptr, "MAKE", ImVec2(origin.x, y), ImVec2(bw, buttonH), !groups.empty(), kPink, kInk);
+  makeBox_ = rectOf(ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
+  ImGui::EndDisabled();
+  const bool cancel = cellButton("##cancel", nullptr, "CANCEL", ImVec2(origin.x + bw + gap, y), ImVec2(bw, buttonH));
+  cancelBox_ = rectOf(ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
+  bool clear = false;
+  if (hasStems) {
+    clear = cellButton("##clearstems", nullptr, "CLEAR", ImVec2(origin.x + width - bw, y), ImVec2(bw, buttonH));
+    clearBox_ = rectOf(ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
+  }
+  char say[200];
+  const int renders = (int)groups.size();
+  std::snprintf(say, sizeof say, renders ? "MAKE renders the song %d more time%s, once per group.%s" : "Put a track in a group. MAKE renders the song once more per group.",
+                renders, renders == 1 ? "" : "s", hasStems ? " CLEAR goes back to the plain clip." : "");
+  const float sayH = gFont->CalcTextSizeA(small, FLT_MAX, width, say).y;
+  y -= sayH + gap;
+  dl->AddText(gFont, small, ImVec2(origin.x, y), kInk, say, nullptr, width);
+
+  const int across = width > S(600) ? 4 : 2;
+  const float nameH = S(low ? 26 : 32);
+  if (!groups.empty()) {
+    y -= (float)((renders + across - 1) / across) * (nameH + gap) + gap;
+    const float w = (width - (float)(across - 1) * gap) / (float)across, numberW = S(18);
+    for (int i = 0; i < renders; i++) {
+      const int id = groups[(size_t)i].id;
+      const ImVec2 at(origin.x + (float)(i % across) * (w + gap), y + gap + (float)(i / across) * (nameH + gap));
+      dl->AddText(gBold, body, ImVec2(at.x + S(4), at.y + (nameH - body) * 0.5f), kInk, std::to_string(id).c_str());
+      char typed[41];
+      std::snprintf(typed, sizeof typed, "%s", groups_.names[id].c_str());
+      ImGui::PushID(32000 + id);
+      slot(ImVec2(at.x + numberW, at.y), ImVec2(w - numberW, nameH));
+      if (ImGui::InputTextWithHint("##gname", autoName(id).c_str(), typed, sizeof typed)) groups_.names[id] = typed;
+      endSlot();
+      nameBox_[id] = rectOf(ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
+      ImGui::PopID();
+    }
+  }
+
+  // The tracks, a page at a time.
+  const float roomBottom = y - gap;
+  if (!groups_.why.empty()) {
+    dl->AddText(gFont, small, ImVec2(origin.x, top), kPink, groups_.why.c_str(), nullptr, width);
+  } else if (groups_.tracks.empty()) {
+    dl->AddText(gFont, small, ImVec2(origin.x, top), kMuted, "No track of this song has a note.");
+  } else {
+    const float rowH = S(low ? 32 : 40), pagerH = S(26);
+    const int columns = width > S(700) ? 2 : 1;
+    const int total = (int)groups_.tracks.size();
+    int rows = std::max(1, (int)((roomBottom - top + gap) / (rowH + gap)));
+    if (rows * columns < total) rows = std::max(1, (int)((roomBottom - top - pagerH) / (rowH + gap)));
+    else rows = (total + columns - 1) / columns;   // all of them fit: the columns are filled evenly
+    const int per = rows * columns, pages = (total + per - 1) / per;
+    groups_.page = std::min(groups_.page, pages - 1);
+    const float colW = (width - (float)(columns - 1) * gap) / (float)columns, groupW = S(72);
+    for (int i = groups_.page * per; i < std::min(total, (groups_.page + 1) * per); i++) {
+      const SongTrack& t = groups_.tracks[(size_t)i];
+      const int k = i - groups_.page * per;
+      const ImVec2 at(origin.x + (float)(k / rows) * (colW + gap), top + (float)(k % rows) * (rowH + gap));
+      const ImVec2 end(at.x + colW, at.y + rowH);
+      int& of = groups_.of[t.track];
+      // A tap goes on to the next group, a drag to the side goes through them, the right button goes back.
+      ImGui::SetCursorScreenPos(at);
+      ImGui::PushID(33000 + t.track);
+      const bool pressed = ImGui::InvisibleButton("##track", ImVec2(colW, rowH));
+      rowBox_[t.track] = rectOf(at, end);
+      if (ImGui::IsItemActivated()) dragRow_ = t.track, dragFrom0_ = of, dragged_ = false;
+      if (ImGui::IsItemActive() && dragRow_ == t.track) {
+        const float dx = ImGui::GetMouseDragDelta(0, 0.0f).x;
+        if (std::fabs(dx) > S(12)) dragged_ = true;
+        if (dragged_) of = std::min(session::kMaxStemGroups, std::max(0, dragFrom0_ + (int)std::lround(dx / S(20))));
+      }
+      if (pressed && !dragged_) of = (of + 1) % (session::kMaxStemGroups + 1);
+      if (ImGui::IsItemHovered() && ImGui::IsMouseClicked(1)) of = (of + session::kMaxStemGroups) % (session::kMaxStemGroups + 1);
+      ImGui::PopID();
+      dl->AddRectFilled(at, end, kPanel);
+      dl->AddRect(at, end, kInk, 0.0f, 0, S(1));
+      std::string name = t.name.empty() ? "Track " + std::to_string(t.track + 1) : t.name;
+      std::string about = t.name.empty() ? t.sound : "Track " + std::to_string(t.track + 1) + (t.sound.empty() ? "" : "  ·  " + t.sound);
+      float textX = at.x + S(8);
+      float room = colW - groupW - S(14);
+      if (t.bus) {
+        const float chip = gBold->CalcTextSizeA(small, FLT_MAX, 0.0f, "BUS").x + S(8);
+        dl->AddRectFilled(ImVec2(textX, at.y + S(4)), ImVec2(textX + chip, at.y + S(6) + small), kGreen);
+        dl->AddText(gBold, small, ImVec2(textX + S(4), at.y + S(5)), kInverse, "BUS");
+        textX += chip + S(6);
+        room -= chip + S(6);
+      }
+      dl->AddText(gBold, body, ImVec2(textX, about.empty() && !t.bus ? at.y + (rowH - body) * 0.5f : at.y + S(5)), kInk, fit(name, gBold, body, room).c_str());
+      if (!about.empty()) dl->AddText(gFont, small * 0.9f, ImVec2(at.x + S(8), end.y - S(3) - small * 0.9f), kMuted, fit(about, gFont, small * 0.9f, colW - groupW - S(14)).c_str());
+      const std::string group = of ? "< " + std::to_string(of) + " >" : "< REST >";
+      drawCell(dl, ImVec2(end.x - groupW, at.y), end, nullptr, group.c_str(), of ? kInk : kPanel2, of ? kInverse : kInk);
+    }
+    if (pages > 1) {
+      char page[40];
+      std::snprintf(page, sizeof page, "TRACKS %d / %d  >", groups_.page + 1, pages);
+      const float py = top + (float)rows * (rowH + gap);
+      if (cellButton("##trackpage", nullptr, page, ImVec2(origin.x, py), ImVec2(std::min(width, S(200)), pagerH))) groups_.page = (groups_.page + 1) % pages;
+      pagesBox_ = rectOf(ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
+    }
+  }
+
+  if (make) makeStems();
+  else if (clear) clearStems();
+  else if (cancel) closeGroups();
 }
 
 // ---- the clip panel: the pad picked last, its file and how it launches (decision 26: the stored file is re-checked
@@ -2247,8 +2849,8 @@ Ui::CellBox Ui::cellBox(int track, int scene) const {
 
 void Ui::pressTab(int tab) {
   // The FX tab has two pages: a press opens the one it had last, another press the other.
-  if (tab == 2 && mixPage_ >= 2) fxPage_ = mixPage_ == 2 ? 3 : 2;
-  mixPage_ = tab == 2 ? fxPage_ : tab;
+  if (tab == 2 && (mixPage_ == 2 || mixPage_ == 3)) fxPage_ = mixPage_ == 2 ? 3 : 2;
+  mixPage_ = tab == 3 ? 4 : tab == 2 ? fxPage_ : tab;
 }
 
 void Ui::setCueing(bool on) {
@@ -2350,6 +2952,13 @@ void Ui::slide(const Finger& f, float x, float y) {
       mix.setFilter(f.track, std::abs(v) < 60 ? 0 : v);
       break;
     }
+    case MixControl::StemLevel: {
+      const int v = notched((int)std::lround(up * 255.0), session::MixerState::kUnityVolume, 4);
+      stemPut(f.clip, session::MidiTarget::StemLevel, f.track, v / 255.0);
+      break;
+    }
+    case MixControl::StemLow: stemPut(f.clip, session::MidiTarget::StemLowCut, stemPick_, across); break;
+    case MixControl::StemHigh: stemPut(f.clip, session::MidiTarget::StemHighCut, stemPick_, across); break;
     default: break;
   }
 }
@@ -2385,7 +2994,7 @@ void Ui::finger(int id, Touch what, float x, float y) {
 
   // Down. Something open over the grid (a menu) keeps the grid from every finger, as it does from the first.
   if (mapping_) return (void)pickAt(x, y);
-  if (editing_ || ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel)) return;
+  if (editing_ || groupsOpen() || ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel)) return;
   const ImVec2 at(x, y);
   const session::Set& set = perform_.set();
   f->id = id;   // held even over nothing, so its Up finds it
@@ -2422,15 +3031,44 @@ void Ui::finger(int id, Touch what, float x, float y) {
   for (int s = 0; s < gridScenes_; s++) {
     if (targetBox(session::MidiTarget::Scene, 0, s).contains(at)) return (void)perform_.launchScene(s);
   }
-  for (int i = 0; i < 3; i++)
+  for (int i = 0; i < 4; i++)
     if (mixBox(i, MixControl::Page).contains(at)) return pressTab(i);
+  for (int id = 0; id < session::kStemIds; id++) {
+    if (mixBox(id, MixControl::StemName).contains(at)) {
+      stemPick_ = id;
+      return;
+    }
+    for (MixControl c : {MixControl::StemLevel, MixControl::StemLow, MixControl::StemHigh}) {
+      if (!mixBox(id, c).contains(at)) continue;
+      f->track = id;
+      f->clip = stemClip();
+      f->slider = true;
+      f->control = c;
+      slide(*f, x, y);
+      return;
+    }
+  }
   if (cueBox_.contains(at)) setCueing(!cueing_);
+}
+
+Ui::Box Ui::stemBox(StemSpot which, int index) const {
+  switch (which) {
+    case StemSpot::Groups: return groupsBox_;
+    case StemSpot::Make: return groupsOpen() ? makeBox_ : Box();
+    case StemSpot::Cancel: return groupsOpen() ? cancelBox_ : Box();
+    case StemSpot::Clear: return groupsOpen() ? clearBox_ : Box();
+    case StemSpot::Pages: return groupsOpen() ? pagesBox_ : Box();
+    case StemSpot::TrackRow: return groupsOpen() && index >= 0 && index < session::kMaxTracks ? rowBox_[index] : Box();
+    case StemSpot::Name: return groupsOpen() && index >= 0 && index <= session::kMaxStemGroups ? nameBox_[index] : Box();
+  }
+  return Box();
 }
 
 Ui::Box Ui::mixBox(int track, MixControl which) const {
   // The crossfader and its curve are the band's own: one box each, kept in the first column.
   const int column = which == MixControl::Crossfader || which == MixControl::Curve ? 0 : track;
-  if (column < 0 || column >= (which == MixControl::Page ? 3 : gridTracks_) || column >= session::kMaxTracks) return Box();
+  const int columns = which == MixControl::Page ? 4 : which >= MixControl::StemLevel ? session::kStemIds : gridTracks_;
+  if (column < 0 || column >= columns || column >= session::kMaxTracks) return Box();
   return mixBox_[(int)which][(size_t)column];
 }
 
@@ -2454,8 +3092,6 @@ constexpr MixSpot kMixSpots[] = {
     {Ui::MixControl::Low, MidiTarget::Low},       {Ui::MixControl::Mid, MidiTarget::Mid},
     {Ui::MixControl::High, MidiTarget::High},     {Ui::MixControl::Filter, MidiTarget::Filter},
     {Ui::MixControl::Delay, MidiTarget::Delay},   {Ui::MixControl::Reverb, MidiTarget::Reverb}};
-
-int notched(int v, int mark, int by) { return std::abs(v - mark) <= by ? mark : v; }
 
 }  // namespace
 
@@ -2577,6 +3213,7 @@ void Ui::midiMessage(const session::MidiMessage& m) {
     return;
   }
   mapper_.follow(perform_.set().midi);
+  noteStems();
   std::vector<MidiAction> out;
   mapper_.handle(m, [this](const MidiBinding& b) { return faderNow(b); }, &out);
   for (const MidiAction& a : out) act(a);
@@ -2595,6 +3232,10 @@ double Ui::faderNow(const MidiBinding& b) const {
     case MidiTarget::Filter: return (mix.filter(b.track) + 1000) / 2000.0;
     case MidiTarget::Delay: return mix.send(b.track, 0) / 255.0;
     case MidiTarget::Reverb: return mix.send(b.track, 1) / 255.0;
+    case MidiTarget::StemLevel: case MidiTarget::StemLowCut: case MidiTarget::StemHighCut: {
+      const int clip = stemTarget(b.track);
+      return hasGroup(clip, b.index) ? stemPlace(clip, b.target, b.index) : -1.0;
+    }
     default: return -1.0;
   }
 }
@@ -2618,6 +3259,13 @@ void Ui::setFader(const MidiBinding& b, double value) {
     }
     case MidiTarget::Delay: return mix.setSend(b.track, 0, v);
     case MidiTarget::Reverb: return mix.setSend(b.track, 1, v);
+    case MidiTarget::StemLevel: case MidiTarget::StemLowCut: case MidiTarget::StemHighCut: {
+      const int clip = stemTarget(b.track);
+      if (!hasGroup(clip, b.index)) return;
+      // 0 dB has a little width for a knob too.
+      if (b.target == MidiTarget::StemLevel) value = notched(v, session::MixerState::kUnityVolume, 1) == session::MixerState::kUnityVolume ? session::MixerState::kUnityVolume / 255.0 : value;
+      return stemPut(clip, b.target, b.index, value);
+    }
     default: return;
   }
 }
@@ -2727,6 +3375,12 @@ Ui::Box Ui::targetBox(MidiTarget target, int track, int index) const {
     case MidiTarget::NudgeDown: return nudgeBox_[0];
     case MidiTarget::NudgeUp: return nudgeBox_[1];
     case MidiTarget::Cue: return cueBox_;
+    case MidiTarget::StemLevel: case MidiTarget::StemLowCut: case MidiTarget::StemHighCut: {
+      // Only for the track the page is about; a cut only for the picked strip.
+      if (track != (selectedTrack_ >= 0 && selectedTrack_ < gridTracks_ ? selectedTrack_ : 0)) return Box();
+      if (target == MidiTarget::StemLevel) return mixBox(index, MixControl::StemLevel);
+      return index == stemPick_ ? mixBox(0, target == MidiTarget::StemLowCut ? MixControl::StemLow : MixControl::StemHigh) : Box();
+    }
     default: break;
   }
   for (const MixSpot& spot : kMixSpots)
@@ -2737,7 +3391,12 @@ Ui::Box Ui::targetBox(MidiTarget target, int track, int index) const {
 bool Ui::pickAt(float x, float y) {
   const ImVec2 at(x, y);
   MidiBinding found;
-  for (int i = 0; i < 3; i++)
+  for (int id = 0; id < session::kStemIds; id++)
+    if (mixBox(id, MixControl::StemName).contains(at)) {   // ... and to a strip's cuts
+      stemPick_ = id;
+      return true;
+    }
+  for (int i = 0; i < 4; i++)
     if (mixBox(i, MixControl::Page).contains(at)) {   // the way to the controls on the other pages
       pressTab(i);
       return true;
@@ -2754,7 +3413,8 @@ bool Ui::targetAt(float x, float y, MidiBinding* out) const {
   for (int t = 0; t < (int)MidiTarget::Count; t++) {
     const MidiTarget target = (MidiTarget)t;
     const int tracks = midiTargetHasTrack(target) ? gridTracks_ : 1;
-    const int indexes = target == MidiTarget::Repeat ? 4 : midiTargetHasIndex(target) ? gridScenes_ : 1;
+    const bool stem = target == MidiTarget::StemLevel || target == MidiTarget::StemLowCut || target == MidiTarget::StemHighCut;
+    const int indexes = target == MidiTarget::Repeat ? 4 : stem ? session::kStemIds : midiTargetHasIndex(target) ? gridScenes_ : 1;
     for (int track = 0; track < tracks; track++)
       for (int index = 0; index < indexes; index++) {
         if (!targetBox(target, track, index).contains(at)) continue;
@@ -2773,6 +3433,9 @@ double Ui::shownValue(const MidiBinding& b) const {
   switch (b.target) {
     case MidiTarget::Volume: return 20.0 * std::log10(std::max(1e-3, session::MixerState::faderGain((int)std::lround(now * 255.0))));
     case MidiTarget::Pan: case MidiTarget::Filter: return now * 200.0 - 100.0;
+    case MidiTarget::StemLevel: return 20.0 * std::log10(std::max(1e-3, (double)perform_.stemFader(stemTarget(b.track), b.index).level));
+    case MidiTarget::StemLowCut: return perform_.stemFader(stemTarget(b.track), b.index).lowCutHz;
+    case MidiTarget::StemHighCut: return perform_.stemFader(stemTarget(b.track), b.index).highCutHz;
     default: return now * 100.0;
   }
 }
@@ -2784,6 +3447,15 @@ bool Ui::typeValue(const MidiBinding& b, const std::string& text) {
   char* end = nullptr;
   const double v = std::strtod(plain.c_str(), &end);
   if (end == plain.c_str() || !std::isfinite(v)) return false;
+  if (b.target == MidiTarget::StemLevel || b.target == MidiTarget::StemLowCut || b.target == MidiTarget::StemHighCut) {
+    // As typed: dB up to +6, or Hz with 0 for off.
+    const int clip = stemTarget(b.track);
+    session::StemFader f = perform_.stemFader(clip, b.index);
+    if (b.target == MidiTarget::StemLevel) f.level = v <= -60.0 ? 0.0 : std::pow(10.0, std::min(6.0, v) / 20.0);
+    else (b.target == MidiTarget::StemLowCut ? f.lowCutHz : f.highCutHz) = v > 0.0 ? std::min(kCutHigh, std::max(kCutLow, v)) : 0.0;
+    perform_.setStemFader(clip, b.index, f);
+    return true;
+  }
   double to = v / 100.0;
   if (b.target == MidiTarget::Pan || b.target == MidiTarget::Filter) to = (v + 100.0) / 200.0;
   if (b.target == MidiTarget::Volume) {   // the fader's place whose gain is nearest
@@ -2806,7 +3478,8 @@ bool Ui::resetValue(const MidiBinding& b) {
     case MidiTarget::Volume: to = session::MixerState::kUnityVolume / 255.0; break;
     case MidiTarget::Pan: to = session::MixerState::kCentrePan / 255.0; break;
     case MidiTarget::Filter: case MidiTarget::Crossfader: to = 0.5; break;
-    case MidiTarget::Low: case MidiTarget::Mid: case MidiTarget::High: to = 1.0; break;
+    case MidiTarget::Low: case MidiTarget::Mid: case MidiTarget::High: case MidiTarget::StemHighCut: to = 1.0; break;
+    case MidiTarget::StemLevel: to = session::MixerState::kUnityVolume / 255.0; break;
     default: break;
   }
   setFader(b, to);
@@ -2845,7 +3518,9 @@ void Ui::controlMenu() {
       ImGui::CloseCurrentPopup();
     }
     ImGui::SameLine();
-    ImGui::TextUnformatted(b.target == MidiTarget::Volume ? "dB" : b.target == MidiTarget::Pan || b.target == MidiTarget::Filter ? "-100..100" : "%");
+    ImGui::TextUnformatted(b.target == MidiTarget::Volume || b.target == MidiTarget::StemLevel ? "dB"
+                           : b.target == MidiTarget::Pan || b.target == MidiTarget::Filter     ? "-100..100"
+                           : b.target == MidiTarget::StemLowCut || b.target == MidiTarget::StemHighCut ? "Hz, 0 off" : "%");
     if (ImGui::Button("RESET", size)) {
       resetValue(b);
       ImGui::CloseCurrentPopup();
@@ -2873,13 +3548,20 @@ void Ui::controlMenu() {
 std::string Ui::targetText(const MidiBinding& b) const {
   static const char* const kNames[(int)MidiTarget::Count] = {
       "PAD", "SCENE", "STOP", "VOLUME", "PAN", "MUTE", "SOLO", "LOW", "MID", "HIGH", "FILTER", "DELAY", "REVERB", "REPEAT",
-      "CROSSFADER", "PLAY / STOP", "TAP", "SLOWER", "FASTER", "CUE"};
+      "CROSSFADER", "PLAY / STOP", "TAP", "SLOWER", "FASTER", "CUE", "STEM LEVEL", "STEM LOW CUT", "STEM HIGH CUT"};
   const session::Set& set = perform_.set();
   std::string text = kNames[(int)b.target];
   if (b.target == MidiTarget::Repeat) text += std::string(" ") + kRepeatNames[b.index];
   if (midiTargetHasTrack(b.target) && b.track < set.trackCount()) text += "  " + set.tracks[(size_t)b.track].name;
   if ((b.target == MidiTarget::Pad || b.target == MidiTarget::Scene) && b.index < set.sceneCount())
     text += (b.target == MidiTarget::Pad ? " / " : "  ") + set.scenes[(size_t)b.index].name;
+  if (b.target == MidiTarget::StemLevel || b.target == MidiTarget::StemLowCut || b.target == MidiTarget::StemHighCut) {
+    std::string group = b.index ? "Group " + std::to_string(b.index) : std::string("REST");
+    if (const session::Clip* clip = set.clip(stemTarget(b.track)))
+      for (const session::StemGroup& g : clip->stemGroups)
+        if (g.id == b.index && !g.name.empty()) group = g.name;
+    text += " / " + group;
+  }
   return text;
 }
 

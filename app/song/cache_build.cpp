@@ -3,6 +3,7 @@
 
 #include "cache.h"
 #include "songfile.h"
+#include "stemrender.h"
 
 namespace tp {
 namespace {
@@ -39,8 +40,22 @@ bool buildSong(const std::string& bytes, const RenderOptions& options, const std
   return true;
 }
 
+bool buildStems(const std::string& bytes, const RenderOptions& options, const std::vector<session::StemGroup>& groups,
+                const std::string& plainWav, const std::string& prefix, const std::function<void(double)>& progress,
+                const std::atomic<bool>* cancel, std::vector<session::StemLayer>* layers, std::string* error) {
+  SongFile file;
+  if (!readSong(bytes, &file, error)) return false;
+  StemResult r = renderStems(file, options, groups, plainWav, prefix, progress, cancel);
+  if (!r.ok) {
+    *error = r.error;
+    return false;
+  }
+  *layers = std::move(r.layers);
+  return true;
+}
+
 }  // namespace
 
-SongRenderer::SongRenderer(std::string folder) : SongRenderer(std::move(folder), buildSong) {}
+SongRenderer::SongRenderer(std::string folder) : SongRenderer(std::move(folder), buildSong, buildStems) {}
 
 }  // namespace tp

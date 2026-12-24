@@ -1,7 +1,7 @@
 // A developer tool, not part of the app: builds the app's window headlessly and writes it to a PPM image, so the
 // layout and the text can be looked at on a machine with no display (CI, a Linux box, the agent that wrote it).
 //
-//   thunder_perform_shot --out shot.ppm [--playing] [--seconds N] [--set FILE.tpset]
+//   thunder_perform_shot --out shot.ppm [--playing] [--seconds N] [--set FILE.tpset] [--stems SONG [--groups]]
 //
 // `--set` opens a .tpset instead of the starter set; its folder is what the set's stored audio paths are relative to.
 //
@@ -150,6 +150,8 @@ int main(int argc, char** argv) {
   bool asked = false;
   int page = 0;   // the mixer band on its EQ page (1) or its FX page (2)
   std::string import;
+  std::string stems;     // a song put on the first pad with eight groups, on the STEMS page; nothing is rendered
+  bool groups = false;   // ... and its group editor
   double seconds = 0.6;
   int width = 1280, height = 800;
   for (int i = 1; i < argc; i++) {
@@ -166,6 +168,8 @@ int main(int argc, char** argv) {
     else if (a == "--whole") whole = true;   // with --import: waits until a song is rendered
     else if (a == "--midi") midi = true;   // MIDI on, with a few things mapped and one picked
     else if (a == "--warp" && i + 1 < argc) zoom = std::atof(argv[++i]);   // with --import: warped, and the wave this much closer
+    else if (a == "--stems" && i + 1 < argc) stems = argv[++i];
+    else if (a == "--groups") groups = true;
     else if (a == "--import" && i + 1 < argc) import = argv[++i];   // into the second scene's first pad, with EDIT on
     else if (a == "--seconds" && i + 1 < argc) seconds = std::atof(argv[++i]);
     else if (a == "--size" && i + 2 < argc) { width = std::atoi(argv[++i]); height = std::atoi(argv[++i]); }
@@ -212,6 +216,26 @@ int main(int argc, char** argv) {
   }
   ui.showSet(setPanel);
   ui.setMixPage(page);
+  if (!stems.empty()) {
+    ui.edit([&](tp::session::Set* s, std::string*) {
+      tp::session::Clip clip;
+      clip.name = "ELECTRO";
+      clip.song = stems;
+      static const char* const kNames[8] = {"Drums", "Bass", "Group 3", "Percussion and noises", "Keys", "Lead", "Pads", "Vocals"};
+      std::vector<tp::session::StemGroup> list;
+      for (int id = 1; id <= 8; id++) list.push_back({kNames[id - 1], id, tp::session::StemGroup::Kind::Tracks, 1u << (id - 1)});
+      clip.setStemGroups(std::move(list));
+      clip.faders[2] = {0.4, 0.0, 0.0};
+      clip.faders[3] = {0.0, 0.0, 0.0};
+      clip.faders[1] = {1.4, 180.0, 0.0};
+      s->setCell(0, 0, tp::session::Cell());
+      s->addClip(0, 0, clip);
+      return true;
+    }, "shot");
+    ui.select(0, 0);
+    ui.setMixPage(4);
+    if (groups) ui.openGroups(ui.perform().set().clipAt(0, 0));
+  }
   ui.setCueing(cue);
   ui.start();
   if (midi) {

@@ -22,7 +22,8 @@ constexpr double kKeep = 0.035;     // a fader this near to where its knob left 
 
 const char* const kTargetNames[(int)MidiTarget::Count] = {
     "pad", "scene", "stop", "volume", "pan", "mute", "solo", "low", "mid", "high", "filter", "delay", "reverb", "repeat",
-    "crossfader", "play", "tap", "nudgeDown", "nudgeUp", "cue"};
+    "crossfader", "play", "tap", "nudgeDown", "nudgeUp", "cue",
+    "stemLevel", "stemLowCut", "stemHighCut"};
 const char* const kSourceNames[3] = {"note", "cc", "bend"};
 const char* const kModeNames[7] = {"pickup", "jump", "rel1", "rel2", "rel3", "hold", "toggle"};
 
@@ -37,7 +38,7 @@ bool latches(MidiTarget t) {
 // Where a button takes a fader: an EQ band and a volume go out, everything else comes all the way in.
 double buttonValue(const MidiBinding& b) {
   const bool cut = b.target == MidiTarget::Low || b.target == MidiTarget::Mid || b.target == MidiTarget::High ||
-                   b.target == MidiTarget::Volume;
+                   b.target == MidiTarget::Volume || b.target == MidiTarget::StemLevel || b.target == MidiTarget::StemHighCut;
   return cut ? b.low : b.high;
 }
 
@@ -112,7 +113,8 @@ const char* midiModeName(MidiMode m) { return kModeNames[(int)m]; }
 bool midiTargetIsFader(MidiTarget t) {
   switch (t) {
     case MidiTarget::Volume: case MidiTarget::Pan: case MidiTarget::Low: case MidiTarget::Mid: case MidiTarget::High:
-    case MidiTarget::Filter: case MidiTarget::Delay: case MidiTarget::Reverb: case MidiTarget::Crossfader: return true;
+    case MidiTarget::Filter: case MidiTarget::Delay: case MidiTarget::Reverb: case MidiTarget::Crossfader:
+    case MidiTarget::StemLevel: case MidiTarget::StemLowCut: case MidiTarget::StemHighCut: return true;
     default: return false;
   }
 }
@@ -125,12 +127,20 @@ bool midiTargetHasTrack(MidiTarget t) {
   }
 }
 
-bool midiTargetHasIndex(MidiTarget t) { return t == MidiTarget::Pad || t == MidiTarget::Scene || t == MidiTarget::Repeat; }
+namespace {
+bool isStemTarget(MidiTarget t) { return t == MidiTarget::StemLevel || t == MidiTarget::StemLowCut || t == MidiTarget::StemHighCut; }
+}  // namespace
+
+bool midiTargetHasIndex(MidiTarget t) {
+  return t == MidiTarget::Pad || t == MidiTarget::Scene || t == MidiTarget::Repeat || isStemTarget(t);
+}
 
 bool MidiBinding::valid() const {
   if ((int)target < 0 || target >= MidiTarget::Count || channel < 0 || channel > 15 || number < 0 || number > 127) return false;
   if (track < 0 || track >= kMaxTracks || (!midiTargetHasTrack(target) && track != 0)) return false;
-  const int indexes = target == MidiTarget::Repeat ? 4 : midiTargetHasIndex(target) ? kMaxScenes : 1;
+  const int indexes = target == MidiTarget::Repeat ? 4 : isStemTarget(target) ? kStemIds
+                      : midiTargetHasIndex(target)   ? kMaxScenes
+                                                     : 1;
   if (index < 0 || index >= indexes) return false;
   if (!(low >= 0.0 && low <= 1.0 && high >= 0.0 && high <= 1.0)) return false;   // a NaN is not
   if (source == MidiSource::Control && number >= kChannelMode) return false;

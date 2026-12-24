@@ -342,6 +342,104 @@ void testPrune() {
   fake.release = true;
   check(finished(r, making).status == SongStatus::Ready, "pruning does not disturb the render under way");
 }
+// ---- Stems: the files and the queue, with a stand-in for the render --------------------------------------------------
+
+// A 16-bit stereo WAV of the stand-in's four frames.
+std::string tinyLayer() {
+  std::string out = tinyWav(48000).substr(0, 44);
+  out[4] = 36 + 16;
+  out[20] = 1;
+  out[32] = 4;
+  out[34] = 16;
+  out[40] = 16;
+  out.append(16, '\0');
+  return out;
+}
+
+// The song's text says what happens: "stemfail" writes one layer and fails, "stemwait" one and waits to be cancelled.
+tp::StemBuild fakeStems(std::atomic<int>* builds) {
+  return [builds](const std::string& bytes, const tp::RenderOptions&, const std::vector<tp::session::StemGroup>& groups,
+                  const std::string&, const std::string& prefix, const std::function<void(double)>& progress,
+                  const std::atomic<bool>* cancel, std::vector<tp::session::StemLayer>* layers, std::string* error) {
+    (*builds)++;
+    progress(0.5);
+    for (size_t i = 0; i <= groups.size(); i++) {
+      tp::session::StemLayer l;
+      l.id = i < groups.size() ? groups[i].id : 0;
+      writeAll(prefix + (l.id ? ".s" + std::to_string(l.id) : std::string(".rest")) + ".wav", tinyLayer());
+      layers->push_back(l);
+      if (bytes == "stemfail") {
+        *error = "No stems.";
+        return false;
+      }
+      while (bytes == "stemwait" && !cancel->load()) pause();
+      if (cancel->load()) return false;
+    }
+    return true;
+  };
+}
+
+size_t countFiles(const std::string& folder) {
+  size_t n = 0;
+  for (const auto& e : fs::directory_iterator(folder)) n += e.is_regular_file() ? 1 : 0;
+  return n;
+}
+
+void testStems() {
+  const std::string cache = folder("stems");
+  Fake fake;
+  std::atomic<int> builds{0};
+  tp::SongRenderer r(cache, fake.build(), fakeStems(&builds));
+  tp::session::StemGroup g;
+  g.tracks = 1;
+  const std::vector<tp::session::StemGroup> groups = {g};
+  const tp::RenderOptions o;
+
+  const tp::SongState a = finished(r, r.requestStemsBytes("song", o, groups));
+  check(a.status == SongStatus::Ready && a.plainReady && a.layers.size() == 2, "stems made: " + a.message);
+  check(a.key == tp::songKey("song", o) && a.stemKey == tp::stemsKey(a.key, groups), "their keys");
+  check(countFiles(cache) == 5, "the plain pair, two layers and a sidecar: " + std::to_string(countFiles(cache)));
+  const tp::SongState again = finished(r, r.requestStemsBytes("song", o, groups));
+  check(again.status == SongStatus::Ready && builds == 1 && fake.renders == 1, "the second time is a file read");
+
+  // A half set is a miss, is made again, and prune clears one away.
+  std::vector<tp::session::StemLayer> layers;
+  fs::resize_file(a.layers[0].file, 50);
+  check(!tp::findStems(cache, a.stemKey, &layers), "a short layer is a miss");
+  check(finished(r, r.requestStemsBytes("song", o, groups)).status == SongStatus::Ready && builds == 2, "made again");
+  fs::remove(fs::path(cache) / (a.stemKey + ".stems.json"));
+  check(!tp::findStems(cache, a.stemKey, &layers), "without its sidecar nothing is there");
+
+  const tp::SongState bad = finished(r, r.requestStemsBytes("stemfail", o, groups));
+  check(bad.status == SongStatus::Failed && bad.plainReady && bad.message == "No stems.", "a failure, after the plain one");
+  const auto waiting = r.requestStemsBytes("stemwait", o, groups);
+  check(until([&] { return r.state(waiting).plainReady && builds == 4; }), "the plain render is there first");
+  check(r.state(waiting).status == SongStatus::Rendering, "while the stems are not");
+  r.cancel(waiting);
+  r.forget(waiting);
+  finished(r, r.requestBytes("after", o));
+  for (const std::string& name : {std::string("stemfail"), std::string("stemwait")}) {
+    const std::string key = tp::stemsKey(tp::songKey(name, o), groups);
+    for (const auto& e : fs::directory_iterator(cache))
+      check(e.path().filename().string().rfind(key, 0) != 0, name + " leaves no half set: " + e.path().string());
+  }
+
+  // Prune: an orphaned half set goes, the kept one stays whole, and nothing is left for nothing kept.
+  writeAll(fs::path(cache) / (std::string(32, 'a') + ".s1.wav"), "x");
+  writeAll(fs::path(cache) / (std::string(32, 'b') + ".new.pass0.wav"), "x");
+  const tp::SongState kept = finished(r, r.requestStemsBytes("kept", o, groups));
+  tp::SongRenderer other(cache, fake.build());   // nothing Ready: only what is named is kept
+  other.prune(1ull << 30, {});
+  check(!fs::exists(fs::path(cache) / (std::string(32, 'a') + ".s1.wav")) &&
+            !fs::exists(fs::path(cache) / (std::string(32, 'b') + ".new.pass0.wav")),
+        "half sets are cleared away");
+  check(tp::findStems(cache, kept.stemKey, &layers), "a whole set within the size stays");
+  other.prune(0, {kept.key, kept.stemKey});
+  check(tp::findStems(cache, kept.stemKey, &layers) && countFiles(cache) == 5, "only the kept ones");
+  other.prune(0, {});
+  check(countFiles(cache) == 0, "then none");
+}
+
 
 #ifndef TP_CACHE_NO_ENGINE
 // ---- The engine -----------------------------------------------------------------------------------------------------
@@ -383,6 +481,7 @@ int main() {
   testCancelAndTwins();
   testDestructor();
   testPrune();
+  testStems();
 #ifndef TP_CACHE_NO_ENGINE
   testRealSong();
 #endif
