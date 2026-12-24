@@ -83,4 +83,20 @@ bool measureSong(const thunder::Song& song, uint32_t seed, double maxSeconds, co
   return !cancelled(cancel);
 }
 
+void forEachNote(const thunder::Song& song, uint32_t seed, double maxSeconds, const std::function<void()>& check,
+                 const std::function<void(const thunder::SeqEvent&)>& note) {
+  thunder::SeqOpts opts = seqOpts(song, seed, true);
+  opts.wake = false;   // exactly render_api.cpp's
+  thunder::SeqVars vars = pageVars();
+  thunder::Seq seq(song, vars, thunder::SeqMode::Song, opts);
+  std::unique_ptr<thunder::SeqEvent[]> events{new thunder::SeqEvent[thunder::kSeqStepEvents]};
+  auto step = std::make_unique<thunder::SeqStep>();
+  for (int64_t steps = 0; seq.alive() && seq.time() <= maxSeconds && steps < kMaxSteps; steps++) {
+    const int n = seq.step(events.get(), thunder::kSeqStepEvents, step.get());
+    for (int i = 0; i < n; i++)
+      if (events[static_cast<size_t>(i)].type == thunder::SEV_NOTE) note(events[static_cast<size_t>(i)]);
+    if ((steps & 255) == 0) check();
+  }
+}
+
 }  // namespace tp

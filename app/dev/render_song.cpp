@@ -1,5 +1,6 @@
 // A developer tool: renders a Thunder Plus project to a WAV and says what the fit check found, how long it took and
 // what came out. `thunder_perform_song in.thunder out.wav [--max=SECONDS] [--font=FILE] [--no-fold]`
+// Without --font it takes the General MIDI font of the engine submodule.
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -7,6 +8,7 @@
 #include <iterator>
 #include <string>
 
+#include "cache.h"
 #include "fit.h"
 #include "render.h"
 #include "songfile.h"
@@ -41,6 +43,7 @@ int main(int argc, char** argv) {
   }
   options.gmFont = reinterpret_cast<const uint8_t*>(font.data());
   options.gmFontBytes = font.size();
+  if (font.empty()) options.gmFontRead = tp::fontFileReader(TP_ENGINE_SOUNDS "/FluidR3Mono_GM.sf3");
 
   std::string bytes, error;
   tp::SongFile file;
@@ -49,7 +52,7 @@ int main(int argc, char** argv) {
     return 1;
   }
   tp::FitOptions fitOptions;
-  fitOptions.gmFont = !font.empty();
+  fitOptions.gmFont = !font.empty() || options.gmFontRead;
   const tp::FitReport fit = tp::checkSong(file, fitOptions);
   for (const tp::FitIssue& issue : fit.issues) std::printf("fit: [%s] %s\n", issue.code.c_str(), issue.text.c_str());
   if (!fit.canRender) return 1;

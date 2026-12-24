@@ -65,7 +65,6 @@ The rolling Android build, from the last green push:
 ## Needs Matt
 
 - **Two engine fixes that would change Thunder Plus** (`ENGINE-PROPOSALS.md`, 1b and 2b): yes or no.
-- **The General MIDI font in the app** (24 MB more): yes or no. Without it, GM instruments in a song are silent.
 - **A song on the Fold:** EDIT, press an empty pad, IMPORT, pick a `.thunder`. How long does it take to reach 100%, and does it loop cleanly?
 - The Fold: **uninstall the old test build once** (its key changed with every build, decision 49), then install the new one and follow `docs/REVIEW-PHASE-0.md`, then press around the grid.
 - GitHub Pages for the old web app can be turned off (repo settings).

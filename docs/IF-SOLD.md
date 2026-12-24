@@ -12,6 +12,7 @@ Do not use (the plan names them): aubio, Rubber Band, Essentia, QM-DSP, BTrack.
 |---|---|---|---|
 | Thunder Plus engine (`thunder-plus/native/core`) | Thunder's own code | yes | The submodule, unchanged. |
 | miniaudio (`io/vendor/miniaudio`) | MIT-0 / public domain | yes | The audio device on all three platforms. |
+| FluidR3Mono General MIDI SoundFont (`thunder-plus/sounds/FluidR3Mono_GM.sf3`) | MIT | yes, with the notice | The sounds of GM instruments in Thunder Plus songs (decision 58). `FluidR3Mono_License.md` is beside it in every build. |
 | stb_vorbis (`native/core/third_party`, fetched at configure) | MIT / public domain | yes | The SoundFont player's decoder; part of the engine. |
 | signalsmith-stretch, signalsmith-linear (`app/session/vendor/signalsmith`) | MIT | yes, with the notice | Keeping the pitch of a clip that follows the tempo. |
 | dr_flac, dr_mp3 (`app/session/vendor`, from mackron/dr_libs) | Public domain or MIT-0 | yes | Clip import of FLAC and MP3. |

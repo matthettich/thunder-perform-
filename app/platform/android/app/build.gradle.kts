@@ -6,6 +6,14 @@ plugins {
 // number is appended so each rolling APK is a distinct version on the device.
 val appVersion = file("../../../VERSION").readText().trim()
 
+// The General MIDI SoundFont and its MIT notice, copied from the engine submodule into the APK's assets/sounds/.
+val gmAssets = layout.buildDirectory.dir("generated/gm-assets").get().asFile
+val copyGmFont = tasks.register<Copy>("copyGmFont") {
+    from(file("../../../../thunder-plus/sounds")) { include("FluidR3Mono_GM.sf3", "FluidR3Mono_License.md") }
+    into(gmAssets.resolve("sounds"))
+}
+tasks.named("preBuild") { dependsOn(copyGmFont) }
+
 android {
     namespace = "app.thunderperform"
     compileSdk = 35
@@ -35,7 +43,7 @@ android {
     }
 
     // One native library, two Java classes (ThunderActivity forwards the document picker's result, decision 29; MidiPorts
-    // opens MIDI devices), no Kotlin and no assets. The classes live at src/main/java, which is where Gradle looks without a source set.
+    // opens MIDI devices), no Kotlin. The classes live at src/main/java, which is where Gradle looks without a source set.
     externalNativeBuild {
         cmake { path = file("src/main/cpp/CMakeLists.txt") }
     }
@@ -46,4 +54,7 @@ android {
     }
 
     packaging { jniLibs { useLegacyPackaging = false } }
+
+    sourceSets.getByName("main").assets.srcDir(gmAssets)
+    androidResources { noCompress += "sf3" }   // stored as it is: it is Vorbis already, and it is read whole
 }

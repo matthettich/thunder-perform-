@@ -290,7 +290,34 @@ void lowerPriority() {
 #endif
 }
 
+// Whether some voice in the file is a SoundFont voice: `"engine":"sf"`. A look at the bytes, so that this library needs
+// no engine; a voice the song never plays counts too, which only costs that song one new render.
+bool hasSoundFontVoice(std::string_view file) {
+  constexpr std::string_view kName = "\"engine\"", kValue = "\"sf\"";
+  const auto skipSpace = [file](size_t at) {
+    while (at < file.size() && (file[at] == ' ' || file[at] == '\t' || file[at] == '\r' || file[at] == '\n')) at++;
+    return at;
+  };
+  for (size_t at = file.find(kName); at != std::string_view::npos; at = file.find(kName, at + 1)) {
+    size_t next = skipSpace(at + kName.size());
+    if (next >= file.size() || file[next] != ':') continue;
+    next = skipSpace(next + 1);
+    if (file.compare(next, kValue.size(), kValue) == 0) return true;
+  }
+  return false;
+}
+
 }  // namespace
+
+FontReader fontFileReader(const std::string& path) {
+  std::error_code ignored;
+  if (path.empty() || !fs::is_regular_file(fs::path(path), ignored)) return nullptr;
+  return [path] {
+    std::string bytes;
+    if (!readWhole(fs::path(path), size_t(64) << 20, &bytes)) bytes.clear();
+    return std::vector<uint8_t>(bytes.begin(), bytes.end());
+  };
+}
 
 std::string songKey(std::string_view fileBytes, const RenderOptions& options) {
   const Digest file = hash128(fileBytes);
@@ -306,7 +333,8 @@ std::string songKey(std::string_view fileBytes, const RenderOptions& options) {
   put(&all, options.seed);
   put(&all, limitBits);
   put(&all, options.foldTail ? 1 : 0);
-  put(&all, options.gmFont && options.gmFontBytes > 0 ? 1 : 0);
+  const bool font = (options.gmFont && options.gmFontBytes > 0) || options.gmFontRead;
+  put(&all, font && hasSoundFontVoice(fileBytes) ? 1 : 0);
   put(&all, fileBytes.size());
   put(&all, file.a);
   put(&all, file.b);

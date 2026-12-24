@@ -181,6 +181,11 @@ target_link_libraries(tp_ui PUBLIC tp_perform tp_imgui tp_midi tp_song)
 target_compile_features(tp_ui PUBLIC cxx_std_17)
 tp_warnings(tp_ui)
 
+# The General MIDI SoundFont that Thunder Plus songs play, and the MIT notice that travels with it: from the engine
+# submodule into the Mac bundle and beside the Windows program (Android: app/platform/android/app/build.gradle.kts).
+get_filename_component(TP_ENGINE_SOUNDS_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../thunder-plus/sounds" ABSOLUTE)
+set(TP_GM_FILES "${TP_ENGINE_SOUNDS_DIR}/FluidR3Mono_GM.sf3" "${TP_ENGINE_SOUNDS_DIR}/FluidR3Mono_License.md")
+
 # ---- Linux: the headless harness (CI's test tone, a console demo, and the UI's offscreen renderer) --------------
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   add_executable(thunder_perform_dev dev/main_linux.cpp)
@@ -200,6 +205,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   # A developer tool: renders a Thunder Plus project to a WAV (app/song/render.h).
   add_executable(thunder_perform_song dev/render_song.cpp)
   target_link_libraries(thunder_perform_song PRIVATE tp_song)
+  target_compile_definitions(thunder_perform_song PRIVATE TP_ENGINE_SOUNDS="${TP_ENGINE_SOUNDS_DIR}")
 endif()
 
 # ---- Windows: Win32 + Direct3D 11 ------------------------------------------------------------------------------
@@ -214,6 +220,9 @@ if(WIN32 AND THUNDER_BUILD_SHELLS)
   target_link_libraries(ThunderPerform PRIVATE tp_ui d3d11 dxgi user32 shell32 ole32 oleaut32 comdlg32)
   target_compile_definitions(ThunderPerform PRIVATE UNICODE _UNICODE)
   target_compile_options(ThunderPerform PRIVATE /EHsc /utf-8 /W3)
+  add_custom_command(TARGET ThunderPerform POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different ${TP_GM_FILES} "$<TARGET_FILE_DIR:ThunderPerform>"
+    VERBATIM)
 endif()
 
 # ---- macOS: Cocoa + Metal ---------------------------------------------------------------------------------------
@@ -222,13 +231,14 @@ if(APPLE AND THUNDER_BUILD_SHELLS)
   add_executable(ThunderPerform MACOSX_BUNDLE
     platform/mac/main_mac.mm
     icons/icon.icns
+    ${TP_GM_FILES}
     "${imgui_SOURCE_DIR}/backends/imgui_impl_osx.mm"
     "${imgui_SOURCE_DIR}/backends/imgui_impl_metal.mm")
   # GameController: imgui_impl_osx lights up gamepad navigation through GCController.
   target_link_libraries(ThunderPerform PRIVATE tp_ui
     "-framework Cocoa" "-framework Metal" "-framework MetalKit" "-framework QuartzCore" "-framework GameController")
   target_compile_options(ThunderPerform PRIVATE -fobjc-arc -Wno-deprecated-declarations)
-  set_source_files_properties(icons/icon.icns PROPERTIES MACOSX_PACKAGE_LOCATION Resources)
+  set_source_files_properties(icons/icon.icns ${TP_GM_FILES} PROPERTIES MACOSX_PACKAGE_LOCATION Resources)
   set_target_properties(ThunderPerform PROPERTIES
     MACOSX_BUNDLE_ICON_FILE icon.icns
     OUTPUT_NAME "Thunder Perform"

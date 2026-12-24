@@ -135,6 +135,8 @@ class Ui {
   // How far the render for clip `index` is, 0 .. 1; -1 when none is being made.
   double songProgress(int index) const;
   void setSongRenderer(std::unique_ptr<SongRenderer> renderer);   // for a test, in place of the engine's
+  // The shell's General MIDI font, for the songs that use it. Before setProfileFolder and loadSet, which ask for renders.
+  void setGmFont(FontReader read) { songOptions_.gmFontRead = std::move(read); }
   bool clearSelected(std::string* error = nullptr);   // empties the picked pad; a clip that plays there stops
   // Listens to a clip's file for its tempo, on a thread of its own; a later frame puts the answer on the clip. An import
   // does this by itself. `follow`: a file that is a whole number of beats long is set to follow the set's tempo.
@@ -382,6 +384,7 @@ class Ui {
   void takeSongs();
   void dropSongs();
   std::unique_ptr<SongRenderer> songs_;
+  RenderOptions songOptions_;   // what every song is rendered with
   std::vector<SongJob> songJobs_;
   void waveBand(float left, float top, float width, float height);   // EDIT: the picked clip's wave, in the mixer's place
   std::map<std::string, std::vector<float>> peaks_;   // by stored path; an empty one is on its way (or cannot be read)

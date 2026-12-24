@@ -13,7 +13,7 @@ bool buildSong(const std::string& bytes, const RenderOptions& options, const std
   SongFile file;
   if (!readSong(bytes, &file, error)) return false;
   FitOptions fit;
-  fit.gmFont = options.gmFont && options.gmFontBytes > 0;
+  fit.gmFont = (options.gmFont && options.gmFontBytes > 0) || options.gmFontRead;
   const FitReport report = checkSong(file, fit);
   if (!report.canRender) {
     *error = report.issues.empty() ? "This song cannot be rendered." : report.issues.front().text;
