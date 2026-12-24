@@ -4,6 +4,7 @@
 #include "cache.h"
 #include "songfile.h"
 #include "stemrender.h"
+#include "tracks.h"
 
 namespace tp {
 namespace {
@@ -37,6 +38,9 @@ bool buildSong(const std::string& bytes, const RenderOptions& options, const std
   info->title = file.name;
   info->warnings = r.warnings;
   info->issues = report.issues;
+  SongStems stems;
+  info->stemsRead = readSongStems(file, &stems);
+  info->stemGroups = std::move(stems.groups);
   return true;
 }
 

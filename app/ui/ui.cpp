@@ -484,6 +484,7 @@ bool Ui::importSelected(const std::string& path, std::string* error) {
     clip.songKey.clear();
     clip.songNotes.clear();
     clip.clearStems();
+    clip.stemsOff = false;
     const bool fresh = cell.kind != session::CellKind::Clip;
     if (!session::importClipAudio(&clip, setFolder_, path, why)) {
       if (why->empty()) *why = "the file did not import";
@@ -563,7 +564,12 @@ bool Ui::importSong(const std::string& path, std::string* error) {
       clip->song = stored;
       clip->songKey.clear();
       clip->songNotes.clear();
+      // The same clip with another render of a song: the faders of the STEM groups that stay are kept (followStems).
+      const bool own = !clip->stemGroups.empty() && clip->stemGroups.front().kind == session::StemGroup::Kind::Effect;
+      session::StemFader faders[session::kStemIds];
+      std::copy(clip->faders, clip->faders + session::kStemIds, faders);
       clip->clearStems();
+      if (own) std::copy(faders, faders + session::kStemIds, clip->faders);
       return true;
     }
     session::Clip clip;
@@ -636,6 +642,7 @@ bool Ui::setClipStems(int index, std::vector<session::StemGroup> groups, std::st
   const bool done = edit([&](session::Set* set, std::string* why) {
     session::Clip* clip = set->clip(index);
     if (!clip || !clip->setStemGroups(std::move(groups))) { *why = "stems need a song clip and 1 to 8 groups"; return false; }
+    clip->stemsOff = clear;
     // A group that is gone leaves no fader behind for the next one of its number.
     for (int id = 0; id < session::kStemIds; id++)
       if (clear || !(kept >> id & 1u)) clip->faders[id] = session::StemFader();
@@ -647,6 +654,27 @@ bool Ui::setClipStems(int index, std::vector<session::StemGroup> groups, std::st
   stemFail_.erase(index);
   askStems(index);
   return true;
+}
+
+bool Ui::followStems(int index, const std::vector<session::StemGroup>& song) {
+  const session::Clip* clip = perform_.set().clip(index);
+  if (!clip) return false;
+  session::Clip after = *clip;
+  if (!followSongStems(&after, song)) return false;
+  const bool fresh = after.layers.empty() && !after.stemGroups.empty();
+  const std::string said = error_;
+  if (!edit([&](session::Set* set, std::string*) {
+        followSongStems(set->clip(index), song);
+        return true;
+      }, "stems"))
+    return false;
+  error_ = said;
+  unsigned kept = song.empty() ? 0u : 1u;
+  for (const session::StemGroup& g : song) kept |= 1u << g.id;
+  for (int id = 0; id < session::kStemIds; id++)
+    if (!(kept >> id & 1u)) perform_.setStemFader(index, id, session::StemFader());
+  stemFail_.erase(index);
+  return fresh;
 }
 
 // ---- the stem clips (decision 62) --------------------------------------------------------------------------------------
@@ -810,6 +838,7 @@ void Ui::takeSongs() {
       continue;
     }
     if (state.status == SongStatus::Ready) {
+      std::string news;
       if (clip->songKey != state.key || clip->audio != state.song.wavPath) {
         const bool put = edit([&](session::Set* set, std::string*) {
           applySong(set->clip(job.clip), state.key, state.song);
@@ -822,9 +851,13 @@ void Ui::takeSongs() {
           const int beats = (int)std::lround(now->beats());
           if (now->bpm > 0.0) std::snprintf(b, sizeof b, "song: '%s' is ready, %d beats at %.0f BPM", name.c_str(), beats, now->bpm);
           else std::snprintf(b, sizeof b, "song: '%s' is ready", name.c_str());
-          note(std::string(b) + (now->songNotes.empty() ? "" : " - see SONG for what is missing"));
+          news = std::string(b) + (now->songNotes.empty() ? "" : " - see SONG for what is missing");
         }
       }
+      // STEM in the song is a wish for stems: they are made without asking, now that the clip plays.
+      if (state.song.info.stemsRead && followStems(job.clip, state.song.info.stemGroups))
+        news = (news.empty() ? "song: '" + name + "'" : news) + " - making its STEM groups";
+      if (!news.empty()) note(news);
     } else {
       const std::string why = state.message.empty() ? "the song could not be rendered" : state.message;
       if (job.import) {
@@ -2461,12 +2494,17 @@ bool Ui::openGroups(int index) {
   std::string why;
   const bool read = trackReader_(session::resolveSetPath(setFolder_, clip->song), &groups_.tracks, &why);
   if (!read) groups_.why = why.empty() ? "The song could not be read." : why;
+  std::string ignored;
+  if (read && !stemReader_(session::resolveSetPath(setFolder_, clip->song), &groups_.stems, &ignored)) groups_.stems = SongStems();
+  // The song's own groups first, unless the clip has tracks that were picked here.
+  groups_.pick = !clip->stemGroups.empty() && clip->stemGroups.front().kind == session::StemGroup::Kind::Tracks;
   // What the clip has now, tracks that are not listed included.
   for (const session::StemGroup& g : clip->stemGroups)
     for (int t = 0; t < session::kMaxTracks; t++)
       if (g.tracks >> t & 1u) groups_.of[t] = g.id;
   for (const session::StemGroup& g : clip->stemGroups)
-    if (g.id >= 1 && g.id <= session::kMaxStemGroups && g.name != autoName(g.id)) groups_.names[g.id] = g.name;
+    if (g.kind == session::StemGroup::Kind::Tracks && g.id >= 1 && g.id <= session::kMaxStemGroups && g.name != autoName(g.id))
+      groups_.names[g.id] = g.name;
   if (!read) error_ = groups_.why;
   return read;
 }
@@ -2480,6 +2518,7 @@ void Ui::nameGroup(int id, const std::string& name) {
 }
 
 std::vector<session::StemGroup> Ui::editedGroups() const {
+  if (songStemsShown()) return groups_.stems.groups;
   std::vector<session::StemGroup> out;
   for (int id = 1; id <= session::kMaxStemGroups; id++) {
     session::StemGroup g;
@@ -2511,7 +2550,7 @@ void Ui::groupsEditor(const ImVec2& origin, float width, float height) {
   ImDrawList* dl = ImGui::GetWindowDrawList();
   const session::Clip* clip = perform_.set().clip(groups_.clip);
   const float gap = S(4), small = tiny(), body = small * 1.12f;
-  makeBox_ = cancelBox_ = clearBox_ = pagesBox_ = Box();
+  makeBox_ = cancelBox_ = clearBox_ = pagesBox_ = fromSongBox_ = pickBox_ = Box();
   for (Box& b : rowBox_) b = Box();
   for (Box& b : nameBox_) b = Box();
   const bool low = height < S(480);
@@ -2520,6 +2559,20 @@ void Ui::groupsEditor(const ImVec2& origin, float width, float height) {
   dl->AddRectFilled(origin, ImVec2(origin.x + width, origin.y + S(26)), kInk);
   dl->AddText(gBold, body, ImVec2(origin.x + S(8), origin.y + (S(26) - body) * 0.5f), kInverse, fit("STEM GROUPS  ·  " + clip->name, gBold, body, width - S(16)).c_str());
   float top = origin.y + S(26) + gap;
+
+  // A song with STEM groups of its own: those, or tracks picked here.
+  if (!groups_.stems.groups.empty()) {
+    const float w = (width - gap) * 0.5f, h = S(low ? 30 : 36);
+    for (int k = 0; k < 2; k++) {
+      const bool pick = k == 1;
+      if (cellButton(pick ? "##picktracks" : "##songstems", nullptr, pick ? "PICK TRACKS" : "SONG'S STEMS",
+                     ImVec2(origin.x + (float)k * (w + gap), top), ImVec2(w, h), groups_.pick == pick))
+        groups_.pick = pick;
+      (pick ? pickBox_ : fromSongBox_) = rectOf(ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
+    }
+    top += h + gap;
+  }
+  const bool fromSong = songStemsShown();
 
   // From the bottom up: the buttons, what MAKE does, and the names.
   const float buttonH = S(low ? 32 : 40), bottom = origin.y + height;
@@ -2548,7 +2601,7 @@ void Ui::groupsEditor(const ImVec2& origin, float width, float height) {
 
   const int across = width > S(600) ? 4 : 2;
   const float nameH = S(low ? 26 : 32);
-  if (!groups.empty()) {
+  if (!groups.empty() && !fromSong) {
     y -= (float)((renders + across - 1) / across) * (nameH + gap) + gap;
     const float w = (width - (float)(across - 1) * gap) / (float)across, numberW = S(18);
     for (int i = 0; i < renders; i++) {
@@ -2568,7 +2621,29 @@ void Ui::groupsEditor(const ImVec2& origin, float width, float height) {
 
   // The tracks, a page at a time.
   const float roomBottom = y - gap;
-  if (!groups_.why.empty()) {
+  if (fromSong) {
+    // The song's groups as they are: their names and numbers are set in Thunder Plus.
+    if (groups_.stems.inner) {
+      char hint[80];
+      std::snprintf(hint, sizeof hint, "STEM %d is inside STEM %d's bus: number it lower.", groups_.stems.inner, groups_.stems.outer);
+      dl->AddText(gFont, small, ImVec2(origin.x, top), kPink, fit(hint, gFont, small, width).c_str());
+      top += small + gap;
+    }
+    const int columns = width > S(600) ? 4 : renders > 4 && low ? 2 : 1;
+    const int rows = (renders + columns - 1) / columns;
+    const float rowH = std::max(S(20), std::min(S(40), (roomBottom - top - (float)(rows - 1) * gap) / (float)rows));
+    const float colW = (width - (float)(columns - 1) * gap) / (float)columns, numberW = S(24);
+    for (int i = 0; i < renders; i++) {
+      const session::StemGroup& g = groups[(size_t)i];
+      const ImVec2 at(origin.x + (float)(i / rows) * (colW + gap), top + (float)(i % rows) * (rowH + gap));
+      const ImVec2 end(at.x + colW, at.y + rowH);
+      dl->AddRectFilled(at, end, kPanel);
+      dl->AddRect(at, end, kInk, 0.0f, 0, S(1));
+      dl->AddText(gBold, body, ImVec2(at.x + S(8), at.y + (rowH - body) * 0.5f), kInk, std::to_string(g.id).c_str());
+      dl->AddText(gBold, body, ImVec2(at.x + numberW, at.y + (rowH - body) * 0.5f), kInk, fit(g.name, gBold, body, colW - numberW - S(6)).c_str());
+      nameBox_[g.id] = rectOf(at, end);
+    }
+  } else if (!groups_.why.empty()) {
     dl->AddText(gFont, small, ImVec2(origin.x, top), kPink, groups_.why.c_str(), nullptr, width);
   } else if (groups_.tracks.empty()) {
     dl->AddText(gFont, small, ImVec2(origin.x, top), kMuted, "No track of this song has a note.");
@@ -3058,6 +3133,8 @@ Ui::Box Ui::stemBox(StemSpot which, int index) const {
     case StemSpot::Cancel: return groupsOpen() ? cancelBox_ : Box();
     case StemSpot::Clear: return groupsOpen() ? clearBox_ : Box();
     case StemSpot::Pages: return groupsOpen() ? pagesBox_ : Box();
+    case StemSpot::FromSong: return groupsOpen() ? fromSongBox_ : Box();
+    case StemSpot::PickTracks: return groupsOpen() ? pickBox_ : Box();
     case StemSpot::TrackRow: return groupsOpen() && index >= 0 && index < session::kMaxTracks ? rowBox_[index] : Box();
     case StemSpot::Name: return groupsOpen() && index >= 0 && index <= session::kMaxStemGroups ? nameBox_[index] : Box();
   }

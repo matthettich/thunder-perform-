@@ -19,8 +19,10 @@
 #include "host.h"
 #include "perform.h"
 #include "session.h"
+#include "stem_song.h"
 #include "stemrender.h"
 #include "stretch.h"
+#include "thunder/render.h"
 #include "tracks.h"
 
 namespace fs = std::filesystem;
@@ -219,7 +221,7 @@ void testRender() {
   std::vector<StemGroup> effect = kBoth;
   effect[0].kind = StemGroup::Kind::Effect;
   const tp::StemResult no = tp::renderStems(file, tp::RenderOptions(), effect, at("small.wav"), at("no"));
-  check(!no.ok && no.error.find("not supported") != std::string::npos && filesBeginning("no.") == 0, "the STEM effect");
+  check(!no.ok && !no.error.empty() && filesBeginning("no.") == 0, "two kinds of group in one list");
   for (const double when : {0.1, 0.6}) {   // within the first pass, and in the second
     std::atomic<bool> cancel{false};
     const tp::StemResult r = tp::renderStems(file, tp::RenderOptions(), kBoth, at("small.wav"), at("stop"),
@@ -585,6 +587,169 @@ void testStretchLevels() {
   check(worst < 0.5, "no dip: " + std::to_string(worst));
 }
 
+// ---- The song's own STEM effect (decision 63) ----------------------------------------------------------------------
+
+// What the engine itself says the song's groups are, as a mask (bit g-1).
+int engineGroups(const tp::SongFile& file) {
+  thunder_render_opts opts = {};
+  opts.size = sizeof opts;
+  opts.sample_rate = 48000;
+  opts.effects = opts.master_chain = opts.chains = 1;
+  opts.pdc_mode = 1;
+  char error[256] = "";
+  thunder_render* r = thunder_render_create(reinterpret_cast<const uint8_t*>(file.renderSong.data()), file.renderSong.size(),
+                                            &opts, error, sizeof error);
+  const int mask = r ? thunder_render_stem_groups(r) : -100;
+  thunder_render_free(r);
+  return mask;
+}
+
+tp::SongStems stemsOf(const std::string& text, const std::string& what) {
+  const tp::SongFile file = read(text);
+  tp::SongStems out;
+  check(tp::readSongStems(file, &out), what + ": read");
+  int mask = 0;
+  for (const StemGroup& g : out.groups) mask |= 1 << (g.id - 1);
+  check(mask == engineGroups(file), what + ": the groups the engine finds, " + std::to_string(mask) + " and " +
+                                        std::to_string(engineGroups(file)));
+  return out;
+}
+
+bool validText(const std::string& name) {
+  for (const char c : name)
+    if (static_cast<unsigned char>(c) < 0x20 || c == 0x7f) return false;
+  return name.size() <= 64;
+}
+
+void testSongStems() {
+  const tp::SongStems own = stemsOf(stemsong::project(), "the STEM song");
+  check(own.groups.size() == 3, "three groups; the switched-off STEM is none");
+  if (own.groups.size() != 3) return;
+  check(own.groups[0].id == 1 && own.groups[0].name == "DRUMS" && own.groups[0].tracks == 3u, "1 is DRUMS on tracks 1 and 2");
+  check(own.groups[1].id == 2 && own.groups[1].name == "Bass" && own.groups[1].tracks == 4u,
+        "2 takes its sound's name: " + own.groups[1].name);
+  check(own.groups[2].id == 3 && own.groups[2].name == "Synths" && own.groups[2].tracks == 16u,
+        "3, on the bus, takes the bus's name: " + own.groups[2].name);
+  check(own.groups[0].kind == StemGroup::Kind::Effect && tp::session::validStemGroups(own.groups), "of the effect's kind");
+  check(own.inner == 0 && own.outer == 0, "no group inside another's bus");
+  const tp::SongStems on = stemsOf(stemsong::project(stemsong::effects(1, 2, 3, true)), "the spare switched on");
+  check(on.groups.size() == 4 && on.groups[3].id == 4 && on.groups[3].name == "Tick", "switched on, it counts");
+
+  // Group 3 on the lead itself, 1 on the bus it plays into.
+  std::string fx = "[[],[],[],[" + stemsong::stem(3) + "],[" + stemsong::stem(1) + "]]";
+  const tp::SongStems inside = stemsOf(stemsong::project(fx), "a group inside a bus");
+  check(inside.inner == 3 && inside.outer == 1, "it is found: " + std::to_string(inside.inner));
+  fx = "[[],[],[],[" + stemsong::stem(1) + "],[" + stemsong::stem(3) + "]]";
+  check(stemsOf(stemsong::project(fx), "the inner one lower").inner == 0, "the right way round there is nothing to say");
+
+  // Odd slots are read as the engine reads them.
+  fx = R"([[{"type":"stem"}],[{"type":"stem","grp":99}],[{"type":"stem","grp":"x","on":0}],[null,7,"stem",{"type":"STEM","grp":5}]])";
+  stemsOf(stemsong::project(fx, ""), "odd slots");
+  stemsOf(stemsong::project("7", ""), "effects that are no list");
+  check(stemsOf(project(), "a song from before STEM").groups.empty(), "has no groups");
+
+  // Names are text from a stranger.
+  const char* const junk[] = {R"("DRUMS")", "7", "null", "{}", "[]", R"([7,{},null,true])",
+                              R"(["\u0000\u0007\n  A\tB  \u007f\u009f","\ud800x","    ",""])",
+                              "[\"\xff\xfe\xc0\xafok\xe2\x82\",\"\",\"\"]",
+                              R"(["0123456789012345678901234567890123456789","ééééééééééééééééééééééééé","\ud83d\ude00\ud83d\ude00"])"};
+  for (const char* names : junk) {
+    tp::SongFile file;
+    std::string error;
+    if (!tp::readSong(stemsong::project(stemsong::effects(), names), &file, &error)) continue;   // refused whole: fine
+    tp::SongStems out;
+    check(tp::readSongStems(file, &out) && out.groups.size() == 3, std::string("groups with names ") + names);
+    for (const StemGroup& g : out.groups) check(!g.name.empty() && validText(g.name), "a clean name: " + g.name);
+  }
+  const tp::SongStems cut = stemsOf(stemsong::project(stemsong::effects(), R"([" \u0001A\nB ","0123456789012345678901234"])"), "long names");
+  check(cut.groups.size() == 3 && cut.groups[0].name == "AB" && cut.groups[1].name == "0123456789012345",
+        "controls out, sixteen characters kept");
+}
+
+// The effect's passes: the layers add up, and what is in a group is not in REST.
+void testEffectRender() {
+  const std::string text = stemsong::project();
+  const tp::SongFile file = read(text);
+  const std::vector<StemGroup> groups = stemsOf(text, "the STEM song again").groups;
+  testSum(text, 20, groups, "stemfx");
+  StemLayer rest;
+  rest.file = at("stemfx.rest.wav");
+  Audio layer = layerAudio(rest);   // scale 1: read it again with its own
+  tp::RenderOptions options;
+  const tp::StemResult r = tp::renderStems(file, options, groups, at("stemfx.wav"), at("again"));
+  check(r.ok && r.layers.size() == 4, "again: " + r.error);
+  if (!r.ok || r.layers.size() != 4) return;
+  for (size_t i = 0; i < 4; i++)
+    check(!r.layers[i].silent && layerAudio(r.layers[i]).rms() > 1e-3, "layer " + std::to_string(r.layers[i].id) + " has sound");
+  // REST is the song with the three groups' tracks, the bus and what plays into it muted: nothing of them, the master compressor included.
+  tp::SongFile quiet;
+  check(tp::silenceTracks(file, 1u | 2u | 4u | 8u | 16u, &quiet) && tp::renderSong(quiet, options, at("without.wav")).ok, "muted");
+  Audio d = floatWav(at("without.wav"));
+  d.add(layerAudio(r.layers.back()), -1);
+  std::printf("REST against the song with the groups' tracks muted: %.1f dB RMS\n", db(d.rms()));
+  check(db(d.rms()) < -85, "the groups are really out of REST: " + std::to_string(db(d.rms())));
+  // A group that the song has not is a silent layer.
+  StemGroup stranger;
+  stranger.id = 7;
+  stranger.kind = StemGroup::Kind::Effect;
+  const tp::StemResult none = tp::renderStems(file, options, {stranger}, at("stemfx.wav"), at("none"));
+  check(none.ok && none.layers[0].silent, "a group the song has not");
+
+  // Keys: the kind and the ids, not the names or the tracks.
+  std::vector<StemGroup> other = groups;
+  other[0].name = "else";
+  other[0].tracks = 0;
+  check(tp::stemsKey("k", other) == tp::stemsKey("k", groups), "an effect group's key is its id");
+  other[0].id = 8;
+  check(tp::stemsKey("k", other) != tp::stemsKey("k", groups), "another id is another key");
+  other = groups;
+  for (StemGroup& g : other) g.kind = StemGroup::Kind::Tracks, g.tracks = 0;
+  check(tp::stemsKey("k", other) != tp::stemsKey("k", groups), "and another kind");
+  check(!tp::session::validStemGroups({groups[0], group(2, 4u)}), "kinds are not mixed");
+
+  // Through the cache, and into a set and back.
+  const std::string cache = at("fxcache");
+  tp::SongRenderer renderer(cache);
+  const tp::SongState plain = finished(renderer, renderer.requestBytes(text, options));
+  check(plain.status == tp::SongStatus::Ready && plain.song.info.stemsRead && plain.song.info.stemGroups.size() == 3 &&
+            plain.song.info.stemGroups[0].name == "DRUMS",
+        "the render says what groups the song has: " + plain.message);
+  tp::CachedSong again;
+  check(tp::findSong(cache, plain.key, &again) && again.info.stemsRead && again.info.stemGroups.size() == 3, "from the cache too");
+  tp::session::Clip clip;
+  clip.song = "tune.thunder";
+  tp::applySong(&clip, plain.key, plain.song);
+  clip.faders[2] = {0.5, 0, 0};
+  check(tp::followSongStems(&clip, plain.song.info.stemGroups) && clip.stemGroups.size() == 3 && clip.faders[2].level == 0.5,
+        "the clip takes them");
+  check(!tp::followSongStems(&clip, plain.song.info.stemGroups), "once");
+  std::vector<StemGroup> changed = {clip.stemGroups[0], clip.stemGroups[2]};
+  clip.faders[3] = {0.25, 0, 0};
+  clip.faders[0] = {0.75, 0, 0};
+  check(tp::followSongStems(&clip, changed) && clip.stemGroups.size() == 2 && clip.faders[2].flat() &&
+            clip.faders[3].level == 0.25 && clip.faders[0].level == 0.75,
+        "a group gone takes its fader, the others keep theirs");
+  clip.stemsOff = true;
+  check(!tp::followSongStems(&clip, plain.song.info.stemGroups), "cleared stems stay off");
+  tp::session::Set set = oneClip(clip), back;
+  std::string error;
+  check(tp::session::fromJson(tp::session::toJson(set), &back, &error) && back.clips[0].stemsOff &&
+            back.clips[0].stemGroups.size() == 2 && back.clips[0].stemGroups[0].kind == StemGroup::Kind::Effect,
+        "off and the groups are saved: " + error);
+  clip.clearStems();
+  clip.stemsOff = false;
+  check(clip.setStemGroups({group(1, 1u)}) && !tp::followSongStems(&clip, plain.song.info.stemGroups),
+        "tracks picked here are left alone");
+
+  // A set from before this: no word of stems in it, and it is written as it was.
+  tp::session::Clip old = clip;
+  old.clearStems();
+  const std::string before = tp::session::toJson(oneClip(old));
+  check(before.find("\"stem") == std::string::npos && tp::session::fromJson(before, &back, &error) &&
+            tp::session::toJson(back) == before,
+        "a set without stems is as it was");
+}
+
 }  // namespace
 
 // The tracks a group is picked from: those the arrangement plays, with the pads' names.
@@ -612,6 +777,8 @@ int main() {
           {group(1, 0x0fu), group(2, 0xf0u)}, "electro");
   testStretchLevels();
   testTracks();
+  testSongStems();
+  testEffectRender();
   const Made made = testCache();
   if (made.state.status == tp::SongStatus::Ready) {
     testSave(made);

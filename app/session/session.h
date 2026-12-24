@@ -110,6 +110,7 @@ struct Clip {
   // Stems of a song clip (stems.h). `stemGroups` is what is asked for; `layers` is the render `stemKey` names, the groups
   // in id order and REST last (none: the clip plays as one file). The faders are by group id and outlive a new render.
   std::vector<StemGroup> stemGroups;
+  bool stemsOff = false;   // CLEAR was used: the song's STEM groups are not put on this clip by themselves (decision 63)
   std::string stemKey;
   std::vector<StemLayer> layers;
   StemFader faders[kStemIds];

@@ -41,6 +41,7 @@ struct Job {
   PadCache* pads;
   RenderResult result;
   double done = 0;
+  uint32_t stemSilence = 0;
 
   void check() const {
     if (cancel && cancel->load()) throw Stop{};
@@ -64,6 +65,7 @@ Handle openRender(Job& job, int64_t musical, int64_t frames) {
   opts.sample_rate = job.options.sampleRate;
   opts.effects = opts.master_chain = opts.chains = opts.has_seed = 1;
   opts.pdc_mode = 1;
+  opts.stem_silence = job.stemSilence;
   opts.seed = job.options.seed;
   opts.use_frames = 1;
   opts.frames = frames;
@@ -226,8 +228,10 @@ void run(Job& job, const std::string& outPath) {
 }  // namespace
 
 RenderResult renderSong(const SongFile& file, const RenderOptions& options, const std::string& outPath,
-                        const std::function<void(double)>& progress, const std::atomic<bool>* cancel, PadCache* pads) {
+                        const std::function<void(double)>& progress, const std::atomic<bool>* cancel, PadCache* pads,
+                        uint32_t stemSilence) {
   Job job{file, options, progress, cancel, pads, RenderResult()};
+  job.stemSilence = stemSilence;
   try {
     try {
       run(job, outPath);

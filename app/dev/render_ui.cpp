@@ -224,6 +224,9 @@ int main(int argc, char** argv) {
       static const char* const kNames[8] = {"Drums", "Bass", "Group 3", "Percussion and noises", "Keys", "Lead", "Pads", "Vocals"};
       std::vector<tp::session::StemGroup> list;
       for (int id = 1; id <= 8; id++) list.push_back({kNames[id - 1], id, tp::session::StemGroup::Kind::Tracks, 1u << (id - 1)});
+      tp::SongStems own;   // a song with STEM groups shows its own
+      std::string why;
+      if (tp::listSongStems(stems, &own, &why) && !own.groups.empty()) list = own.groups;
       clip.setStemGroups(std::move(list));
       clip.faders[2] = {0.4, 0.0, 0.0};
       clip.faders[3] = {0.0, 0.0, 0.0};

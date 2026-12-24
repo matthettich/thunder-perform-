@@ -14,6 +14,7 @@
 #include "audiofile.h"
 #include "host.h"
 #include "imgui.h"
+#include "stem_song.h"
 #include "ui.h"
 
 namespace fs = std::filesystem;
@@ -119,6 +120,141 @@ void press(tp::ui::Ui& ui, const tp::ui::Ui::Box& box) {
 const Clip* at(const tp::ui::Ui& ui, int track, int scene) {
   const tp::session::Set& set = ui.perform().set();
   return set.clip(set.clipAt(track, scene));
+}
+
+// ---- A song with the STEM effect in it, on a pad (decision 63): the real engine renders ------------------------------
+
+using Spot = tp::ui::Ui::StemSpot;
+using Kind = tp::session::StemGroup::Kind;
+
+std::string ids(const Clip* clip) {
+  std::string out;
+  for (const tp::session::StemGroup& g : clip->stemGroups) out += std::to_string(g.id);
+  return out;
+}
+
+int saidInLog(const tp::ui::Ui& ui, const char* words) {
+  int n = 0;
+  for (const std::string& line : ui.log()) n += line.find(words) != std::string::npos;
+  return n;
+}
+
+void testSongsOwnStems(tp::HostCore& host, const fs::path& root) {
+  const fs::path home = root / "stemhome", shows = root / "stemshow", from = root / "stemsongs";
+  std::error_code ec;
+  for (const fs::path& p : {home, shows, from}) fs::create_directories(p, ec);
+  writeAll(from / "tune.thunder", stemsong::project());
+  writeAll(from / "plain.thunder", stemsong::project("[]"));
+  const std::string setFile = (shows / "stems.tpset").string(), kept = (shows / "media" / "tune.thunder").string();
+  const auto engine = [&home] { return std::make_unique<tp::SongRenderer>((home / "songs").string()); };
+  const auto idle = [](const tp::ui::Ui& ui) {
+    const int i = ui.perform().set().clipAt(0, 0);
+    return ui.songProgress(i) < 0 && ui.stemProgress(i) < 0;
+  };
+  const auto made = [&idle](tp::ui::Ui& ui, size_t layers) {
+    return until(ui, [&] { return idle(ui) && at(ui, 0, 0)->layers.size() == layers; });
+  };
+  const auto level = [](const tp::ui::Ui& ui, int id) { return (double)ui.perform().stemFader(ui.perform().set().clipAt(0, 0), id).level; };
+
+  tp::session::Set set;
+  set.reset(2, 2);
+  std::string why;
+  {
+    tp::ui::Ui ui(host, set, shows.string());
+    ui.perform().anchorClock(48000, 120.0);
+    ui.setSongRenderer(engine());
+    frame(ui);
+    ui.select(0, 0);
+    check(ui.importSelected((from / "tune.thunder").string(), &why), "a song with STEM is imported " + why);
+    const int index = ui.perform().set().clipAt(0, 0);
+    check(made(ui, 4), "its stems are made without asking");
+    check(ids(at(ui, 0, 0)) == "123" && at(ui, 0, 0)->stemGroups[0].name == "DRUMS" && at(ui, 0, 0)->stemGroups[0].kind == Kind::Effect &&
+              ui.perform().layered(index) && !at(ui, 0, 0)->audio.empty(),
+          "the song's groups, one layered pad " + ui.perform().padError());
+    check(saidInLog(ui, "making its STEM groups") == 1, "and one line says so");
+    ui.perform().setStemFader(index, 0, {0.75, 0.0, 0.0});
+    ui.perform().setStemFader(index, 1, {0.5, 0.0, 0.0});
+    ui.perform().setStemFader(index, 2, {0.25, 0.0, 0.0});
+    check(ui.perform().saveSet(setFile, &why), "saved " + why);
+  }
+  // The song changes under the set: group 2 is now group 5.
+  writeAll(kept, stemsong::project(stemsong::effects(1, 5, 3)));
+  {
+    tp::ui::Ui ui(host);
+    ui.setSongRenderer(engine());
+    check(ui.loadSet(setFile, &why) && until(ui, [&] { return ids(at(ui, 0, 0)) == "135"; }) && made(ui, 4),
+          "a changed file is rendered again and the clip follows its groups: " + ids(at(ui, 0, 0)));
+    check(level(ui, 0) == 0.75 && level(ui, 1) == 0.5 && level(ui, 2) == 1.0 && level(ui, 5) == 1.0,
+          "faders of the groups that stayed are kept, the gone one's is dropped, the new one is at 0 dB");
+    const int index = ui.perform().set().clipAt(0, 0);
+    ui.perform().setStemFader(index, 3, {0.125, 0.0, 0.0});
+    ui.perform().setStemFader(index, 5, {0.375, 0.0, 0.0});
+
+    // Imported again over itself, with the bus's STEM gone to group 5 and group 1 renamed.
+    writeAll(from / "tune.thunder", stemsong::project(stemsong::effects(1, 5, 5), R"(["Kit"])"));
+    ui.select(0, 0);
+    check(ui.importSelected((from / "tune.thunder").string(), &why) && until(ui, [&] { return ids(at(ui, 0, 0)) == "15"; }) && made(ui, 3),
+          "imported again, the clip follows: " + ids(at(ui, 0, 0)));
+    check(at(ui, 0, 0)->stemGroups[0].name == "Kit" && level(ui, 0) == 0.75 && level(ui, 1) == 0.5 && level(ui, 5) == 0.375 &&
+              level(ui, 3) == 1.0,
+          "with the new name, and the same rule for the faders");
+
+    check(ui.openGroups(index) && ui.songStemsShown(), "the editor opens on the song's stems");
+    frame(ui, 2);
+    check(ui.stemBox(Spot::FromSong).valid && ui.stemBox(Spot::PickTracks).valid && ui.stemBox(Spot::Name, 1).valid &&
+              ui.stemBox(Spot::Name, 5).valid && !ui.stemBox(Spot::TrackRow, 0).valid && ui.editedGroups().size() == 2,
+          "their names, and the choice");
+    press(ui, ui.stemBox(Spot::PickTracks));
+    frame(ui);
+    check(!ui.songStemsShown() && ui.stemBox(Spot::TrackRow, 0).valid && ui.editedGroups().empty(), "PICK TRACKS lists the tracks");
+    press(ui, ui.stemBox(Spot::FromSong));
+    frame(ui);
+    check(ui.songStemsShown(), "and back");
+    press(ui, ui.stemBox(Spot::Clear));
+    check(at(ui, 0, 0)->stemGroups.empty() && at(ui, 0, 0)->stemsOff && !ui.perform().layered(index) && level(ui, 1) == 1.0,
+          "CLEAR goes back to the plain clip");
+    check(ui.perform().saveSet(setFile, &why), "saved cleared " + why);
+  }
+  {
+    tp::ui::Ui ui(host);
+    ui.setSongRenderer(engine());
+    check(ui.loadSet(setFile, &why) && until(ui, [&] { return idle(ui); }), "opened again " + why);
+    frame(ui, 5);
+    check(at(ui, 0, 0)->stemGroups.empty() && at(ui, 0, 0)->stemsOff && idle(ui), "it stays off");
+    // Picked tracks on this song stay picked tracks.
+    const int index = ui.perform().set().clipAt(0, 0);
+    ui.select(0, 0);
+    check(ui.openGroups(index) && ui.songStemsShown(), "SONG'S STEMS is offered first again");
+    frame(ui, 2);
+    press(ui, ui.stemBox(Spot::Make));
+    check(ids(at(ui, 0, 0)) == "15" && !at(ui, 0, 0)->stemsOff && made(ui, 3), "MAKE brings them back");
+    tp::session::StemGroup picked;
+    picked.tracks = 1;
+    check(ui.setClipStems(index, {picked}, &why) && made(ui, 2) && ui.openGroups(index) && !ui.songStemsShown(),
+          "a clip with picked tracks opens on those " + why);
+    ui.closeGroups();
+    check(ui.perform().saveSet(setFile, &why), "saved with picked tracks " + why);
+  }
+  {
+    tp::ui::Ui ui(host);
+    ui.setSongRenderer(engine());
+    check(ui.loadSet(setFile, &why) && made(ui, 2) && ids(at(ui, 0, 0)) == "1" && at(ui, 0, 0)->stemGroups[0].kind == Kind::Tracks,
+          "and the song's groups do not replace them");
+    // Over a clip with the song's groups, a song without STEM leaves none.
+    const int index = ui.perform().set().clipAt(0, 0);
+    ui.select(0, 0);
+    check(ui.openGroups(index), "open");
+    ui.pickTracks(false);
+    check(ui.makeStems() && made(ui, 3), "the song's again");
+    ui.perform().setStemFader(index, 1, {0.5, 0.0, 0.0});
+    check(ui.importSelected((from / "plain.thunder").string(), &why) && until(ui, [&] { return idle(ui); }), "a song without STEM " + why);
+    check(at(ui, 0, 0)->stemGroups.empty() && at(ui, 0, 0)->layers.empty() && level(ui, 1) == 1.0 && at(ui, 0, 0)->faders[1].flat() &&
+              !ui.perform().layered(index),
+          "has no stems and no faders");
+    check(ui.openGroups(index) && !ui.songStemsShown(), "and the editor is as it was before STEM");
+    frame(ui, 2);
+    check(!ui.stemBox(Spot::FromSong).valid && !ui.stemBox(Spot::PickTracks).valid, "with no choice at the top");
+  }
 }
 
 }  // namespace
@@ -339,6 +475,8 @@ int main() {
     ui.setFileChooser([](void*, const tp::ui::FileRequest&, std::string* path, std::string*) { *path = target; return true; });
     check(ui.save(&why) && at(ui, 0, 0)->song == "media/good.thunder" && fs::exists(root / "later" / "media" / "good.thunder"), "saving it takes the song along " + why);
   }
+
+  testSongsOwnStems(host, root);
 
   tp::ui::shutdown();
   fs::remove_all(root, ec);

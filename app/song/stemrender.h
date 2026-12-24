@@ -1,5 +1,6 @@
 // A song as stems (docs/PHASE-5-PLAN.md section 4): pass 0 is the song, pass n the song with groups 1 .. n silent,
-// stem n is pass (n - 1) minus pass n, and REST is the last pass. So the layers add up to the song, whatever it does
+// stem n is pass (n - 1) minus pass n, and REST is the last pass. A group of tracks is silenced by muting them; a group
+// of the song's STEM effect by the engine, at the effect, with the song as it is (one kind for all of a list). So the layers add up to the song, whatever it does
 // on its buses and master. It takes a render per group: never call it on the audio or UI thread.
 #pragma once
 

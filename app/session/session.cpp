@@ -224,6 +224,8 @@ double Clip::beats() const {
 bool Clip::setStemGroups(std::vector<StemGroup> groups) {
   if (!fromSong() || !validStemGroups(groups)) return false;
   stemGroups = std::move(groups);
+  for (StemGroup& g : stemGroups)
+    if (g.kind == StemGroup::Kind::Effect) g.tracks = 0;   // the song says where they are
   stemKey.clear();
   layers.clear();
   return true;
@@ -329,7 +331,7 @@ bool Set::valid(std::string* error) const {
     if (c.rate < kMinRate || c.rate > kMaxRate) return bad("clip " + std::to_string(i) + ": the rate is out of range");
     if (!std::isfinite(c.bpm) || c.bpm < 0.0 || c.bpm > 1000.0) return bad("clip " + std::to_string(i) + ": the tempo must be 0 .. 1000");
     if (!std::isfinite(c.gainDb)) return bad("clip " + std::to_string(i) + ": the gain is not finite");
-    if (!validStemGroups(c.stemGroups)) return bad("clip " + std::to_string(i) + ": its stem groups are not 1 .. 8, each once");
+    if (!validStemGroups(c.stemGroups)) return bad("clip " + std::to_string(i) + ": its stem groups are not 1 .. 8, each once and of one kind");
     if (c.layers.size() > (size_t)kStemIds) return bad("clip " + std::to_string(i) + ": too many stem layers");
     for (const StemLayer& l : c.layers)
       if (l.id < 0 || l.id > kMaxStemGroups || l.file.empty() || !std::isfinite(l.scale) || l.scale < 0.0 || l.scale > 1e6)
@@ -537,6 +539,7 @@ std::string toJson(const Set& set) {
       }
       o.set("stemGroups", std::move(groups));
     }
+    if (c.stemsOff) o.set("stemsOff", json::Value::of(true));
     if (!c.stemKey.empty()) o.set("stemKey", json::Value::of(c.stemKey));
     if (!c.layers.empty()) {
       json::Value layers = json::Value::arrayOf();
@@ -732,10 +735,11 @@ bool fromJson(const std::string& text, Set* out, std::string* error) {
           g.name = cutUtf8(textOr(v.find("name"), ""), 64);
           g.kind = textOr(v.find("kind"), "tracks") == "effect" ? StemGroup::Kind::Effect : StemGroup::Kind::Tracks;
           const double mask = numOr(v.find("tracks"), 0.0);
-          g.tracks = mask >= 0.0 && mask <= 4294967295.0 ? (uint32_t)mask : 0u;
+          g.tracks = g.kind == StemGroup::Kind::Tracks && mask >= 0.0 && mask <= 4294967295.0 ? (uint32_t)mask : 0u;
           c.stemGroups.push_back(std::move(g));
         }
       }
+      c.stemsOff = flagOr(o.find("stemsOff"), false);
       c.stemKey = textOr(o.find("stemKey"), "");
       if (const json::Value* layers = o.find("stems"); layers && layers->isArray()) {
         for (const json::Value& v : layers->array) {

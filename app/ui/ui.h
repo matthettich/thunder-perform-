@@ -154,10 +154,15 @@ class Ui {
   void setTrackGroup(int track, int group);
   void nameGroup(int id, const std::string& name);
   std::vector<session::StemGroup> editedGroups() const;   // as MAKE would ask for them
+  // A song with STEM groups (decision 63): the editor offers them (SONG'S STEMS) or tracks picked here (PICK TRACKS).
+  bool songStemsShown() const { return groupsOpen() && !groups_.stems.groups.empty() && !groups_.pick; }
+  void pickTracks(bool pick) { groups_.pick = pick; }
   bool makeStems();    // MAKE
   bool clearStems();   // CLEAR: back to the plain clip
   using TrackReader = bool (*)(const std::string& path, std::vector<SongTrack>* out, std::string* error);
   void setTrackReader(TrackReader read) { trackReader_ = read; }   // for a test, in place of the song's own
+  using StemReader = bool (*)(const std::string& path, SongStems* out, std::string* error);
+  void setStemReader(StemReader read) { stemReader_ = read; }      // ... and its STEM groups
   void setSongRenderer(std::unique_ptr<SongRenderer> renderer);   // for a test, in place of the engine's
   // The shell's General MIDI font, for the songs that use it. Before setProfileFolder and loadSet, which ask for renders.
   void setGmFont(FontReader read) { songOptions_.gmFontRead = std::move(read); }
@@ -218,7 +223,7 @@ class Ui {
 
   // Where the STEMS page's GROUPS (or MAKE STEMS) button and the group editor's controls were drawn: TrackRow by the
   // song's track, Name by group id. The page's strips and cuts are mixBox()'s.
-  enum class StemSpot { Groups, Make, Cancel, Clear, TrackRow, Name, Pages };
+  enum class StemSpot { Groups, Make, Cancel, Clear, TrackRow, Name, Pages, FromSong, PickTracks };
   Box stemBox(StemSpot which, int index = 0) const;
 
   CellBox cellBox(int track, int scene) const;
@@ -346,10 +351,16 @@ class Ui {
     int of[session::kMaxTracks] = {};   // each track's group, 0 REST
     std::string names[session::kMaxStemGroups + 1];   // typed; "": the automatic one
     int page = 0;
+    SongStems stems;     // the song's own groups; none: tracks are picked, as for any song
+    bool pick = false;
   } groups_;
   std::string autoName(int id) const;
   void groupsEditor(const ImVec2& origin, float width, float height);
   TrackReader trackReader_ = &listSongTracks;
+  StemReader stemReader_ = &listSongStems;
+  // Puts the song's STEM groups on a clip that follows them. True when that gave it stems to make.
+  bool followStems(int clip, const std::vector<session::StemGroup>& song);
+  Box fromSongBox_, pickBox_;
   Box groupsBox_, makeBox_, cancelBox_, clearBox_, pagesBox_, rowBox_[session::kMaxTracks], nameBox_[session::kMaxStemGroups + 1];
   int dragRow_ = -1, dragFrom0_ = 0;
   bool dragged_ = false;

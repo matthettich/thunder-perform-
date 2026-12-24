@@ -1118,3 +1118,27 @@ there is no copy in this repository.
   clip changes. An older build leaves these bindings out of a map.
 - **An edit starts from the faders as they are,** not as the set was opened, so whatever copies a clip takes what is heard.
 - **What could not be stretched is said** in the news line: those stems follow the tempo by speed.
+
+## 63. A song's own STEM effect makes its stems by itself
+
+**Decision.** `StemGroup::Kind::Effect` is built (decision 61 refused it). It needs an engine with `stem_silence`
+(thunder-plus `native`, phase 5 S4).
+
+- **Silenced at the effect, not in the mix.** Pass n is the song as it is with STEM groups 1 to n silent
+  (`thunder_render_opts.stem_silence`); the rest is as for picked tracks: the same seed, length, pads and 16-bit layers. A clip's
+  groups are all of one kind.
+- **Which groups a song has** is the engine's rule (`thunder_render_stem_groups`), read from the file with no render: a STEM
+  slot switched on in one of its tracks, buses included. A STEM only an FXO switches on is not counted.
+- **Names** are the song's `stemNm`, cleaned (whole characters, no controls, 16 of them), else what the group's tracks are
+  called, else `Group n`.
+- **A song with STEM gets its stems without asking,** after its plain render is on the pad. The render's sidecar says what
+  groups the song has, so the file is read on the render's thread.
+- **The clip follows the song.** When the file is rendered again or imported again over the clip, its groups are the new
+  ones: faders of ids that stay are kept, the others dropped, new ones at 0 dB. Tracks picked in this app are not replaced.
+- **CLEAR turns it off for that clip** (`stemsOff` in the set), through later renders and imports, until MAKE.
+- **The group editor** of such a song offers SONG'S STEMS (first, unless the clip has picked tracks) or PICK TRACKS. A song
+  without STEM has the screen it had.
+- **A group inside another's bus** is named in one line when the inner one has the higher number: the lower is taken out first
+  and takes it along.
+- **Keys:** a set of stem files is named by the groups' kind and ids, and by the tracks only for picked ones. A plain
+  render's key is as before.

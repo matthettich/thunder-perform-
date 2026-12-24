@@ -146,4 +146,24 @@ void applyStems(session::Clip* clip, const std::string& stemKey, const std::vect
   clip->layers = layers;
 }
 
+bool followSongStems(session::Clip* clip, const std::vector<session::StemGroup>& song) {
+  if (!clip || !clip->fromSong() || clip->stemsOff) return false;
+  for (const session::StemGroup& g : clip->stemGroups)
+    if (g.kind != session::StemGroup::Kind::Effect) return false;
+  bool same = clip->stemGroups.size() == song.size(), changed = false;
+  for (size_t i = 0; same && i < song.size(); i++) same = clip->stemGroups[i].id == song[i].id;
+  if (same) {   // the layers stay; a name may be new
+    for (size_t i = 0; i < song.size(); i++)
+      if (clip->stemGroups[i].name != song[i].name) clip->stemGroups[i].name = song[i].name, changed = true;
+  } else {
+    if (!clip->setStemGroups(song)) return false;
+    changed = true;
+  }
+  unsigned kept = song.empty() ? 0u : 1u;   // REST
+  for (const session::StemGroup& g : song) kept |= 1u << g.id;
+  for (int id = 0; id < session::kStemIds; id++)
+    if (!(kept >> id & 1u) && !clip->faders[id].flat()) clip->faders[id] = session::StemFader(), changed = true;
+  return changed;
+}
+
 }  // namespace tp

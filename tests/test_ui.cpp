@@ -1298,6 +1298,42 @@ int main() {
       check(ui.stemBox(Spot::TrackRow, 0).valid && (ui.stemBox(Spot::TrackRow, 31).valid || ui.stemBox(Spot::Pages).valid), where + "every track is shown or a page away");
       click(ui, ui.stemBox(Spot::Cancel));
       check(!ui.groupsOpen(), where + "CANCEL closes it");
+
+      // A song with STEM groups of its own (decision 63): all eight, one inside another's bus.
+      ui.setStemReader([](const std::string&, tp::SongStems* out, std::string*) {
+        for (int id = 1; id <= 8; id++)
+          out->groups.push_back({"Percussion and noises", id, tp::session::StemGroup::Kind::Effect, 1u << id});
+        out->inner = 3, out->outer = 2;
+        return true;
+      });
+      ui.select(0, 0);
+      const int picked = ui.perform().set().clipAt(0, 0);
+      check(ui.openGroups(picked), where + "open for a song with STEM");
+      ui.pickTracks(false);
+      frame(ui, 2);
+      std::vector<tp::ui::Ui::Box> own = {ui.stemBox(Spot::FromSong), ui.stemBox(Spot::PickTracks), ui.stemBox(Spot::Make),
+                                          ui.stemBox(Spot::Cancel), ui.stemBox(Spot::Clear)};
+      for (int id = 1; id <= 8; id++) own.push_back(ui.stemBox(Spot::Name, id));
+      inside = apart = true;
+      for (size_t i = 0; i < own.size(); i++) {
+        const tp::ui::Ui::Box& a = own[i];
+        inside = inside && a.valid && a.min.x >= 0.0f && a.min.y >= 0.0f && a.max.x <= z.w + 0.5f && a.max.y <= z.h + 0.5f;
+        for (size_t j = i + 1; j < own.size(); j++) {
+          const tp::ui::Ui::Box& b = own[j];
+          apart = apart && !(a.min.x < b.max.x - 0.5f && b.min.x < a.max.x - 0.5f && a.min.y < b.max.y - 0.5f && b.min.y < a.max.y - 0.5f);
+        }
+      }
+      check(inside && apart, where + "SONG'S STEMS: the choice, eight names and the buttons, nothing on anything");
+      click(ui, ui.stemBox(Spot::PickTracks));
+      frame(ui);
+      check(!ui.songStemsShown() && ui.stemBox(Spot::TrackRow, 0).valid &&
+                ui.stemBox(Spot::TrackRow, 0).min.y >= ui.stemBox(Spot::PickTracks).max.y,
+            where + "PICK TRACKS: the tracks, under the choice");
+      click(ui, ui.stemBox(Spot::FromSong));
+      frame(ui);
+      check(ui.songStemsShown(), where + "and SONG'S STEMS again");
+      click(ui, ui.stemBox(Spot::Cancel));
+      check(!ui.groupsOpen(), where + "CANCEL closes that too");
     }
 
     // A song with no stems yet: the page offers to make them.

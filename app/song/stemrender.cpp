@@ -171,8 +171,6 @@ StemResult renderStems(const SongFile& file, const RenderOptions& options, const
   };
   try {
     if (groups.empty() || !session::validStemGroups(groups)) throw Stop{"Those stem groups cannot be used."};
-    for (const session::StemGroup& g : groups)
-      if (g.kind != session::StemGroup::Kind::Tracks) throw Stop{"Stems from the STEM effect are not supported yet."};
     std::vector<session::StemGroup> order = groups;
     std::sort(order.begin(), order.end(), [](const auto& a, const auto& b) { return a.id < b.id; });
 
@@ -182,20 +180,25 @@ StemResult renderStems(const SongFile& file, const RenderOptions& options, const
     const int64_t frames = plain.frames;
     const std::shared_ptr<PadCache> pads = makePadCache();
     FloatWav* before = &plain;
-    uint32_t silent = 0;
+    const bool effect = order.front().kind == session::StemGroup::Kind::Effect;
+    uint32_t silent = 0, silentGroups = 0;   // tracks muted, or STEM groups the engine silences
     const size_t count = order.size();
     for (size_t n = 0; n < count; n++) {
       if (cancel && cancel->load()) throw Stop{};
-      silent |= order[n].tracks;
       SongFile quieter;
-      if (!silenceTracks(file, silent, &quieter)) throw Stop{"The song's mixer could not be read."};
+      if (effect) {
+        silentGroups |= 1u << (order[n].id - 1);
+      } else {
+        silent |= order[n].tracks;
+        if (!silenceTracks(file, silent, &quieter)) throw Stop{"The song's mixer could not be read."};
+      }
       const int at = static_cast<int>(n & 1);
       wav[at] = FloatWav();   // closed, so that the file may be written again
       const auto part = [&](double p) {
         if (progress) progress(kRenderShare * (static_cast<double>(n) + p) / static_cast<double>(count));
       };
       const auto t0 = std::chrono::steady_clock::now();
-      const RenderResult r = renderSong(quieter, options, passes[at], part, cancel, pads.get());
+      const RenderResult r = renderSong(effect ? file : quieter, options, passes[at], part, cancel, pads.get(), silentGroups);
       result.passSeconds.push_back(std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
       if (!r.ok) throw Stop{r.cancelled ? std::string() : r.error};
       if (!wav[at].open(passes[at])) throw Stop{"A pass of the stem render could not be read."};

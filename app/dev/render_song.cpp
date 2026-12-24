@@ -16,6 +16,7 @@
 #include "render.h"
 #include "songfile.h"
 #include "stemrender.h"
+#include "tracks.h"
 #include "audiofile.h"
 
 namespace {
@@ -80,17 +81,19 @@ double since(std::chrono::steady_clock::time_point t) {
 
 int main(int argc, char** argv) {
   if (argc < 3) {
-    std::printf("usage: %s in.thunder out.wav [--max=SECONDS] [--font=FILE] [--no-fold] [--stems=1-4,5-8]\n", argv[0]);
+    std::printf("usage: %s in.thunder out.wav [--max=SECONDS] [--font=FILE] [--no-fold] [--stems=song|1-4,5-8]\n", argv[0]);
     return 2;
   }
   tp::RenderOptions options;
   std::string font;
   std::vector<tp::session::StemGroup> groups;
+  bool songStems = false;
   for (int i = 3; i < argc; i++) {
     const std::string a = argv[i];
     if (a.rfind("--max=", 0) == 0) options.maxSeconds = std::atof(a.c_str() + 6);
     else if (a.rfind("--font=", 0) == 0 && readAll(a.substr(7), &font)) {}
     else if (a == "--no-fold") options.foldTail = false;
+    else if (a == "--stems=song") songStems = true;
     else if (a.rfind("--stems=", 0) == 0 && parseStems(a.substr(8), &groups)) {}
     else { std::printf("cannot use %s\n", a.c_str()); return 2; }
   }
@@ -103,6 +106,16 @@ int main(int argc, char** argv) {
   if (!readAll(argv[1], &bytes) || !tp::readSong(bytes, &file, &error)) {
     std::printf("cannot read %s: %s\n", argv[1], error.c_str());
     return 1;
+  }
+  if (songStems) {
+    tp::SongStems own;
+    if (!tp::readSongStems(file, &own) || own.groups.empty()) {
+      std::printf("this song has no STEM groups\n");
+      return 1;
+    }
+    groups = own.groups;
+    for (const tp::session::StemGroup& g : groups) std::printf("stem group %d: %s\n", g.id, g.name.c_str());
+    if (own.inner) std::printf("group %d is inside the bus of group %d: give it the lower number\n", own.inner, own.outer);
   }
   tp::FitOptions fitOptions;
   fitOptions.gmFont = !font.empty() || options.gmFontRead;
