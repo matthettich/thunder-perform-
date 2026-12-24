@@ -1077,3 +1077,25 @@ there is no copy in this repository.
 - A pattern command moves the STEM on its own track, not the group.
 - Stems keep the song's master chain.
 - Songs without STEM get faders too, from tracks picked in this app. Built last.
+
+## 61. A song's stems are the differences between renders, and a clip plays them as one layered pad
+
+**Decision.** Stages S6 and S7 of `PHASE-5-PLAN.md`. There is no control for them yet (S8).
+
+- **Stems are differences.** Pass 0 is the plain render, taken from the cache; pass n is the song with groups 1 to n silent;
+  stem n is pass (n - 1) minus pass n, REST the last pass. So they add up to the song, shared compressors and all.
+- **A group is tracks** (`session::StemGroup`). The STEM effect is in the interface and refused: the engine cannot silence it yet.
+- **Silent means muted in the mix.** A song with a solo has every solo written out as mutes, since a solo beats a mute.
+- **Stems are 16-bit,** each with the scale that puts its peak at full scale: `<stemKey>.s<id>.wav`, `.rest.wav`, and
+  `.stems.json`, written last. `stemKey` hashes the plain render's key and the groups' ids and tracks; the plain render and
+  its key are as they were.
+- **The plain render comes first.** The clip plays it while its stems are made, and keeps it for the cue and the wave.
+- **One clip, one pad:** the layers go in as a layered pad (`thunder_live_pad_layers_take`, not copied). Level, low cut and
+  high cut a group are live and lock-free like the mixer's faders, sent again whenever the pad is replaced, and saved with
+  the clip. A set without stems is written as before.
+- **Stretched as one.** All layers go through one stretcher with their sum, 30 dB louder, as a guide that decides the
+  phases; without it the layers' levels dipped by up to 1 dB on `ELECTRO`, with it they are within 0.01 dB.
+- **A clip whose layers do not fit the sample budget plays as one file,** and says so.
+- **The cue plays the plain render,** so it does not follow the stem faders.
+- **Measured on two desktop cores,** `ELECTRO` (103 s), two groups: the layers against the song -97 dB RMS, -88 dB peak; a
+  pass takes about as long as the render itself (21 to 36 s, with the machine's load). A layer is 20 MB, in memory and on disk.

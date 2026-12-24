@@ -215,7 +215,7 @@ The plan's concepts (section 2) map onto the engine like this:
 | **Set** (`.tpset`) | The UI's model (phase 1), saved as JSON; a playable snapshot of its audio-side parts goes to the engine as `live.song_publish` does in Thunder Plus. |
 | **Track** | A column in the grid; the engine's own track (mixer channel, sends, effects) once the song is published. |
 | **Scene** | A row: a launch of every clip in it, one clock event. |
-| **Clip** | The UI's model. An audio clip becomes a pad (a buffer) in the engine's pad pool. A Thunder Plus clip becomes either a rendered stem set (phase 6) or a Live engine instance (phase 7). |
+| **Clip** | The UI's model. An audio clip becomes a pad (a buffer) in the engine's pad pool. A Thunder Plus clip becomes either a render, with stems as layers of the same pad (phase 6), or a Live engine instance (phase 7). |
 | **Live engine instance** | One `thunder_live` host per Live clip (phase 7), created and owned by the host, clocked from the same sample timeline. The plan caps these (1 on the phone by default, 4 on desktop). |
 
 The engine has two APIs today:
@@ -224,6 +224,11 @@ The engine has two APIs today:
   pattern. It is what phase 0 uses, and it is how the audio path on all three platforms is proven.
 - `thunder/live.h` — the real one: publish a song, play, tempo, mute/solo, effects, pads, meters, MIDI. This is what
   Thunder Plus's own Android and desktop shells drive, and what phase 1's clock and grid will drive.
+
+**A song clip with stems is one layered pad** (decision 61). `app/song/stemrender.h` makes the layers, `SongRenderer::
+requestStemsFile` caches them beside the plain render, `Clip` keeps the groups, layers and faders, and `loadPads` hands the
+engine 16-bit layers (`thunder_live_pad_layers_take`) or, when they do not fit or a file is gone, the plain render.
+`Perform::setStemFader` is lock-free from any thread; `collect()` passes it to `thunder_live_pad_layer`.
 
 ## The interface
 
