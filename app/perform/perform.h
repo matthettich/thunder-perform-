@@ -35,6 +35,8 @@
 #include <utility>
 #include <vector>
 
+#include "stems.h"
+
 #include "host.h"
 #include "cue.h"
 #include "launcher.h"
@@ -122,6 +124,17 @@ class EnginePads final : public PadOutput, public PadRender {
   // a clip, or when a clip is past the engine's kEnginePads pads (it cannot be heard); the clips that did load still
   // play.
   bool loadPads(const session::Set& set, const std::string& setFolder, std::string* error = nullptr);
+  // ---- stem clips (decision 61) ------------------------------------------------------------------------------------
+  // A clip with layers is one layered pad (live.h). Its faders are kept here by clip and group id (0: REST), apart from
+  // the set as the mixer's faders are, and are sent again whenever the pad is replaced.
+  // Any thread, lock-free: the control thread hands it to the engine at its next followStems().
+  void setStemFader(int clip, int id, const session::StemFader& fader);
+  session::StemFader stemFader(int clip, int id) const;
+  void followStems();                     // control thread: what changed, to thunder_live_pad_layer
+  bool layered(int pad) const { return pad >= 0 && pad < kEnginePads && !layerIds_[pad].empty(); }
+  // Before open(): the engine's sample budget in bytes (a test's small one). 0: the platform's.
+  void setPadBudget(uint64_t bytes) { padBudget_ = bytes; }
+
   // The pads with audio the last loadPads() left in the engine.
   int loadedPads() const { return loaded_; }
   // Control thread, while it plays: every clip that keeps its pitch gets samples made for `bpm`, on a worker thread.
@@ -160,7 +173,29 @@ class EnginePads final : public PadOutput, public PadRender {
   // Frames one thunder_live_process call takes: a longer block is cut into these, with its own frames.
   static constexpr int kMaxBlock = 1024;
 
+  // 16-bit layers on their way into the engine: left, right, left, right ...
+  struct Layers {
+    std::vector<std::vector<int16_t>> audio;
+    std::vector<float> scale;   // one a layer
+    std::vector<int> ids;       // ... and its group's id
+    int64_t frames = 0;
+    int rate = 48000;
+  };
+  // A stem clip's files as samples (float, the clip's gain not in them): the pad's part, warped by speed when `warp`.
+  static bool readLayers(const session::Clip& clip, const std::string& setFolder, bool warp,
+                         std::vector<std::vector<float>>* audio, int* rate, std::string* error);
+  static std::unique_ptr<Layers> packLayers(const session::Clip& clip, std::vector<std::vector<float>>* audio, int rate);
+  int takeLayers(int pad, std::unique_ptr<Layers> layers);   // THUNDER_LIVE_OK or the engine's refusal
+  void sendStems(int pad);
+
   HostCore& host_;
+  uint64_t padBudget_ = 0;
+  std::vector<int> layerIds_[kEnginePads];   // control thread; empty: not a layered pad
+  std::string stemNote_[kEnginePads];        // why a stem clip plays as one file
+  std::atomic<float> stemLevel_[kEnginePads][session::kStemIds];
+  std::atomic<float> stemLow_[kEnginePads][session::kStemIds];
+  std::atomic<float> stemHigh_[kEnginePads][session::kStemIds];
+  std::atomic<bool> stemDirty_[kEnginePads] = {};
   thunder_live* live_ = nullptr;
   int rate_ = 0;
   void sendMixer(thunder_live* L);    // audio thread
@@ -187,6 +222,7 @@ class EnginePads final : public PadOutput, public PadRender {
     double scale = 1.0;
     int rate = 48000;
     std::vector<float> left, right;
+    std::unique_ptr<Layers> layers;   // a layered pad: these and not left / right
   };
   struct Workshop {
     std::mutex lock;
@@ -252,6 +288,15 @@ class Perform final : private BlockSink {
   // and a later engine read one answer (docs/DECISIONS.md item 28).
   session::MixerState& mixer() { return mixer_; }
   const session::MixerState& mixer() const { return mixer_; }
+
+  // ---- stem clips (decision 61) ---------------------------------------------------------------------------------
+  // The groups a clip asks for and its layers are part of the set (session::Clip, edited with editSet). The faders are
+  // live like the mixer's: set here from any thread, lock-free, and written into the file by saveSet. A set swapped in,
+  // or an edit that changes a clip's saved faders or song, brings in the set's own.
+  void setStemFader(int clip, int id, const session::StemFader& fader) { enginePads_.setStemFader(clip, id, fader); }
+  session::StemFader stemFader(int clip, int id) const { return enginePads_.stemFader(clip, id); }
+  // The clip plays as layers (false while its stems are being made, or when they did not fit).
+  bool layered(int clip) const { return enginePads_.layered(clip); }
 
   // ---- transport -----------------------------------------------------------------------------------------------
   // Opens the audio (if it is not running) and starts the musical grid at zero.
@@ -335,6 +380,7 @@ class Perform final : private BlockSink {
   bool loadEnginePads() { return loadEnginePads(launcher_.set()); }
   bool loadEnginePads(const session::Set& set);                 // control thread: the set's clips into the engine; true when it published them
   void pushPad(const PadEvent& event);   // audio thread
+  void takeStemFaders(const session::Set& set, const session::Set* before);
   session::TimePoint clockNow() const { return transport_.now(); }
 
   HostCore& host_;

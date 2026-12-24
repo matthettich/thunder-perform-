@@ -67,6 +67,12 @@ add_executable(test_song_clip test_song_clip.cpp)
 target_link_libraries(test_song_clip PRIVATE tp_song tp_perform Threads::Threads)
 add_test(NAME test_song_clip COMMAND test_song_clip)
 
+# Phase 6, S6 and S7: a song as stems (app/song/stemrender.h), their cache, and the layered pad that plays them.
+add_executable(test_song_stems test_song_stems.cpp)
+target_link_libraries(test_song_stems PRIVATE tp_song tp_perform Threads::Threads)
+target_compile_definitions(test_song_stems PRIVATE TP_ENGINE_SOUNDS="${CMAKE_CURRENT_SOURCE_DIR}/../thunder-plus/sounds")
+add_test(NAME test_song_stems COMMAND test_song_stems)
+
 # Phase 1: the session, with no host, device or window at all.
 tp_session_test(test_session)
 tp_session_test(test_transport)

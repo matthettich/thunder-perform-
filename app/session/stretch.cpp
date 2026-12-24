@@ -62,18 +62,19 @@ void warpSamples(std::vector<float>* left, std::vector<float>* right, const std:
   }
 }
 
-bool stretchSamples(std::vector<float>* left, std::vector<float>* right, int rate, int64_t outFrames, bool loop,
-                    const std::vector<WarpPoint>* warp) {
+bool stretchChannels(std::vector<std::vector<float>>* audio, int rate, int64_t outFrames, bool loop,
+                     const std::vector<WarpPoint>* warp) {
   if (warp && warp->size() < 2) warp = nullptr;
-  const int64_t in = (int64_t)left->size();
+  const int channels = (int)audio->size();
+  if (channels < 1) return false;
+  const int64_t in = (int64_t)audio->front().size();
   if (in < 1 || outFrames < 1 || rate < 1000 || outFrames > (int64_t)1 << 29) return false;
-  const bool stereo = right && !right->empty();
-  if (stereo && (int64_t)right->size() != in) return false;
+  for (const std::vector<float>& c : *audio)
+    if ((int64_t)c.size() != in) return false;
   if (outFrames == in && !warp) return true;
   const double ratio = (double)outFrames / (double)in;
   if (!(ratio >= 0.125 && ratio <= 8.0)) return false;
 
-  const int channels = stereo ? 2 : 1;
   // A fixed seed: the same clip at the same tempo is the same samples every time.
   signalsmith::stretch::SignalsmithStretch<float> stretch(20261222);
   stretch.presetDefault(channels, (float)rate);
@@ -105,7 +106,7 @@ bool stretchSamples(std::vector<float>* left, std::vector<float>* right, int rat
       for (int c = 0; c < channels; c++) {
         std::vector<float>& g = give[(size_t)c];
         g.resize((size_t)(upTo - fed));
-        for (int64_t i = fed; i < upTo; i++) g[(size_t)(i - fed)] = sampleAt(c == 0 ? *left : *right, i, loop);
+        for (int64_t i = fed; i < upTo; i++) g[(size_t)(i - fed)] = sampleAt((*audio)[(size_t)c], i, loop);
       }
       stretch.process(give, (int)(upTo - fed), take, kStep);
       for (int c = 0; c < channels; c++) result[(size_t)c].insert(result[(size_t)c].end(), take[(size_t)c].begin(), take[(size_t)c].end());
@@ -113,7 +114,7 @@ bool stretchSamples(std::vector<float>* left, std::vector<float>* right, int rat
     }
   } else {
   for (int c = 0; c < channels; c++) {
-    const std::vector<float>& from = c == 0 ? *left : *right;
+    const std::vector<float>& from = (*audio)[(size_t)c];
     std::vector<float>& to = source[(size_t)c];
     to.assign((size_t)totalIn, 0.0f);
     for (int64_t i = 0; i < totalIn; i++) {
@@ -137,10 +138,40 @@ bool stretchSamples(std::vector<float>* left, std::vector<float>* right, int rat
       float& end = made[(size_t)(leadOut + outFrames - blend + i)];
       end = end * (1.0f - w) + made[(size_t)(leadOut - blend + i)] * w;
     }
-    std::vector<float>& to = c == 0 ? *left : *right;
+    std::vector<float>& to = (*audio)[(size_t)c];
     to.assign(result[(size_t)c].begin() + (std::ptrdiff_t)leadOut, result[(size_t)c].begin() + (std::ptrdiff_t)(leadOut + outFrames));
   }
   return true;
+}
+
+bool stretchLayers(std::vector<std::vector<float>>* audio, int rate, int64_t outFrames, bool loop,
+                   const std::vector<WarpPoint>* warp) {
+  // The stretcher takes each bin's phase from its loudest channel and turns the others with it. That is linear, so the
+  // followers add up to the guide: 30 dB louder, it is the loudest wherever the layers do not all but cancel.
+  constexpr float kGuide = 32.0f;
+  if (audio->empty() || audio->size() % 2) return false;
+  const size_t frames = audio->front().size();
+  std::vector<std::vector<float>> all(2, std::vector<float>(frames, 0.0f));
+  for (size_t c = 0; c < audio->size(); c++) {
+    if ((*audio)[c].size() != frames) return false;
+    for (size_t i = 0; i < frames; i++) all[c % 2][i] += (*audio)[c][i] * kGuide;
+  }
+  for (std::vector<float>& c : *audio) all.push_back(std::move(c));
+  const bool done = stretchChannels(&all, rate, outFrames, loop, warp);
+  for (size_t c = 0; c < audio->size(); c++) (*audio)[c] = std::move(all[c + 2]);   // as they were when not done
+  return done;
+}
+
+bool stretchSamples(std::vector<float>* left, std::vector<float>* right, int rate, int64_t outFrames, bool loop,
+                    const std::vector<WarpPoint>* warp) {
+  const bool stereo = right && !right->empty();
+  std::vector<std::vector<float>> audio(stereo ? 2 : 1);
+  audio[0].swap(*left);
+  if (stereo) audio[1].swap(*right);
+  const bool done = stretchChannels(&audio, rate, outFrames, loop, warp);
+  audio[0].swap(*left);   // unchanged when not done
+  if (stereo) audio[1].swap(*right);
+  return done;
 }
 
 }  // namespace session

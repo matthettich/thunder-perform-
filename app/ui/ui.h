@@ -134,6 +134,11 @@ class Ui {
   bool importSong(const std::string& path, std::string* error = nullptr);
   // How far the render for clip `index` is, 0 .. 1; -1 when none is being made.
   double songProgress(int index) const;
+  // Asks for a song clip's stems (decision 61): the groups go on the clip, and once its plain render is there the layers
+  // are made in the background and put on it. An empty list takes the stems away. No control calls this yet.
+  bool setClipStems(int clip, std::vector<session::StemGroup> groups, std::string* error = nullptr);
+  // How far the stems for clip `index` are, 0 .. 1; -1 when none are being made.
+  double stemProgress(int index) const;
   void setSongRenderer(std::unique_ptr<SongRenderer> renderer);   // for a test, in place of the engine's
   // The shell's General MIDI font, for the songs that use it. Before setProfileFolder and loadSet, which ask for renders.
   void setGmFont(FontReader read) { songOptions_.gmFontRead = std::move(read); }
@@ -374,12 +379,14 @@ class Ui {
     int clip = -1;
     std::string song;        // as the clip stores it
     bool import = false;     // a person just put it there: when it fails, the pad goes back to what it was
+    bool stems = false;      // the clip's layers, after its plain render
     bool fresh = false;      // ... which was empty
     session::Clip before;    // ... or this
     double progress = 0.0;
   };
   SongRenderer* songs();     // made when first needed; null without a folder of our own
   bool askSong(int clip, SongJob job);
+  void askStems(int clip);
   void askSongs();           // every song in the set: a render that is there already costs a file read
   void takeSongs();
   void dropSongs();

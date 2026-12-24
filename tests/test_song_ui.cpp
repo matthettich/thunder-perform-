@@ -51,6 +51,25 @@ std::atomic<bool> release{false};
 std::atomic<int> renders{0};
 
 // The song's text says what happens: "wait" renders until released, "fail" fails. 8 beats at 120 BPM.
+// Stems of the stand-in's song: a silent 16-bit layer a group, and REST.
+std::atomic<int> stemRenders{0};
+bool stems(const std::string&, const tp::RenderOptions& o, const std::vector<tp::session::StemGroup>& groups, const std::string&,
+           const std::string& prefix, const std::function<void(double)>&, const std::atomic<bool>*,
+           std::vector<tp::session::StemLayer>* layers, std::string*) {
+  stemRenders++;
+  const uint32_t data = 4 * (uint32_t)o.sampleRate * 4;
+  std::string bytes = wav(o.sampleRate, 0).substr(0, 44) + std::string(data, '\0');
+  const auto le = [&bytes](int at, uint32_t v, int n) { for (int i = 0; i < n; i++) bytes[(size_t)(at + i)] = (char)((v >> (8 * i)) & 0xff); };
+  le(4, 36 + data, 4); le(20, 1, 2); le(28, (uint32_t)o.sampleRate * 4, 4); le(32, 4, 2); le(34, 16, 2); le(40, data, 4);
+  for (size_t i = 0; i <= groups.size(); i++) {
+    tp::session::StemLayer l;
+    l.id = i < groups.size() ? groups[i].id : 0;
+    writeAll(prefix + (l.id ? ".s" + std::to_string(l.id) : std::string(".rest")) + ".wav", bytes);
+    layers->push_back(l);
+  }
+  return true;
+}
+
 std::unique_ptr<tp::SongRenderer> renderer(const fs::path& folder) {
   return std::make_unique<tp::SongRenderer>(folder.string(), [](const std::string& bytes, const tp::RenderOptions& o, const std::string& out,
       const std::function<void(double)>& progress, const std::atomic<bool>* cancel, tp::SongInfo* info, std::string* error) {
@@ -67,7 +86,7 @@ std::unique_ptr<tp::SongRenderer> renderer(const fs::path& folder) {
     info->peak = 0.2;
     if (bytes.find("notes") != std::string::npos) info->issues = {{"font", "Pad 01 is silent."}};
     return true;
-  });
+  }, stems);
 }
 
 void frame(tp::ui::Ui& ui, int count = 1) {
@@ -151,6 +170,16 @@ int main() {
     check(ui.perform().padError().empty(), "the engine took it " + ui.perform().padError());
     release = false;
 
+    // Stems: the clip plays on as it is, and becomes layers when they are there.
+    tp::session::StemGroup group;
+    group.tracks = 1;
+    check(ui.setClipStems(index, {group}, &why) && at(ui, 0, 0)->stemGroups.size() == 1, "stems are asked for " + why);
+    check(ui.songProgress(index) < 0, "the pad shows no render for them");
+    check(until(ui, [&] { return ui.stemProgress(index) < 0 && at(ui, 0, 0)->layers.size() == 2; }) && ui.perform().layered(index) &&
+              ui.perform().padError().empty(),
+          "one layered pad " + ui.perform().padError());
+    check(!ui.setClipStems(index, {group, group}, &why), "a bad list is refused");
+
     // A song that fails leaves the pad as it was.
     const Clip before = *at(ui, 0, 0);
     check(ui.importSelected((from / "fail.thunder").string(), &why), "another song on the same pad");
@@ -205,6 +234,9 @@ int main() {
     ui.setSongRenderer(renderer(home / "songs"));
     check(ui.loadSet(setFile, &why) && until(ui, [&] { return ui.songProgress(ui.perform().set().clipAt(0, 0)) < 0 && ui.songProgress(ui.perform().set().clipAt(2, 1)) < 0; }), "the set opens " + why);
     check(renders == made && at(ui, 0, 0)->sync && fs::exists(at(ui, 0, 0)->audio), "with its songs from the cache");
+    const int index = ui.perform().set().clipAt(0, 0);
+    check(until(ui, [&] { return ui.stemProgress(index) < 0; }) && stemRenders == 1 && at(ui, 0, 0)->layers.size() == 2,
+          "and its stems");
   }
   fs::remove_all(home / "songs", ec);
   {
@@ -212,6 +244,9 @@ int main() {
     ui.setSongRenderer(renderer(home / "elsewhere"));
     check(ui.loadSet(setFile, &why) && until(ui, [&] { return fs::exists(at(ui, 0, 0)->audio); }), "on another machine they are made again");
     check(at(ui, 0, 0)->audio.find("elsewhere") != std::string::npos && at(ui, 0, 0)->beats() == 8.0, "in that machine's own folder");
+    check(until(ui, [&] { return stemRenders == 2 && ui.stemProgress(ui.perform().set().clipAt(0, 0)) < 0 && at(ui, 0, 0)->layers.size() == 2 &&
+                                  at(ui, 0, 0)->layers[0].file.find("elsewhere") != std::string::npos; }),
+          "and so are the stems");
     check(ui.perform().saveSet(setFile, &why), "saved there");
   }
   fs::remove(shows / "media" / "wait.thunder", ec);

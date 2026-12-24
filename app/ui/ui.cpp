@@ -477,6 +477,7 @@ bool Ui::importSelected(const std::string& path, std::string* error) {
     clip.song.clear();
     clip.songKey.clear();
     clip.songNotes.clear();
+    clip.clearStems();
     const bool fresh = cell.kind != session::CellKind::Clip;
     if (!session::importClipAudio(&clip, setFolder_, path, why)) {
       if (why->empty()) *why = "the file did not import";
@@ -556,6 +557,7 @@ bool Ui::importSong(const std::string& path, std::string* error) {
       clip->song = stored;
       clip->songKey.clear();
       clip->songNotes.clear();
+      clip->clearStems();
       return true;
     }
     session::Clip clip;
@@ -610,8 +612,44 @@ void Ui::dropSongs() {
 
 double Ui::songProgress(int index) const {
   for (const SongJob& job : songJobs_)
-    if (job.clip == index) return job.progress;
+    if (job.clip == index && !job.stems) return job.progress;   // stems leave the pad as it is
   return -1.0;
+}
+
+double Ui::stemProgress(int index) const {
+  for (const SongJob& job : songJobs_)
+    if (job.clip == index && job.stems) return job.progress;
+  return -1.0;
+}
+
+bool Ui::setClipStems(int index, std::vector<session::StemGroup> groups, std::string* error) {
+  const bool done = edit([&](session::Set* set, std::string* why) {
+    session::Clip* clip = set->clip(index);
+    if (!clip || !clip->setStemGroups(std::move(groups))) { *why = "stems need a song clip and 1 to 8 groups"; return false; }
+    return true;
+  }, "stems", error);
+  if (done) askStems(index);
+  return done;
+}
+
+// After the plain render: a clip whose stems are made costs a file read. A plain render still on its way asks for them
+// when it lands (takeSongs).
+void Ui::askStems(int index) {
+  SongRenderer* const r = songs();
+  const session::Clip* clip = perform_.set().clip(index);
+  for (size_t i = songJobs_.size(); i-- > 0;) {
+    if (songJobs_[i].clip != index) continue;
+    if (!songJobs_[i].stems) return;
+    if (r) r->forget(songJobs_[i].id);
+    songJobs_.erase(songJobs_.begin() + (std::ptrdiff_t)i);
+  }
+  if (!r || !clip || !clip->fromSong() || clip->stemGroups.empty()) return;
+  SongJob job;
+  job.stems = true;
+  job.clip = index;
+  job.song = clip->song;
+  job.id = r->requestStemsFile(session::resolveSetPath(setFolder_, clip->song), songOptions_, clip->stemGroups);
+  songJobs_.push_back(std::move(job));
 }
 
 void Ui::takeSongs() {
@@ -634,6 +672,24 @@ void Ui::takeSongs() {
       continue;
     }
     const std::string name = clip->name;
+    if (job.stems) {
+      // The plain render stays as it is whatever happens here.
+      if (state.status == SongStatus::Ready && !clip->stemGroups.empty() && clip->songKey == state.key &&
+          state.stemKey == stemsKey(state.key, clip->stemGroups)) {
+        bool same = clip->stemKey == state.stemKey && clip->layers.size() == state.layers.size();
+        for (size_t k = 0; same && k < state.layers.size(); k++) same = clip->layers[k].file == state.layers[k].file;
+        // Even the same layers are applied: their files may have just been made again, and the pad reads them then.
+        const bool put = edit([&](session::Set* set, std::string*) {
+          applyStems(set->clip(job.clip), state.stemKey, state.layers);
+          return true;
+        }, "stems");
+        if (put && !same) note("song: '" + name + "': its stems are ready");
+      } else if (state.status == SongStatus::Failed) {
+        note("song: '" + name + "': " + (state.message.empty() ? "the stems could not be rendered" : state.message));
+      }
+      songs_->forget(job.id);
+      continue;
+    }
     if (state.status == SongStatus::Ready) {
       if (clip->songKey != state.key || clip->audio != state.song.wavPath) {
         const bool put = edit([&](session::Set* set, std::string*) {
@@ -669,12 +725,15 @@ void Ui::takeSongs() {
       note("song: '" + name + "': " + why);
     }
     songs_->forget(job.id);
+    if (state.status == SongStatus::Ready) askStems(job.clip);
   }
   if (!songJobs_.empty()) return;
   // All there: what this set plays stays, and of the rest only the newest few gigabytes.
   std::set<std::string> keep;
-  for (const session::Clip& clip : perform_.set().clips)
+  for (const session::Clip& clip : perform_.set().clips) {
     if (!clip.songKey.empty()) keep.insert(clip.songKey);
+    if (!clip.stemKey.empty()) keep.insert(clip.stemKey);
+  }
   songs_->prune(kSongCacheBytes, std::move(keep));
 }
 
