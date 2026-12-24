@@ -992,3 +992,24 @@ engine's commit and `kRendererVersion`. The same song costs a file read; anythin
 - **A hit needs the `.json` and a WAV of the length it says.** The `.json` is written last, so a crash leaves a miss.
 - **The cache can always be made again,** so `prune` drops the least recently used first, never one that is in use.
 - **Raise `kRendererVersion`** whenever a change in `app/song` alters a render's sound or length.
+
+## 54. A song goes on a pad with IMPORT, and its clip is an ordinary one
+
+**Decision.** IMPORT takes a `.thunder` (or `.json`) as it takes a sound, told by its first bytes. The clip keeps the song, the
+render's key and the list of what is missing (`Clip::song`, `songKey`, `songNotes`); its `audio` is the render, so launching,
+stretching, the cue and saving needed nothing new.
+
+- **The song is copied into the set's `media` folder** (on the first save, for a set that has no file yet). The renders are in
+  the app's own `songs` folder, and a set opened somewhere else makes them again.
+- **Opening a set asks for every song in it.** One that is rendered costs a file read. After an app update that changes the
+  key, the clip plays its old render until the new one is in.
+- **While it renders** a new pad is silent and shows the percentage; a pad that had a sound keeps it. A song that fails leaves
+  the pad as it was.
+- **Tempo:** the song's own, never listened for. It follows the set by speed at first, like any loop. A song with tempo
+  changes plays at its own speed. A new render of the same length keeps the part, tempo and sync a person chose.
+- **SONG takes FIND's place in the panel** for such a clip, and lists what the render leaves out.
+- **Android's picker shows every file:** a `.thunder` has no registered type, so an audio-only picker greys it out.
+- **The General MIDI font is not in the app** (24 MB), so instruments that need it are silent and listed.
+- **On Windows the app now runs in UTF-8** (`platform/win/utf8.manifest`), so a song or a user name outside the system's code
+  page is found. That was wrong for sounds too.
+- **Tried with `ELECTRO`:** 224 beats at 131 BPM, about 30 s to render on two desktop cores.

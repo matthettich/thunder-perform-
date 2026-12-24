@@ -144,6 +144,7 @@ int main(int argc, char** argv) {
   bool cue = false;
   bool midi = false;
   bool setPanel = false;
+  bool whole = false;
   std::string home;   // the app's own folder
   double zoom = 0.0;
   bool asked = false;
@@ -162,6 +163,7 @@ int main(int argc, char** argv) {
     else if (a == "--cue") cue = true;
     else if (a == "--set-panel") setPanel = true;
     else if (a == "--home" && i + 1 < argc) home = argv[++i];
+    else if (a == "--whole") whole = true;   // with --import: waits until a song is rendered
     else if (a == "--midi") midi = true;   // MIDI on, with a few things mapped and one picked
     else if (a == "--warp" && i + 1 < argc) zoom = std::atof(argv[++i]);   // with --import: warped, and the wave this much closer
     else if (a == "--import" && i + 1 < argc) import = argv[++i];   // into the second scene's first pad, with EDIT on
@@ -196,13 +198,18 @@ int main(int argc, char** argv) {
     std::string why;
     if (!ui.loadSet(setPath, &why)) std::fprintf(stderr, "set did not load: %s\n", why.c_str());
   }
+  if (!home.empty()) ui.setProfileFolder(home);
   if (!import.empty()) {
     std::string why;
     ui.select(0, 1);
     if (!ui.importSelected(import, &why)) std::fprintf(stderr, "no import: %s\n", why.c_str());
     ui.setEditing(true);
+    // A song (with --home, where its render is kept) is waited for, unless --seconds is what counts.
+    while (whole && ui.songProgress(ui.perform().set().clipAt(0, 1)) >= 0.0) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(20));
+      ui.pump();
+    }
   }
-  if (!home.empty()) ui.setProfileFolder(home);
   ui.showSet(setPanel);
   ui.setMixPage(page);
   ui.setCueing(cue);

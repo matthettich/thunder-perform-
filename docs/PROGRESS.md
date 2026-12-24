@@ -2,7 +2,7 @@
 
 Where the clip launcher stands and what comes next. Updated with every PR. The older log is `PROGRESS-ARCHIVE.md`.
 
-## Now (22 Dec 2026)
+## Now (23 Dec 2026)
 
 **One branch again.** The files, mixer and sound branches are merged into `dev`. A clip plays its own WAV from the exact
 frame it was launched on, and the mixer band changes what is heard. **Start from `dev`.**
@@ -15,7 +15,7 @@ frame it was launched on, and the mixer band changes what is heard. **Start from
 | 3 | DJ EQ / filter, sends, FX, cue output | 90% | EQ with kills, filter, held beat repeat, delay and reverb on every track, a cue on 3 / 4 or split; trying the cue on a real interface is left |
 | 4 | MIDI Learn, controller profiles | 85% | Every control on the grid and the mixer can be learned, kept in the set and as one stored map (decision 47); trying it with a real controller is left, on all three platforms |
 | 5 | STEM module (Thunder Plus `beta` + `native`) | 0% | |
-| 6 | Rendered Thunder Plus clips, stem faders | 50% | P1 to P4 of `PHASE-6-PLAN.md`: the whole engine is built (decision 50), a song is read and checked (51) and rendered to a looping WAV (52), in the background and kept (53). Not in the window yet: next P5, the clip on a pad |
+| 6 | Rendered Thunder Plus clips, stem faders | 65% | P1 to P5 of `PHASE-6-PLAN.md`: IMPORT takes a `.thunder`, which is rendered in the background and plays as a clip (decisions 50 to 54). Next: P6, chop data; then sample layers, which need an engine PR |
 | 7 | Live Thunder Plus clips | 0% | |
 | 8 | Ableton Link, sample browser, soak tests, alpha | 0% | |
 
@@ -41,7 +41,7 @@ clip start is `thunder_live_note_on_x`, a stop is `thunder_live_stop_track`, the
 ```
 git submodule update --init --depth 1
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo
-cmake --build build && ctest --test-dir build --output-on-failure    # 20 programs
+cmake --build build && ctest --test-dir build --output-on-failure    # 22 programs
 ./build/app/thunder_perform_shot --out /tmp/ui.ppm --playing --seconds 3 --size 1280 800    # the window as a picture
 ```
 
@@ -63,5 +63,6 @@ The rolling Android build, from the last green push:
 
 ## Needs Matt
 
+- **A song on the Fold:** EDIT, press an empty pad, IMPORT, pick a `.thunder`. How long does it take to reach 100%, and does it loop cleanly?
 - The Fold: **uninstall the old test build once** (its key changed with every build, decision 49), then install the new one and follow `docs/REVIEW-PHASE-0.md`, then press around the grid.
 - GitHub Pages for the old web app can be turned off (repo settings).

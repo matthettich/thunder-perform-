@@ -35,6 +35,7 @@
 #include <string>
 #include <vector>
 
+#include "clip.h"        // looksLikeSong
 #include "audiofile.h"   // readAudioFileInfo, uniqueImportPath: the picked file is checked and named here
 #include "session.h"     // loadSet: a picked set is parsed before it replaces the phone's
 #include "ui.h"
@@ -336,7 +337,7 @@ bool copyAudio(JNIEnv* env, const std::string& uri, const tp::ui::FileRequest& r
   // done here too because the copy is already a file of ours)
   tp::session::AudioFileInfo info;
   std::string why;
-  if (!tp::session::readAudioFileInfo(temp, &info, &why)) {
+  if (!tp::looksLikeSong(temp) && !tp::session::readAudioFileInfo(temp, &info, &why)) {   // a song is read by the renderer
     std::remove(temp.c_str());
     const std::string prefix = temp + ": ";   // readAudioFileInfo names the file it refused, and this one is ours
     if (why.rfind(prefix, 0) == 0) why.erase(0, prefix.size());
@@ -503,8 +504,9 @@ bool pickDocument(const char* mime, const tp::ui::FileRequest& request, std::str
 }
 
 bool pickAudio(const tp::ui::FileRequest& request, std::string* path, std::string* error) {
+  // Every file, as for a set: a Thunder Plus song has no registered type, and an audio-only picker would grey it out.
   (void)path;
-  return pickDocument("audio/*", request, error);
+  return pickDocument("*/*", request, error);
 }
 
 bool pickSet(const tp::ui::FileRequest& request, std::string* path, std::string* error) {

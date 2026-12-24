@@ -93,7 +93,7 @@ endif()
 tp_warnings(tp_session)
 
 # ---- The render cache and its worker: no engine, so the ThreadSanitizer build can run its queue test ----------
-add_library(tp_song_cache STATIC song/cache.cpp)
+add_library(tp_song_cache STATIC song/cache.cpp song/clip.cpp)
 target_include_directories(tp_song_cache PUBLIC song)
 target_link_libraries(tp_song_cache PUBLIC tp_session Threads::Threads)
 target_compile_features(tp_song_cache PUBLIC cxx_std_17)
@@ -177,7 +177,7 @@ include("${CMAKE_CURRENT_SOURCE_DIR}/../cmake/imgui.cmake")
 add_library(tp_ui STATIC ui/ui.cpp)
 add_dependencies(tp_ui tp_fonts)
 target_include_directories(tp_ui PUBLIC ui PRIVATE ${TP_FONT_GEN})
-target_link_libraries(tp_ui PUBLIC tp_perform tp_imgui tp_midi)
+target_link_libraries(tp_ui PUBLIC tp_perform tp_imgui tp_midi tp_song)
 target_compile_features(tp_ui PUBLIC cxx_std_17)
 tp_warnings(tp_ui)
 
@@ -207,6 +207,7 @@ if(WIN32 AND THUNDER_BUILD_SHELLS)
   add_executable(ThunderPerform WIN32
     platform/win/main_win.cpp
     platform/win/icon.rc
+    platform/win/utf8.manifest   # CMake merges it into the program
     "${imgui_SOURCE_DIR}/backends/imgui_impl_win32.cpp"
     "${imgui_SOURCE_DIR}/backends/imgui_impl_dx11.cpp")
   # comdlg32: GetOpenFileNameW/GetSaveFileNameW, the shell's file dialogs (decision 28).

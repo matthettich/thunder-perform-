@@ -1,0 +1,244 @@
+// Phase 6, P5: a Thunder Plus song put on a pad through the window. A stand-in makes the renders, so what the pad shows
+// while it waits, what it takes, and what happens when a render fails are tested exactly; ImGui draws into nothing.
+#include <atomic>
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <memory>
+#include <string>
+#include <thread>
+
+#include "audiofile.h"
+#include "host.h"
+#include "imgui.h"
+#include "ui.h"
+
+namespace fs = std::filesystem;
+using tp::session::Clip;
+
+namespace {
+
+int failures = 0;
+
+void check(bool ok, const std::string& what) {
+  std::printf("%s  %s\n", ok ? "ok  " : "FAIL", what.c_str());
+  if (!ok) failures++;
+}
+
+void writeAll(const fs::path& path, const std::string& bytes) {
+  std::ofstream f(path, std::ios::binary);
+  f.write(bytes.data(), (std::streamsize)bytes.size());
+}
+
+// A stereo float WAV of a quiet sine.
+std::string wav(int rate, int frames) {
+  std::string out;
+  const auto le = [&out](uint32_t v, int bytes) { for (int i = 0; i < bytes; i++) out.push_back((char)((v >> (8 * i)) & 0xff)); };
+  const uint32_t data = (uint32_t)frames * 8;
+  out += "RIFF"; le(36 + data, 4); out += "WAVEfmt "; le(16, 4); le(3, 2); le(2, 2); le((uint32_t)rate, 4);
+  le((uint32_t)rate * 8, 4); le(8, 2); le(32, 2); out += "data"; le(data, 4);
+  for (int i = 0; i < frames; i++) {
+    const float v = 0.2f * std::sin((float)i * 0.05f);
+    for (int c = 0; c < 2; c++) out.append((const char*)&v, 4);
+  }
+  return out;
+}
+
+std::atomic<bool> release{false};
+std::atomic<int> renders{0};
+
+// The song's text says what happens: "wait" renders until released, "fail" fails. 8 beats at 120 BPM.
+std::unique_ptr<tp::SongRenderer> renderer(const fs::path& folder) {
+  return std::make_unique<tp::SongRenderer>(folder.string(), [](const std::string& bytes, const tp::RenderOptions& o, const std::string& out,
+      const std::function<void(double)>& progress, const std::atomic<bool>* cancel, tp::SongInfo* info, std::string* error) {
+    renders++;
+    progress(0.5);
+    while (bytes.find("wait") != std::string::npos && !release.load() && !cancel->load()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    if (cancel->load()) return false;
+    if (bytes.find("fail") != std::string::npos) { *error = "No good."; return false; }
+    writeAll(out, wav(o.sampleRate, 4 * o.sampleRate));
+    info->sampleRate = o.sampleRate;
+    info->musicalFrames = info->fileFrames = 4 * o.sampleRate;
+    info->bpm = 120;
+    info->beats = 8;
+    info->peak = 0.2;
+    if (bytes.find("notes") != std::string::npos) info->issues = {{"font", "Pad 01 is silent."}};
+    return true;
+  });
+}
+
+void frame(tp::ui::Ui& ui, int count = 1) {
+  for (int i = 0; i < count; i++) {
+    ImGui::GetIO().DeltaTime = 1.0f / 60.0f;
+    ImGui::NewFrame();
+    ui.frame();
+    ImGui::Render();
+  }
+}
+
+bool until(tp::ui::Ui& ui, const std::function<bool()>& done) {
+  for (int i = 0; i < 4000 && !done(); i++) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    frame(ui);
+  }
+  return done();
+}
+
+void press(tp::ui::Ui& ui, const tp::ui::Ui::Box& box) {
+  ImGuiIO& io = ImGui::GetIO();
+  io.AddMousePosEvent((box.min.x + box.max.x) * 0.5f, (box.min.y + box.max.y) * 0.5f);
+  frame(ui);
+  io.AddMouseButtonEvent(0, true);
+  frame(ui);
+  io.AddMouseButtonEvent(0, false);
+  frame(ui);
+}
+
+const Clip* at(const tp::ui::Ui& ui, int track, int scene) {
+  const tp::session::Set& set = ui.perform().set();
+  return set.clip(set.clipAt(track, scene));
+}
+
+}  // namespace
+
+int main() {
+  std::error_code ec;
+  const fs::path root = fs::temp_directory_path() / ("tp_song_ui_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+  const fs::path home = root / "home", shows = root / "show", from = root / "songs";
+  for (const fs::path& p : {home, shows, from}) fs::create_directories(p, ec);
+  writeAll(from / "wait.thunder", "{\"wait\":1}");
+  writeAll(from / "good.thunder", " \n{\"good\":1}");
+  writeAll(from / "notes.thunder", "{\"notes\":1}");
+  writeAll(from / "fail.thunder", "{\"fail\":1}");
+  writeAll(from / "tone.wav", wav(48000, 24000));
+
+  tp::HostOptions options;
+  options.nullAudio = true;
+  options.platform = "test";
+  options.enginePin = "test";
+  tp::HostCore host(options);
+  tp::ui::init(tp::ui::Display());
+  ImGuiIO& io = ImGui::GetIO();
+  io.DisplaySize = ImVec2(1280, 800);
+  io.Fonts->Build();
+  io.Fonts->SetTexID((ImTextureID)(intptr_t)1);
+
+  tp::session::Set set;
+  set.reset(3, 3);
+  std::string why;
+  const std::string setFile = (shows / "show.tpset").string();
+  {
+    tp::ui::Ui ui(host, set, shows.string());
+    ui.perform().anchorClock(48000, 120.0);
+    frame(ui);
+    ui.select(0, 0);
+    check(!ui.importSelected((from / "good.thunder").string(), &why) && !why.empty() && ui.perform().set().clipAt(0, 0) < 0,
+          "with nowhere to render to, a song is refused and the pad stays empty: " + why);
+    ui.setSongRenderer(renderer(home / "songs"));
+
+    check(ui.importSelected((from / "wait.thunder").string(), &why), "a song goes on an empty pad " + why);
+    const int index = ui.perform().set().clipAt(0, 0);
+    check(at(ui, 0, 0) && at(ui, 0, 0)->name == "wait" && at(ui, 0, 0)->song == "media/wait.thunder" && fs::exists(shows / "media" / "wait.thunder"),
+          "named after its file, which is copied into the set's media folder");
+    check(until(ui, [&] { return ui.songProgress(index) == 0.5; }) && at(ui, 0, 0)->audio.empty(), "and the pad says how far the render is");
+    release = true;
+    check(until(ui, [&] { return ui.songProgress(index) < 0; }) && !at(ui, 0, 0)->audio.empty(), "ready: the clip has its sound");
+    check(at(ui, 0, 0)->beats() == 8.0 && at(ui, 0, 0)->bpm == 120.0 && at(ui, 0, 0)->sync, "8 beats at the song's own tempo, following the set's");
+    check(!ui.detecting(), "and nobody listened for a tempo that was written in it");
+    check(ui.perform().padError().empty(), "the engine took it " + ui.perform().padError());
+    release = false;
+
+    // A song that fails leaves the pad as it was.
+    const Clip before = *at(ui, 0, 0);
+    check(ui.importSelected((from / "fail.thunder").string(), &why), "another song on the same pad");
+    check(at(ui, 0, 0)->audio == before.audio, "which plays what it had while it waits");
+    check(until(ui, [&] { return ui.songProgress(index) < 0; }) && at(ui, 0, 0)->song == before.song && at(ui, 0, 0)->songKey == before.songKey &&
+              at(ui, 0, 0)->audio == before.audio && ui.error().find("No good.") != std::string::npos,
+          "it failed: the pad has its old song back, and the reason is said");
+    ui.select(1, 0);
+    check(ui.importSelected((from / "fail.thunder").string(), &why) && until(ui, [&] { return !at(ui, 1, 0); }), "on an empty pad: it is empty again");
+
+    // Taken off its pad, or replaced by a sound, while it is made.
+    check(ui.importSelected((from / "wait.thunder").string(), &why) && until(ui, [&] { return at(ui, 1, 0) && !at(ui, 1, 0)->audio.empty(); }), "the same song again is there at once");
+    writeAll(from / "wait2.thunder", "{\"wait\":2}");
+    ui.select(2, 0);
+    check(ui.importSelected((from / "wait2.thunder").string(), &why) && ui.clearSelected(&why), "CLEAR while it renders");
+    check(until(ui, [&] { return ui.songProgress(2) < 0; }) && !at(ui, 2, 0), "ends the render");
+    check(ui.importSelected((from / "wait2.thunder").string(), &why) && ui.importSelected((from / "tone.wav").string(), &why), "a sound over a song that is being made");
+    release = true;
+    frame(ui, 30);
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    frame(ui, 5);
+    check(at(ui, 2, 0) && !at(ui, 2, 0)->fromSong() && at(ui, 2, 0)->frames == 24000, "stays the sound");
+    until(ui, [&] { return !ui.detecting(); });
+
+    // What is missing is in the panel.
+    ui.select(2, 1);
+    check(ui.importSelected((from / "notes.thunder").string(), &why) && until(ui, [&] { return at(ui, 2, 1) && !at(ui, 2, 1)->audio.empty(); }), "a song that is not whole here");
+    check(at(ui, 2, 1)->songNotes.size() == 1 && at(ui, 2, 1)->songNotes[0] == "Pad 01 is silent.", "says what is missing");
+    frame(ui);
+    check(ui.songBox().valid, "SONG is in the panel");
+    press(ui, ui.songBox());
+    check(ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel), "and opens the list");
+    io.AddKeyEvent(ImGuiKey_Escape, true);
+    frame(ui);
+    io.AddKeyEvent(ImGuiKey_Escape, false);
+    frame(ui);
+    // On a phone, folded and open.
+    for (const ImVec2& size : {ImVec2(412, 900), ImVec2(840, 720)}) {
+      io.DisplaySize = size;
+      frame(ui, 2);
+      check(ui.songBox().valid && ui.songBox().max.x <= size.x && ui.songBox().max.y <= size.y, "SONG fits a phone");
+    }
+    io.DisplaySize = ImVec2(1280, 800);
+    frame(ui);
+    check(ui.perform().saveSet(setFile, &why), "the set is saved " + why);
+  }
+
+  // Opened again: from the cache, with nothing rendered; without the cache, rendered again; without the song, as it was.
+  {
+    const int made = renders;
+    tp::ui::Ui ui(host);
+    ui.setSongRenderer(renderer(home / "songs"));
+    check(ui.loadSet(setFile, &why) && until(ui, [&] { return ui.songProgress(ui.perform().set().clipAt(0, 0)) < 0 && ui.songProgress(ui.perform().set().clipAt(2, 1)) < 0; }), "the set opens " + why);
+    check(renders == made && at(ui, 0, 0)->sync && fs::exists(at(ui, 0, 0)->audio), "with its songs from the cache");
+  }
+  fs::remove_all(home / "songs", ec);
+  {
+    tp::ui::Ui ui(host);
+    ui.setSongRenderer(renderer(home / "elsewhere"));
+    check(ui.loadSet(setFile, &why) && until(ui, [&] { return fs::exists(at(ui, 0, 0)->audio); }), "on another machine they are made again");
+    check(at(ui, 0, 0)->audio.find("elsewhere") != std::string::npos && at(ui, 0, 0)->beats() == 8.0, "in that machine's own folder");
+    check(ui.perform().saveSet(setFile, &why), "saved there");
+  }
+  fs::remove(shows / "media" / "wait.thunder", ec);
+  {
+    tp::ui::Ui ui(host);
+    ui.setSongRenderer(renderer(home / "elsewhere"));
+    check(ui.loadSet(setFile, &why), "with its song file gone the set opens");
+    const int index = ui.perform().set().clipAt(0, 0);
+    check(until(ui, [&] { return ui.songProgress(index) < 0; }) && at(ui, 0, 0) && fs::exists(at(ui, 0, 0)->audio) && at(ui, 0, 0)->fromSong(),
+          "and the clip keeps the sound it had");
+  }
+
+  // A set with no file yet: its songs are copied when it is saved.
+  {
+    tp::ui::Ui ui(host, set);
+    ui.setSongRenderer(renderer(home / "songs"));
+    ui.select(0, 0);
+    check(ui.importSelected((from / "good.thunder").string(), &why) && until(ui, [&] { return at(ui, 0, 0) && !at(ui, 0, 0)->audio.empty(); }), "a song in a set with no file");
+    static std::string target;
+    target = (root / "later" / "new.tpset").string();
+    fs::create_directories(root / "later", ec);
+    ui.setFileChooser([](void*, const tp::ui::FileRequest&, std::string* path, std::string*) { *path = target; return true; });
+    check(ui.save(&why) && at(ui, 0, 0)->song == "media/good.thunder" && fs::exists(root / "later" / "media" / "good.thunder"), "saving it takes the song along " + why);
+  }
+
+  tp::ui::shutdown();
+  fs::remove_all(root, ec);
+  std::printf("%s\n", failures == 0 ? "PASS" : "FAIL");
+  return failures == 0 ? 0 : 1;
+}

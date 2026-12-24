@@ -26,7 +26,9 @@ tp_test(test_tone)        # the phase 0 gate: the engine's tone through the host
 tp_test(test_bridge)      # the host's commands, replies and events
 tp_test(test_report)      # the --selftest JSON: escaped errors, and a report that could not be written
 tp_test(test_ui)          # the native window, built headlessly and driven like a finger would
-target_link_libraries(test_ui PRIVATE tp_ui)   # only the UI test needs Dear ImGui
+target_link_libraries(test_ui PRIVATE tp_ui)   # only the UI tests need Dear ImGui
+tp_test(test_song_ui)     # a Thunder Plus song on a pad, through the window, with a stand-in for the render
+target_link_libraries(test_song_ui PRIVATE tp_ui)
 
 # Phase 6: the engine this build links has the effects and ...pump, and a song's track effects are heard (decision 50).
 if(THUNDER_ENGINE_FULL)
@@ -54,6 +56,11 @@ add_test(NAME test_song_queue COMMAND test_song_queue)
 add_executable(test_song_cache test_song_cache.cpp)
 target_link_libraries(test_song_cache PRIVATE tp_song)
 add_test(NAME test_song_cache COMMAND test_song_cache)
+
+# Phase 6, P5: a song as a clip on a pad (app/song/clip.h), rendered, saved in a set and launched offline.
+add_executable(test_song_clip test_song_clip.cpp)
+target_link_libraries(test_song_clip PRIVATE tp_song tp_perform Threads::Threads)
+add_test(NAME test_song_clip COMMAND test_song_clip)
 
 # Phase 1: the session, with no host, device or window at all.
 tp_session_test(test_session)
