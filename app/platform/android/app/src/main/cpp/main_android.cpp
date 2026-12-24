@@ -12,6 +12,7 @@
 // so an import made with the picker is still there after a restart.
 #include <EGL/egl.h>
 #include <GLES3/gl3.h>
+#include <android/asset_manager.h>
 #include <android/configuration.h>
 #include <android/log.h>
 #include <sys/stat.h>
@@ -21,6 +22,7 @@
 #include <cstdio>
 #include <memory>
 #include <string>
+#include <vector>
 
 #include "host.h"
 #include "imgui.h"
@@ -90,6 +92,30 @@ std::string profileFolder(android_app* app) {
   return folder;
 }
 
+// The General MIDI font, from the APK's assets (app/build.gradle.kts puts it there). Null when it is not in this build.
+// Read on the render thread, which the Ui ends before the activity goes.
+tp::FontReader gmFontAsset(AAssetManager* assets) {
+  static const char* const kPath = "sounds/FluidR3Mono_GM.sf3";
+  AAsset* there = AAssetManager_open(assets, kPath, AASSET_MODE_UNKNOWN);
+  if (!there) return nullptr;
+  AAsset_close(there);
+  return [assets] {
+    std::vector<uint8_t> bytes;
+    AAsset* asset = AAssetManager_open(assets, kPath, AASSET_MODE_STREAMING);
+    if (!asset) return bytes;
+    bytes.resize(static_cast<size_t>(AAsset_getLength64(asset)));
+    size_t got = 0;
+    while (got < bytes.size()) {
+      const int n = AAsset_read(asset, bytes.data() + got, bytes.size() - got);
+      if (n <= 0) break;
+      got += static_cast<size_t>(n);
+    }
+    AAsset_close(asset);
+    if (got != bytes.size()) bytes.clear();
+    return bytes;
+  };
+}
+
 // The Ui and the performance in it live as long as the activity, not as long as its window: a look at another app must
 // not cost what was not saved, nor stop the set that is open. It needs ImGui, so the first window makes it.
 void openUi(android_app* app) {
@@ -97,6 +123,7 @@ void openUi(android_app* app) {
   // The document picker answers through an Activity result, so the Ui asks the shell for one and this shell's answer is
   // the Storage Access Framework (saf.cpp, decision 29).
   tp::android::install(*gUi, app);
+  gUi->setGmFont(gmFontAsset(app->activity->assetManager));
   gUi->setProfileFolder(profileFolder(app));
   gMidi = tp::midi::openInput(app);
   gUi->setMidiInput(gMidi.get());

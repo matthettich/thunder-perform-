@@ -137,11 +137,21 @@ void testKey() {
   c.maxSeconds = 10;
   d.seed = 2;
   const uint8_t font = 0;
+  f.maxSeconds = 5000;   // the render stops at 1200 anyway
+  for (const tp::RenderOptions& changed : {a, b, c, d}) check(tp::songKey("abc", changed) != key, "an option");
+  check(tp::songKey("abc", f) == key, "a limit past the ceiling is no change");
+  // The General MIDI font counts for a song with a SoundFont voice, and for no other (decision 58).
   e.gmFont = &font;
   e.gmFontBytes = 1;
-  f.maxSeconds = 5000;   // the render stops at 1200 anyway
-  for (const tp::RenderOptions& changed : {a, b, c, d, e}) check(tp::songKey("abc", changed) != key, "an option");
-  check(tp::songKey("abc", f) == key, "a limit past the ceiling is no change");
+  tp::RenderOptions reader;
+  reader.gmFontRead = [] { return std::vector<uint8_t>(1); };
+  for (const char* plain : {"abc", R"({"engine":"bass","name":"sf"})", R"({"sfFont":"gm-fluidr3","engine":""})"})
+    check(tp::songKey(plain, e) == tp::songKey(plain, o) && tp::songKey(plain, reader) == tp::songKey(plain, o),
+          std::string("no SoundFont voice, the same key with the font: ") + plain);
+  for (const char* sf : {R"({"engine":"sf"})", "{ \"engine\" : \n\t\"sf\" }"})
+    check(tp::songKey(sf, e) != tp::songKey(sf, o) && tp::songKey(sf, reader) == tp::songKey(sf, e),
+          std::string("a SoundFont voice is rendered again with the font: ") + sf);
+  check(!tp::fontFileReader((dir / "none.sf3").string()), "no file, no reader");
 }
 
 // ---- Hits and damage ------------------------------------------------------------------------------------------------

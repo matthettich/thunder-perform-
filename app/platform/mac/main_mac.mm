@@ -101,6 +101,12 @@ std::string profileFolder() {
   return std::string(folder.fileSystemRepresentation);
 }
 
+// The General MIDI font, which the build puts in the app's Resources. "" when it is not there.
+std::string gmFontPath() {
+  NSString* path = [[NSBundle mainBundle] pathForResource:@"FluidR3Mono_GM" ofType:@"sf3"];
+  return path == nil ? std::string() : std::string(path.fileSystemRepresentation);
+}
+
 // Returns the process exit code when the command line asked for a headless run, -1 to open the window.
 int runHeadless(int argc, char** argv) {
   bool selftest = false;
@@ -165,6 +171,7 @@ int runHeadless(int argc, char** argv) {
 
   _ui.reset(new tp::ui::Ui(*_host));
   _ui->setFileChooser(&chooseFile);
+  _ui->setGmFont(tp::fontFileReader(gmFontPath()));
   _ui->setProfileFolder(profileFolder());
   _midi = tp::midi::openInput();
   _ui->setMidiInput(_midi.get());

@@ -591,7 +591,7 @@ bool Ui::askSong(int index, SongJob job) {
   job.clip = index;
   job.song = clip->song;
   // Always at one rate, whatever the device runs at: the engine converts a pad's rate, and a render stays good everywhere.
-  job.id = r->requestFile(session::resolveSetPath(setFolder_, clip->song));
+  job.id = r->requestFile(session::resolveSetPath(setFolder_, clip->song), songOptions_);
   songJobs_.push_back(std::move(job));
   return true;
 }

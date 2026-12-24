@@ -87,6 +87,9 @@ jobs:
           cp app/platform/android/app/build/outputs/apk/debug/app-debug.apk "out/thunder-perform-phase0-android-${{ github.run_number }}.apk"
           (cd out && sha256sum *.apk | tee SHA256.txt)
           unzip -l out/*.apk | grep -E 'lib/arm64-v8a/|AndroidManifest' | head -20
+          # The General MIDI font (stored, not compressed) and its notice are in the APK.
+          unzip -Zv out/*.apk assets/sounds/FluidR3Mono_GM.sf3 | grep -E 'compression method: +none'
+          unzip -l out/*.apk | grep assets/sounds/FluidR3Mono_License.md
           "$ANDROID_HOME/build-tools/35.0.0/aapt2" dump badging out/*.apk | grep -E 'package:|sdkVersion|native-code' || true
       # A build signed with any other key would not install over the one on the phone (docs/DECISIONS.md 49).
       - name: The APK is signed with the test key
@@ -193,6 +196,8 @@ jobs:
           path: |
             build/app/Release/ThunderPerform.exe
             build/app/Release/*.dll
+            build/app/Release/FluidR3Mono_GM.sf3
+            build/app/Release/FluidR3Mono_License.md
             selftest.json
           retention-days: 30
 
@@ -241,6 +246,8 @@ jobs:
           cat selftest.json
       - name: Zip the app
         run: |
+          test -f "build/app/Thunder Perform.app/Contents/Resources/FluidR3Mono_GM.sf3"
+          test -f "build/app/Thunder Perform.app/Contents/Resources/FluidR3Mono_License.md"
           codesign --force --deep --sign - "build/app/Thunder Perform.app"
           codesign --verify --deep --strict "build/app/Thunder Perform.app"
           ditto -c -k --sequesterRsrc --keepParent "build/app/Thunder Perform.app" "ThunderPerform-mac.zip"

@@ -979,8 +979,7 @@ one that plays once counts the steps, one that loops says where the last step en
 - **The same song gives the same file:** a fixed seed. Nothing is normalised; a peak above full scale is reported.
 - **A pad that fails is a warning,** never a failed render. A song with tempo changes has no beat count.
 - **A song over 20 minutes is cut** there, with no tail and no beat count.
-- **Known:** a held note of a live engine (bass, voice, acid) is let go at the start of the last step, not at its end
-  (`thunder-plus/native/core/src/render/render.cpp:162`), so it can dip there in a loop. That needs an engine PR.
+- **A held note of a live engine** (bass, voice, acid) rings to the end of the loop since decision 59.
 - **Measured on two desktop cores:** `ELECTRO` (103 s) in about 30 s. The Fold's time is not known yet.
 
 ## 53. A render is kept under everything that went into it
@@ -1009,7 +1008,7 @@ stretching, the cue and saving needed nothing new.
   changes plays at its own speed. A new render of the same length keeps the part, tempo and sync a person chose.
 - **SONG takes FIND's place in the panel** for such a clip, and lists what the render leaves out.
 - **Android's picker shows every file:** a `.thunder` has no registered type, so an audio-only picker greys it out.
-- **The General MIDI font is not in the app** (24 MB), so instruments that need it are silent and listed.
+- **The General MIDI font was not in the app** (24 MB). It is now: decision 58.
 - **On Windows the app now runs in UTF-8** (`platform/win/utf8.manifest`), so a song or a user name outside the system's code
   page is found. That was wrong for sounds too.
 - **Tried with `ELECTRO`:** 224 beats at 131 BPM, about 30 s to render on two desktop cores.
@@ -1040,3 +1039,31 @@ scenes and PERFORM parts that move an effect's control do so, and the song's imp
 - **FXS and FXV already worked.** The list on a clip said they would not; that was wrong, and is gone.
 - **Still missing and listed:** a Song IR inside a pad's own effects (the pad is filled without the song), and one the file only names.
 - `kRendererVersion` is 4.
+
+## 58. The General MIDI font is in the app
+
+**Decision.** `FluidR3Mono_GM.sf3` (MIT) ships with every build, its notice `FluidR3Mono_License.md` beside it, so GM
+instruments in a song are heard (Matt, 24 Dec 2026: 24 MB more is fine). Both come from the engine submodule at build time;
+there is no copy in this repository.
+
+- **Where:** `Contents/Resources` on the Mac, beside the program on Windows, `assets/sounds/` in the APK (stored, not
+  compressed). Developer and test programs read the submodule's own.
+- **Read only when a note needs it,** on the render thread (`RenderOptions::gmFontRead`), and let go once the engine has its copy.
+- **Only the keys the song plays are decoded.** Thunder Plus's native shells decode the whole preset, which for a Grand Piano
+  is 191 MB of a render's 512. A render knows its notes beforehand: the render's own sequencer is run once more, with its
+  seed, and each note's key worked out as the player does (rate and the pad's transpose; glides, arpeggios and bends start no
+  new sample). A key that was missed would be silent and counted on the clip ("SoundFont notes are silent").
+- **Old renders keep their keys** unless the file has a SoundFont voice (`"engine":"sf"`): only those are rendered again, so
+  `kRendererVersion` stays 4.
+- **A missing font is as before:** the pads are listed and silent.
+- **Still not in:** a SoundFont of your own (it is not in the song file).
+
+## 59. The two engine problems are fixed in the engine
+
+**Decision.** Both parts of both proposals in `ENGINE-PROPOSALS.md` are built (Matt, 24 Dec 2026).
+
+- **Held live notes ring to the end of the loop.** The render is told where that is (`live_release_frame`: the loop's own length),
+  so an odd last step is right too. By itself the engine now lets go at the end of the last step, in Thunder Plus's export and live too.
+- **"A kit slot per track" is an argument of the engine's pad filler,** and Thunder Plus's native apps pass the setting they were sent.
+  This app still hands the filler one voice at a time: that has no setting to get wrong, and a big kit is not read again for every pad.
+- `kRendererVersion` is 5.

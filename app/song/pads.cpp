@@ -4,10 +4,14 @@
 #include "pads.h"
 
 #include <algorithm>
+#include <cmath>
+#include <map>
 #include <set>
 
 #include "chop.h"
+#include "length.h"
 #include "pad_filler.h"
+#include "rt/jsmath.h"
 #include "rt/json.h"
 #include "seq/chop.h"
 #include "usage.h"
@@ -27,6 +31,7 @@ struct Filler {
   std::vector<std::string>* warnings;
   std::vector<uint64_t> tracks;   // per pad: bit t = track t may play it (the live host's own rule)
   int font = kNoFont;
+  std::map<int, std::set<double>> rates = {};   // per pad: the rates its notes start at, when a SoundFont pad needs them
 
   void warn(int pad, const char* what) { warnings->push_back(padName(kit.arr("voices"), pad) + " " + what); }
 };
@@ -97,14 +102,45 @@ void setLive(Filler& f, int pad, const tpa::LivePad& live, const std::string& on
     thunder_render_set_pad_kit(f.handle, pad, choke, syn, rel);
 }
 
+bool hasFont(const RenderOptions& o) { return (o.gmFont && o.gmFontBytes > 0) || o.gmFontRead; }
+
+// Hands the render the font, once. The engine copies it, so one read here is let go straight away.
+bool addFont(Filler& f) {
+  if (f.font != kNoFont) return true;
+  const uint8_t* bytes = f.options.gmFont;
+  size_t size = f.options.gmFontBytes;
+  std::vector<uint8_t> read;
+  if (!bytes || size == 0) {
+    read = f.options.gmFontRead();
+    bytes = read.data();
+    size = read.size();
+  }
+  const int id = size ? thunder_render_add_font(f.handle, bytes, size) : -1;
+  if (id >= 0) f.font = id;
+  return id >= 0;
+}
+
+// The MIDI keys the pad's notes start on, by the player's own rule (sf_live.cpp, SfPool::note). Only their zones are
+// decoded: a whole Grand Piano is 191 MB of the render's 512.
+std::vector<uint8_t> keysOf(const Filler& f, int pad, double trans) {
+  std::set<uint8_t> keys;
+  const auto found = f.rates.find(pad);
+  if (found != f.rates.end())
+    for (double rate : found->second) {
+      const double key = thunder::js_round(60 + 12 * thunder::js_log2(std::max(1e-4, rate)) + trans);
+      keys.insert(static_cast<uint8_t>(std::min(127.0, std::max(0.0, key))));
+    }
+  return {keys.begin(), keys.end()};
+}
+
 void setSoundFont(Filler& f, int pad, const tpa::SfPadSpec& sf) {
   if (!sf.builtIn) return f.warn(pad, "uses your own SoundFont, which is not in the file. It will be silent.");
-  if (!f.options.gmFont || f.options.gmFontBytes == 0)
+  if (!hasFont(f.options))
     return f.warn(pad, "uses the General MIDI SoundFont, which was not supplied. It will be silent.");
-  if (f.font == kNoFont) f.font = thunder_render_add_font(f.handle, f.options.gmFont, f.options.gmFontBytes);
-  if (f.font < 0 ||
-      thunder_render_set_pad_sf(f.handle, pad, f.font, sf.bank, sf.prog, &sf.P, nullptr, 0) != THUNDER_RENDER_OK) {
-    if (f.font < 0) f.font = kNoFont;
+  const std::vector<uint8_t> keys = keysOf(f, pad, sf.P.trans);
+  if (keys.empty()) return;   // no note of the song starts on this pad
+  if (!addFont(f) || thunder_render_set_pad_sf(f.handle, pad, f.font, sf.bank, sf.prog, &sf.P, keys.data(),
+                                               keys.size()) != THUNDER_RENDER_OK) {
     return f.warn(pad, "could not load its SoundFont sound and will be silent.");
   }
   thunder_render_set_pad_route(f.handle, pad, THUNDER_RENDER_ROUTE_SF);
@@ -147,6 +183,20 @@ std::set<int> padsToFill(Filler& f, const std::string& songJson) {
   return pads;
 }
 
+// The rates of every note, by pad, when one of these pads is a SoundFont's and there is a font for it.
+void collectRates(Filler& f, const std::set<int>& pads, const std::function<void(double)>& tick) {
+  const Json voices = f.kit.arr("voices");
+  const bool wanted = hasFont(f.options) && std::any_of(pads.begin(), pads.end(), [voices](int pad) {
+    return voices.at(static_cast<size_t>(pad)).str("engine") == "sf";
+  });
+  if (!wanted) return;
+  forEachNote(f.song, f.options.seed, std::min(f.options.maxSeconds, 1200.0), [&tick] { tick(0); },
+              [&f](const thunder::SeqEvent& e) {
+                if (e.pad >= 0 && e.pad < THUNDER_RENDER_PADS && e.rate > 0 && std::isfinite(e.rate))
+                  f.rates[static_cast<int>(e.pad)].insert(e.rate);
+              });
+}
+
 }  // namespace
 
 void fillPads(thunder_render* handle, const SongFile& file, const thunder::Song& song, const RenderOptions& options,
@@ -159,6 +209,7 @@ void fillPads(thunder_render* handle, const SongFile& file, const thunder::Song&
   Filler f{handle, song, options, doc.root(), warnings, std::vector<uint64_t>(THUNDER_LIVE_PADS, 0)};
   const Json voices = f.kit.arr("voices");
   const std::set<int> pads = padsToFill(f, file.renderSong);
+  collectRates(f, pads, tick);
   size_t done = 0;
   for (int pad : pads) {
     tick(static_cast<double>(done++) / static_cast<double>(pads.size()));

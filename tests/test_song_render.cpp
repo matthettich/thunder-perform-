@@ -1,15 +1,18 @@
 // Phase 6, P3: a song rendered to the WAV of a clip. The same input gives the same bytes; the file is exactly as long
 // as the song's steps; what sounds after the last step is folded onto the start; a cancel or a failure leaves nothing.
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "audiofile.h"
+#include "cache.h"
 #include "render.h"
 #include "songfile.h"
 
@@ -49,6 +52,7 @@ struct Project {
   std::string more;                // further song members, each starting with a comma
   std::string voices = kSine;
   int pad = 0;                     // instrument 0's
+  std::string insts;               // further instruments, each starting with a comma
 
   std::string text() const {
     std::string phrase = "[";
@@ -60,7 +64,7 @@ struct Project {
     const std::string len = std::to_string(plen);
     return R"({"app":"thunder-project","v":1,"song":{"v":6,"bpm":)" + std::to_string(bpm) + R"(,"lpb":)" +
            std::to_string(lpb) + R"(,"song":)" + song + R"(,"chains":[)" + chain + R"(],"plen":[)" + len + "," + len +
-           R"(],"phrases":[)" + phrase + "," + phrase + R"(],"insts":[{"pad":)" + std::to_string(pad) + "}]" + more +
+           R"(],"phrases":[)" + phrase + "," + phrase + R"(],"insts":[{"pad":)" + std::to_string(pad) + "}" + insts + "]" + more +
            R"(},"kit":{"voices":[)" + voices + "]}}";
   }
 };
@@ -274,7 +278,81 @@ void testWarnings() {
   check(r.warnings.empty() && load(at("warn.wav")).peak() > 0.001, "the font's piano plays: " + all(r));
 }
 
+// ---- The General MIDI font, as the app renders with it (decision 58) ----------------------------------------------
+
+tp::SongState finished(tp::SongRenderer& renderer, const std::string& bytes, const tp::RenderOptions& options) {
+  const auto id = renderer.requestBytes(bytes, options);
+  for (;;) {
+    const tp::SongState s = renderer.state(id);
+    if (s.status != tp::SongStatus::Waiting && s.status != tp::SongStatus::Rendering) return s;
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+}
+
+void testGmFont() {
+  // Four Grand Pianos, each with its own trans, playing under a chain transpose and the TSP, RND and ARP commands. With
+  // every zone decoded they would take 764 MB of the render's 512; a key the render was not given would be silent.
+  Project p;
+  p.chain = "[[0,7]]";
+  p.insts = R"(,{"pad":1},{"pad":2},{"pad":3})";
+  p.voices.clear();
+  for (int trans : {0, -24, -7, 5})
+    p.voices += std::string(p.voices.empty() ? "" : ",") + R"({"engine":"sf","name":"Piano","sf":{"trans":)" +
+                std::to_string(trans) + "}}";
+  const auto row = [](int key, int inst, int cmd, int val) {
+    return "[" + std::to_string(key) + ",-1,-1,-1,-1," + std::to_string(inst) + "," + std::to_string(cmd) + "," +
+           std::to_string(val) + ",-1,-1,-1,-1]";
+  };
+  p.rows = {row(60, 0, -1, -1), row(36, 1, -1, -1), row(84, 2, -1, -1), row(60, 3, 0, 0x47),
+            row(61, 0, 20, 5),  row(48, 1, 13, 0x2c), row(72, 2, 11, 4), row(55, 3, 20, 251)};
+  const std::string font = TP_ENGINE_SOUNDS "/FluidR3Mono_GM.sf3";
+  tp::RenderOptions with;
+  with.gmFontRead = tp::fontFileReader(font);
+  check(static_cast<bool>(with.gmFontRead) && with.gmFontRead().size() > 20000000, "the submodule's font is read");
+  tp::SongRenderer renderer(at("songs"));
+  const tp::SongState heard = finished(renderer, p.text(), with);
+  check(heard.status == tp::SongStatus::Ready, "renders: " + heard.message);
+  if (heard.status != tp::SongStatus::Ready) return;
+  std::string said;
+  for (const std::string& w : heard.song.info.warnings) said += "[" + w + "]";
+  for (const tp::FitIssue& i : heard.song.info.issues) said += "[" + i.text + "]";
+  check(said.empty(), "every note of the pianos sounds and nothing is listed: " + said);
+  check(load(heard.song.wavPath).peak() > 0.01, "the pianos are heard");
+
+  const tp::SongState silent = finished(renderer, p.text(), tp::RenderOptions());
+  check(silent.status == tp::SongStatus::Ready && silent.key != heard.key, "without the font: another render");
+  if (silent.status != tp::SongStatus::Ready) return;
+  check(!silent.song.info.issues.empty() && silent.song.info.issues[0].code == "font", "without the font it is listed");
+  check(load(silent.song.wavPath).peak() == 0, "and silent");
+
+  // A font that is there and cannot be read: the pads are listed, nothing fails.
+  tp::RenderOptions broken;
+  broken.gmFontRead = [] { return std::vector<uint8_t>(); };
+  const tp::RenderResult r = render(p, "broken.wav", broken);
+  check(warned(r, "could not load"), "an unreadable font is said: " + all(r));
+}
+
 // ---- Cancel and failure ---------------------------------------------------------------------------------------------
+
+// A live note that is never let go rings to the end of the loop, not to the start of its last step (decision 59).
+void testHeldToTheEnd() {
+  Project p;
+  p.voices = R"({"engine":"bass","name":"Low"})";
+  p.rows.assign(16, kRest);
+  p.rows[12] = note();
+  tp::RenderOptions raw;
+  raw.foldTail = false;   // so that nothing of the release is added to the start
+  const tp::RenderResult r = render(p, "held.wav", raw);
+  check(r.musicalFrames == 96000, "two seconds: " + std::to_string(r.musicalFrames));
+  const Audio a = load(at("held.wav"));
+  const auto level = [&a](size_t from, size_t to) {
+    double sum = 0;
+    for (size_t i = from; i < to; i++) sum += double(a.left[i]) * a.left[i];
+    return std::sqrt(sum / double(to - from));
+  };
+  const double before = level(87000, 90000), last = level(93000, 96000);   // the last step starts at 90000
+  check(before > 0.001 && last > before * 0.5, "held through the last step: " + std::to_string(before) + ", " + std::to_string(last));
+}
 
 void testCancel() {
   const tp::SongFile file = read(ringing().text());
@@ -357,6 +435,8 @@ int main() {
   testFold();
   testSameAndSound();
   testWarnings();
+  testGmFont();
+  testHeldToTheEnd();
   testCancel();
   testRefused();
   testRealSong();
