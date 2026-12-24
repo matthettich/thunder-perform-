@@ -14,7 +14,7 @@ frame it was launched on, and the mixer band changes what is heard. **Start from
 | 2 | Stretch, tempo detection, warp markers, clip editor | 95% | Tempo found on import, clips follow the set by speed or stretched, start / end, warp markers and zoom on the wave; trying real recordings is left |
 | 3 | DJ EQ / filter, sends, FX, cue output | 90% | EQ with kills, filter, held beat repeat, delay and reverb on every track, a cue on 3 / 4 or split; trying the cue on a real interface is left |
 | 4 | MIDI Learn, controller profiles | 85% | Every control on the grid and the mixer can be learned, kept in the set and as one stored map (decision 47); trying it with a real controller is left, on all three platforms |
-| 5 | STEM module (Thunder Plus `beta` + `native`) | 0% | Planned in `PHASE-5-PLAN.md` (PR #22), waiting for Matt's OK |
+| 5 | STEM module (Thunder Plus `beta` + `native`) | 0% | Approved (decision 60). Stages S1 to S8 are in `PHASE-5-PLAN.md`; S1 and S5 come first |
 | 6 | Rendered Thunder Plus clips, stem faders | 82% | IMPORT takes a `.thunder`, which is rendered in the background and plays as a clip: samples, sliced and synced instruments, moving effect settings, the song's own impulse responses and General MIDI sounds included (decisions 50 to 59). Left: stem faders (with phase 5) and MUT / GEN |
 | 7 | Live Thunder Plus clips | 0% | |
 | 8 | Ableton Link, sample browser, soak tests, alpha | 0% | |
@@ -64,7 +64,6 @@ The rolling Android build, from the last green push:
 
 ## Needs Matt
 
-- **The plan for STEM and the stem faders** (`PHASE-5-PLAN.md`, PR #22): five questions at its end.
 - **A song on the Fold:** EDIT, press an empty pad, IMPORT, pick a `.thunder`. How long does it take to reach 100%, and does it loop cleanly?
 - The Fold: **uninstall the old test build once** (its key changed with every build, decision 49), then install the new one and follow `docs/REVIEW-PHASE-0.md`, then press around the grid.
 - GitHub Pages for the old web app can be turned off (repo settings).

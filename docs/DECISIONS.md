@@ -1067,3 +1067,13 @@ there is no copy in this repository.
 - **"A kit slot per track" is an argument of the engine's pad filler,** and Thunder Plus's native apps pass the setting they were sent.
   This app still hands the filler one voice at a time: that has no setting to get wrong, and a big kit is not read again for every pad.
 - `kRendererVersion` is 5.
+
+## 60. STEM and the stem faders go ahead as planned
+
+**Decision.** `PHASE-5-PLAN.md` is approved (Matt, 24 Dec 2026), with all five answers yes:
+
+- STEM's insert is the next effect slot, not an effect inside STEM.
+- Thunder Plus keeps effects it does not know, and that is released before STEM.
+- A pattern command moves the STEM on its own track, not the group.
+- Stems keep the song's master chain.
+- Songs without STEM get faders too, from tracks picked in this app. Built last.
