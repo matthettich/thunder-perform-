@@ -56,7 +56,7 @@ struct FreeHandle {
 };
 using Handle = std::unique_ptr<thunder_render, FreeHandle>;
 
-Handle openRender(Job& job, int64_t frames) {
+Handle openRender(Job& job, int64_t musical, int64_t frames) {
   const char* const vars = thunder_default_vars_json();   // so that LFOs, macros and scenes find the effects' controls
   thunder_render_opts opts = {};
   opts.size = sizeof opts;
@@ -66,6 +66,7 @@ Handle openRender(Job& job, int64_t frames) {
   opts.seed = job.options.seed;
   opts.use_frames = 1;
   opts.frames = frames;
+  opts.live_release_frame = musical;   // a held live note rings to the end of the loop, whatever the last step's length
   opts.vars_json = reinterpret_cast<const uint8_t*>(vars);
   opts.vars_bytes = std::strlen(vars);
   const std::string& song = job.file.renderSong;
@@ -201,7 +202,7 @@ void run(Job& job, const std::string& outPath) {
   if (!length.cut && !length.tempoChanges) result.beats = static_cast<double>(musical) / rate * song->bpm / 60;
   if (length.cut) result.warnings.push_back("The song is longer than the limit and was cut, so it may not loop well.");
 
-  const Handle handle = openRender(job, total);
+  const Handle handle = openRender(job, musical, total);
   setImpulses(job.file, handle.get(), &result.warnings);
   job.report(0);
   const auto tick = [&job](double fraction) { job.report(kPadShare * fraction); };

@@ -979,8 +979,7 @@ one that plays once counts the steps, one that loops says where the last step en
 - **The same song gives the same file:** a fixed seed. Nothing is normalised; a peak above full scale is reported.
 - **A pad that fails is a warning,** never a failed render. A song with tempo changes has no beat count.
 - **A song over 20 minutes is cut** there, with no tail and no beat count.
-- **Known:** a held note of a live engine (bass, voice, acid) is let go at the start of the last step, not at its end
-  (`thunder-plus/native/core/src/render/render.cpp:162`), so it can dip there in a loop. That needs an engine PR.
+- **A held note of a live engine** (bass, voice, acid) rings to the end of the loop since decision 59.
 - **Measured on two desktop cores:** `ELECTRO` (103 s) in about 30 s. The Fold's time is not known yet.
 
 ## 53. A render is kept under everything that went into it
@@ -1058,3 +1057,13 @@ there is no copy in this repository.
   `kRendererVersion` stays 4.
 - **A missing font is as before:** the pads are listed and silent.
 - **Still not in:** a SoundFont of your own (it is not in the song file).
+
+## 59. The two engine problems are fixed in the engine
+
+**Decision.** Both parts of both proposals in `ENGINE-PROPOSALS.md` are built (Matt, 24 Dec 2026).
+
+- **Held live notes ring to the end of the loop.** The render is told where that is (`live_release_frame`: the loop's own length),
+  so an odd last step is right too. By itself the engine now lets go at the end of the last step, in Thunder Plus's export and live too.
+- **"A kit slot per track" is an argument of the engine's pad filler,** and Thunder Plus's native apps pass the setting they were sent.
+  This app still hands the filler one voice at a time: that has no setting to get wrong, and a big kit is not read again for every pad.
+- `kRendererVersion` is 5.

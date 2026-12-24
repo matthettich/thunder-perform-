@@ -334,6 +334,26 @@ void testGmFont() {
 
 // ---- Cancel and failure ---------------------------------------------------------------------------------------------
 
+// A live note that is never let go rings to the end of the loop, not to the start of its last step (decision 59).
+void testHeldToTheEnd() {
+  Project p;
+  p.voices = R"({"engine":"bass","name":"Low"})";
+  p.rows.assign(16, kRest);
+  p.rows[12] = note();
+  tp::RenderOptions raw;
+  raw.foldTail = false;   // so that nothing of the release is added to the start
+  const tp::RenderResult r = render(p, "held.wav", raw);
+  check(r.musicalFrames == 96000, "two seconds: " + std::to_string(r.musicalFrames));
+  const Audio a = load(at("held.wav"));
+  const auto level = [&a](size_t from, size_t to) {
+    double sum = 0;
+    for (size_t i = from; i < to; i++) sum += double(a.left[i]) * a.left[i];
+    return std::sqrt(sum / double(to - from));
+  };
+  const double before = level(87000, 90000), last = level(93000, 96000);   // the last step starts at 90000
+  check(before > 0.001 && last > before * 0.5, "held through the last step: " + std::to_string(before) + ", " + std::to_string(last));
+}
+
 void testCancel() {
   const tp::SongFile file = read(ringing().text());
   const std::string path = at("cancel.wav");
@@ -416,6 +436,7 @@ int main() {
   testSameAndSound();
   testWarnings();
   testGmFont();
+  testHeldToTheEnd();
   testCancel();
   testRefused();
   testRealSong();
