@@ -1,5 +1,7 @@
 # Two engine problems: what they are, and what I propose
 
+**Built, 24 Dec 2026** (Matt's OK for all four): part 1 is `thunder-plus` PR #1000, part 2 is PR #999. See decision 59. What follows is the proposal as it was.
+
 23 Dec 2026, read at engine `208d70a0`. Nothing here is built. Each has a step that cannot change Thunder Plus, and a step that
 fixes Thunder Plus too and so needs Matt's OK. This app works around both today.
 
