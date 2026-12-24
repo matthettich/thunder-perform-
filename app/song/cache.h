@@ -23,7 +23,7 @@
 namespace tp {
 
 // Raise this when a change in app/song alters the sound or the length of a render, so old cached files are not reused.
-constexpr int kRendererVersion = 2;
+constexpr int kRendererVersion = 4;
 
 // 32 hex digits, the same on every platform, from the file's bytes, the engine commit, kRendererVersion and the options
 // that change the result. Of a General MIDI font only its presence counts, not which one it is.

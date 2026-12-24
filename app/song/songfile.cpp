@@ -42,8 +42,8 @@ size_t memberEnd(std::string_view s, size_t i) {
   return s.size();
 }
 
-// The song object without its top-level `presets` and `irs`: both hold audio, neither plays in a render, and with them
-// a song can pass the engine's size limit. `obj` must be valid JSON; nested members of the same name are left alone.
+// The song object without its top-level `presets` and `irs`: both hold audio, and with them a song can pass the
+// engine's size limit. A render is handed the impulse responses on their own (render.cpp). `obj` must be valid JSON; nested members of the same name are left alone.
 std::string withoutSamples(std::string_view obj) {
   std::string out = "{";
   size_t i = 1;

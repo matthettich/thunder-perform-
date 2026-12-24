@@ -126,6 +126,9 @@ void fillPad(Filler& f, int pad) {
   for (const tpa::LivePad& live : set.live) setLive(f, pad, live, oneKit, buffer);
   if (set.pads.empty() && set.live.empty() && set.sf.empty())
     f.warn(pad, "could not be rendered and will be silent.");
+  for (const std::string& n : set.notes)   // the engine's words, for a sample it could not read (one the file lacks: fit.cpp)
+    if (n.find(" refused (") != std::string::npos && n.find("reference only") == std::string::npos)
+      f.warn(pad, "has a sample that could not be read. It will play without it.");
   if (set.dry > 0) f.warn(pad, "has a pad effect this app does not have. It will play without it.");
 }
 

@@ -17,7 +17,6 @@ void scanRow(const thunder::Song& song, const int16_t* row, int track, int* inst
     const int cmd = row[k], val = std::max<int>(row[k + 1], 0);
     if (cmd == kCmdIns) *inst = std::min(val, thunder::kNI - 1);
     if (cmd == kCmdMut || cmd == kCmdGen) variation = true;
-    if (cmd == kCmdFxs || cmd == kCmdFxv) use->fxTracks.insert(track);
     if (cmd == kCmdTpo && val >= 40) use->tempo = true;   // seq/seq.cpp: TPO below 40 does nothing
   }
   bool note = false;

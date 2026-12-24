@@ -103,14 +103,14 @@ void addSongFit(const SongFile& file, const thunder::Song& song, const Usage& us
 
 // ---- What songFit does not look at ----------------------------------------------------------------------------------
 
-bool hasSample(Json layer) {
+// A sample the file only names: Thunder Plus keeps the sound itself in the browser that made it.
+bool lostSample(Json layer) {
   const Json s = layer.obj("sample");
-  return s.isObj() && (!s.get("b64").missing() || !s.get("data").missing() || !s.get("ref").missing());
+  return s.isObj() && s.str("b64").empty() && !s.str("ref").empty();
 }
 
-// A layer voice with a sample, grains or PWM layer of its own audio. The engine only reads a number array, which a
-// file never has (engine/layer_u23.cpp:21 and :52).
-bool usesSampleLayer(Json voice) {
+// A layer voice with a sample, grains or PWM layer whose audio is not in the file.
+bool losesSampleLayer(Json voice) {
   const std::string_view engine = voice.str("engine");
   if (!engine.empty() && engine != "layers") return false;
   const Json layers = voice.arr("layers");
@@ -118,14 +118,14 @@ bool usesSampleLayer(Json voice) {
     const Json layer = layers.at(i);
     const std::string_view type = layer.str("type");
     const bool on = !(layer.get("on").isBool() && !layer.get("on").asBool()) && layer.num("level", 1) > 0;
-    if (on && (type == "sample" || type == "grains" || type == "pwm") && hasSample(layer)) return true;
+    if (on && (type == "sample" || type == "grains" || type == "pwm") && lostSample(layer)) return true;
   }
   return false;
 }
 
 // The pump synths that can play a sound of the pad's own: where each keeps the layer number, and the SOURCE value that
 // means "File" (pump/synth/pump-synth-engine.js:276 FILE_SPEC; engine/xeng_voice.cpp:228).
-bool usesSynthSample(Json voice) {
+bool losesSynthSample(Json voice) {
   struct Slot { const char* engine; const char* param; int file; };
   static constexpr Slot kSlots[] = {{"pfreeze", "source", 0}, {"pzip", "source", 0}, {"pprism", "source_a", 0},
                                     {"pprism", "source_b", 1}, {"pbreak", "source", 14}};
@@ -139,7 +139,7 @@ bool usesSynthSample(Json voice) {
     const size_t which = slot.file == 1 ? 1 : 0;
     const Json index = base == "pfreeze" ? voice.get("frzL") : voice.obj("fileL").arr(base).at(which);
     if (index.isNum() && index.asNum() >= 0 && index.asNum() < 64 &&
-        hasSample(voice.arr("layers").at(static_cast<size_t>(index.asNum()))))
+        lostSample(voice.arr("layers").at(static_cast<size_t>(index.asNum()))))
       return true;
   }
   return false;
@@ -148,10 +148,10 @@ bool usesSynthSample(Json voice) {
 void addSamples(Json voices, const std::set<int>& pads, FitReport* report) {
   for (int pad : pads) {
     const Json voice = voices.at(static_cast<size_t>(pad));
-    if (usesSampleLayer(voice))
-      add(report, "sample-layer", padName(voices, pad) + " plays a sample. Sample layers cannot be rendered yet.");
-    if (usesSynthSample(voice))
-      add(report, "synth-sample", padName(voices, pad) + " feeds a sample to its synth, which cannot be rendered yet.");
+    if (losesSampleLayer(voice))
+      add(report, "sample-layer", padName(voices, pad) + " plays a sample that is not in the file. That layer will be silent.");
+    if (losesSynthSample(voice))
+      add(report, "synth-sample", padName(voices, pad) + " feeds its synth a sample that is not in the file.");
   }
 }
 
@@ -166,28 +166,14 @@ bool slotWantsIr(Json irs, Json slot) {
   return slot.str("type") == "convolve" && wantsSongIr(irs, slot.num("type_", 1));
 }
 
-void addIr(FitReport* report, const std::string& who) {
-  add(report, "song-ir", who + " uses the song's own impulse response, which cannot be rendered yet.");
-}
-
+// In the track and master effects and the chains it is heard; a pad's own effects are part of the pad, which is filled
+// without the song.
 void addImpulses(const thunder::Song& song, Json voices, const std::set<int>& pads, FitReport* report) {
-  const Json irs = song.irs;
-  for (size_t t = 0; t < song.tfx.size() && t < static_cast<size_t>(thunder::kSongNT); t++)
-    for (size_t k = 0; k < song.tfx.at(t).size(); k++)
-      if (slotWantsIr(irs, song.tfx.at(t).at(k))) addIr(report, trackName(static_cast<int>(t)));
-  for (size_t k = 0; k < song.mfx.size(); k++)
-    if (slotWantsIr(irs, song.mfx.at(k))) addIr(report, "The master track");
   for (int pad : pads) {
     const Json fx = voices.at(static_cast<size_t>(pad)).arr("fx");
     for (size_t k = 0; k < fx.size(); k++)
-      if (slotWantsIr(irs, fx.at(k))) addIr(report, padName(voices, pad));
-  }
-  const Json modules = song.chainPatch.arr("modules");
-  const bool chained = std::any_of(std::begin(song.chainOn), std::end(song.chainOn), [](bool on) { return on; });
-  for (size_t i = 0; chained && i < modules.size(); i++) {
-    const Json m = modules.at(i);
-    const bool wants = m.str("type") == "convolve" && wantsSongIr(irs, m.obj("params").num("type", 1));
-    if (wants) addIr(report, "The chains patch");
+      if (slotWantsIr(song.irs, fx.at(k)))
+        add(report, "song-ir", padName(voices, pad) + " has the song's own impulse response in its pad effects, which cannot be rendered yet.");
   }
 }
 
@@ -199,8 +185,6 @@ void addPatternIssues(const thunder::Song& song, const Usage& use, Json voices, 
           "Instrument " + hex2(i) + " is sliced or synced on a SoundFont sound. It will play without that.");
   for (int t : use.variationTracks)
     add(report, "mut-gen", trackName(t) + " uses MUT or GEN. Those notes will be silent.");
-  for (int t : use.fxTracks)
-    add(report, "fx-command", trackName(t) + " uses FXS or FXV. The effect changes will not happen.");
   if (use.tempo) add(report, "tempo", "The song changes tempo, so the clip cannot follow the set's tempo.");
 }
 

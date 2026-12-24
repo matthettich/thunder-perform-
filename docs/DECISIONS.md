@@ -1023,3 +1023,20 @@ hands the render its loop length and hits; the engine slices and stretches from 
 - **Checked against the page's own code,** run by `tools/chop-reference.mjs`. Run it again when the engine's pin moves.
 - **A SoundFont pad cannot be chopped:** it is played note by note and has no loop. It is listed on the clip.
 - `kRendererVersion` is 2: songs rendered before this are made again.
+
+## 56. Samples in a song are heard
+
+**Decision.** The engine's pin moves to one with `thunder-plus` PR #991: its pad filler reads the samples a project carries
+(sample, grains and PWM layers, in stereo, and the pump synths' File sounds). Thunder Plus itself never takes that path.
+
+- **A sample the file only names is listed on the clip.** One that is damaged is listed too, and its layer is silent.
+- `kRendererVersion` is 3.
+
+## 57. Effect settings that move, and the song's own impulse responses, are rendered
+
+**Decision.** The engine's pin has `thunder-plus` PRs #992 and #993. A render is given the page's effect table, so LFOs, macros,
+scenes and PERFORM parts that move an effect's control do so, and the song's impulse responses for its Convolution reverbs.
+
+- **FXS and FXV already worked.** The list on a clip said they would not; that was wrong, and is gone.
+- **Still missing and listed:** a Song IR inside a pad's own effects (the pad is filled without the song), and one the file only names.
+- `kRendererVersion` is 4.

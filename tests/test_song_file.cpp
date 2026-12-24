@@ -153,6 +153,8 @@ void testClean() {
 void testPads() {
   Project p;
   p.voice0 = R"({"name":"Break","layers":[{"on":true,"type":"sample","level":1,"sample":{"b64":"AAAA","sr":48000}}]})";
+  none(p, "a sample in the file");
+  p.voice0 = R"({"name":"Break","layers":[{"on":true,"type":"sample","level":1,"sample":{"ref":"x","sr":48000}}]})";
   only(p, "sample-layer", "Pad 00 (Break)");
   p.voice0 = R"({"layers":[{"on":true,"type":"grains","level":1,"sample":{"ref":"abc"}}]})";
   only(p, "sample-layer", "Pad 00");
@@ -161,6 +163,8 @@ void testPads() {
 
   const std::string layers = R"("layers":[{},{},{},{},{},{},{"on":false,"type":"sample","sample":{"b64":"AAAA"}}])";
   p.voice0 = R"({"engine":"pzip","pzip":{"source":0},"fileL":{"pzip":[6]},)" + layers + "}";
+  none(p, "a synth's own sound in the file");
+  p.voice0 = R"({"engine":"pzip","pzip":{"source":0},"fileL":{"pzip":[0]},"layers":[{"on":false,"type":"sample","sample":{"ref":"x"}}]})";
   only(p, "synth-sample", "Pad 00");
   p.voice0 = R"({"engine":"pzip","pzip":{"source":2},"fileL":{"pzip":[6]},)" + layers + "}";
   none(p, "a synth whose source is not its file");
@@ -202,9 +206,9 @@ void testPatterns() {
   p.row = "[60,-1,-1,-1,-1,0,-1,-1,-1,-1,42,1]";  // GEN, third command column
   only(p, "mut-gen", "Track 01");
   p.row = "[60,-1,-1,-1,-1,0,44,17,-1,-1,-1,-1]";  // FXS
-  only(p, "fx-command", "Track 01");
+  none(p, "FXS");
   p.row = "[60,-1,-1,-1,-1,0,-1,-1,45,128,-1,-1]";  // FXV
-  only(p, "fx-command", "Track 01");
+  none(p, "FXV");
   p.row = "[60,-1,-1,-1,-1,0,19,90,-1,-1,-1,-1]";  // TPO 90
   only(p, "tempo", "tempo");
   check(fit(p.text()).tempoChanges, "TPO sets tempoChanges");
@@ -222,12 +226,12 @@ void testSongWide() {
   const std::string irs = R"(,"irs":[null,{"L":{"b64":"AAAA"}}])";
   Project p;
   p.songMore = irs + R"(,"tfx":[[{"type":"convolve","type_":11,"on":true}]])";
-  only(p, "song-ir", "Track 01");
+  none(p, "a Song IR on a track");
   p.songMore = irs + R"(,"mfx":[{"type":"convolve","type_":11,"on":true}])";
-  only(p, "song-ir", "master");
+  none(p, "on the master");
   p.songMore = irs + R"(,"chainOn":[true],"chainPatch":{"format":"chains.patch",)"
                R"("modules":[{"type":"convolve","params":{"type":11}}]})";
-  only(p, "song-ir", "chains");
+  none(p, "in the chains");
   p.songMore = irs;
   p.voice0 = R"({"layers":[{"type":"sine"}],"fx":[{"type":"convolve","type_":11,"on":true}]})";
   only(p, "song-ir", "Pad 00");

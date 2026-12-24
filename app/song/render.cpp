@@ -4,11 +4,16 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <memory>
 #include <new>
 
+#include <vector>
+
+#include "engine/sample_b64.h"
 #include "length.h"
 #include "pads.h"
+#include "rt/json.h"
 #include "song/song.h"
 #include "thunder/render.h"
 #include "wavfile.h"
@@ -52,7 +57,7 @@ struct FreeHandle {
 using Handle = std::unique_ptr<thunder_render, FreeHandle>;
 
 Handle openRender(Job& job, int64_t frames) {
-  static const char kVars[] = "{\"vtrk\":false}";
+  const char* const vars = thunder_default_vars_json();   // so that LFOs, macros and scenes find the effects' controls
   thunder_render_opts opts = {};
   opts.size = sizeof opts;
   opts.sample_rate = job.options.sampleRate;
@@ -61,8 +66,8 @@ Handle openRender(Job& job, int64_t frames) {
   opts.seed = job.options.seed;
   opts.use_frames = 1;
   opts.frames = frames;
-  opts.vars_json = reinterpret_cast<const uint8_t*>(kVars);
-  opts.vars_bytes = sizeof kVars - 1;
+  opts.vars_json = reinterpret_cast<const uint8_t*>(vars);
+  opts.vars_bytes = std::strlen(vars);
   const std::string& song = job.file.renderSong;
   const auto* bytes = reinterpret_cast<const uint8_t*>(song.data());
   char error[256] = "";
@@ -77,6 +82,29 @@ Handle openRender(Job& job, int64_t frames) {
     throw Stop{big ? "The song is too big to render." : "The song could not be set up for rendering."};
   }
   return handle;
+}
+
+// The song's own impulse responses, for the Convolution reverbs of its tracks, its master and its chains (decision 57).
+void setImpulses(const SongFile& file, thunder_render* handle, std::vector<std::string>* warnings) {
+  thunder::JsonDoc doc;
+  if (file.song.find("\"irs\"") == std::string::npos || !doc.parse(file.song)) return;
+  const thunder::Json irs = doc.root().arr("irs");
+  for (int k = 0; k < 4; k++) {
+    const thunder::Json ir = irs.at(static_cast<size_t>(k));
+    thunder::SavedSample left, right;
+    const char* bad = thunder::saved_sample_read(ir.get("L"), left);
+    if (!bad) bad = thunder::saved_sample_read(ir.get("R"), right);
+    if (!bad && left.l.empty()) {
+      if (ir.get("L").str("ref").empty()) continue;   // an empty slot
+      bad = "only named in the file";
+    }
+    const double said = ir.num("sr", 48000);   // the page's rule: the entry's own rate, held to this range
+    const double rate = std::isfinite(said) && said != 0 ? std::min(192000.0, std::max(8000.0, std::trunc(said))) : 48000.0;
+    const size_t frames = right.l.empty() ? left.l.size() : std::min(left.l.size(), right.l.size());
+    if (bad || thunder_render_set_ir(handle, k, left.l.data(), right.l.empty() ? nullptr : right.l.data(),
+                                     static_cast<int64_t>(frames), rate) != THUNDER_RENDER_OK)
+      warnings->push_back("Song IR " + std::to_string(k + 1) + " could not be read. Its reverb plays the dry sound.");
+  }
 }
 
 // Reads the render block by block: the loop goes to the file, what comes after it is kept (at most 8 s).
@@ -174,6 +202,7 @@ void run(Job& job, const std::string& outPath) {
   if (length.cut) result.warnings.push_back("The song is longer than the limit and was cut, so it may not loop well.");
 
   const Handle handle = openRender(job, total);
+  setImpulses(job.file, handle.get(), &result.warnings);
   job.report(0);
   const auto tick = [&job](double fraction) { job.report(kPadShare * fraction); };
   fillPads(handle.get(), job.file, *song, job.options, tick, &result.warnings);
