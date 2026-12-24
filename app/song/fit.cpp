@@ -166,28 +166,14 @@ bool slotWantsIr(Json irs, Json slot) {
   return slot.str("type") == "convolve" && wantsSongIr(irs, slot.num("type_", 1));
 }
 
-void addIr(FitReport* report, const std::string& who) {
-  add(report, "song-ir", who + " uses the song's own impulse response, which cannot be rendered yet.");
-}
-
+// In the track and master effects and the chains it is heard; a pad's own effects are part of the pad, which is filled
+// without the song.
 void addImpulses(const thunder::Song& song, Json voices, const std::set<int>& pads, FitReport* report) {
-  const Json irs = song.irs;
-  for (size_t t = 0; t < song.tfx.size() && t < static_cast<size_t>(thunder::kSongNT); t++)
-    for (size_t k = 0; k < song.tfx.at(t).size(); k++)
-      if (slotWantsIr(irs, song.tfx.at(t).at(k))) addIr(report, trackName(static_cast<int>(t)));
-  for (size_t k = 0; k < song.mfx.size(); k++)
-    if (slotWantsIr(irs, song.mfx.at(k))) addIr(report, "The master track");
   for (int pad : pads) {
     const Json fx = voices.at(static_cast<size_t>(pad)).arr("fx");
     for (size_t k = 0; k < fx.size(); k++)
-      if (slotWantsIr(irs, fx.at(k))) addIr(report, padName(voices, pad));
-  }
-  const Json modules = song.chainPatch.arr("modules");
-  const bool chained = std::any_of(std::begin(song.chainOn), std::end(song.chainOn), [](bool on) { return on; });
-  for (size_t i = 0; chained && i < modules.size(); i++) {
-    const Json m = modules.at(i);
-    const bool wants = m.str("type") == "convolve" && wantsSongIr(irs, m.obj("params").num("type", 1));
-    if (wants) addIr(report, "The chains patch");
+      if (slotWantsIr(song.irs, fx.at(k)))
+        add(report, "song-ir", padName(voices, pad) + " has the song's own impulse response in its pad effects, which cannot be rendered yet.");
   }
 }
 
@@ -199,8 +185,6 @@ void addPatternIssues(const thunder::Song& song, const Usage& use, Json voices, 
           "Instrument " + hex2(i) + " is sliced or synced on a SoundFont sound. It will play without that.");
   for (int t : use.variationTracks)
     add(report, "mut-gen", trackName(t) + " uses MUT or GEN. Those notes will be silent.");
-  for (int t : use.fxTracks)
-    add(report, "fx-command", trackName(t) + " uses FXS or FXV. The effect changes will not happen.");
   if (use.tempo) add(report, "tempo", "The song changes tempo, so the clip cannot follow the set's tempo.");
 }
 

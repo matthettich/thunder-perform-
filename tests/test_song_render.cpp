@@ -245,6 +245,16 @@ void testWarnings() {
   const Audio heard = load(at("sample.wav"));
   check(smp.warnings.empty() && smp.peak > 0.05f, "a sample layer is heard " + all(smp));
   check(heard.left[1000] > 0.01f && heard.right[1000] < -0.005f, "each side its own: " + std::to_string(heard.left[1000]) + ", " + std::to_string(heard.right[1000]));
+  // Its own impulse response in a track's Convolution reverb, and one that is damaged.
+  Project ir;
+  const std::string conv = R"(,"tfx":[[{"type":"convolve","type_":10,"on":true,"mix":100}]])";
+  ir.more = conv;
+  render(ir, "ir-none.wav");
+  ir.more = conv + R"(,"irs":[{"L":{"sr":48000,"b64":")" + pcm(3000) + "\"}}]";
+  const tp::RenderResult wet = render(ir, "ir.wav");
+  check(wet.warnings.empty() && readAll(at("ir.wav")) != readAll(at("ir-none.wav")), "the song's impulse response is heard " + all(wet));
+  ir.more = conv + R"(,"irs":[{"L":{"sr":48000,"b64":"*"}}])";
+  check(warned(render(ir, "ir.wav"), "Song IR 1"), "a damaged one is said");
   p.voices = sampled(R"({"sr":48000,"b64":"not base64!"})");
   check(warned(render(p, "sample.wav"), "could not be read"), "a damaged sample is said");
   p.voices = R"({"engine":"lxdrum","name":"Gone"})";

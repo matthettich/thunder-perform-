@@ -15,7 +15,7 @@ frame it was launched on, and the mixer band changes what is heard. **Start from
 | 3 | DJ EQ / filter, sends, FX, cue output | 90% | EQ with kills, filter, held beat repeat, delay and reverb on every track, a cue on 3 / 4 or split; trying the cue on a real interface is left |
 | 4 | MIDI Learn, controller profiles | 85% | Every control on the grid and the mixer can be learned, kept in the set and as one stored map (decision 47); trying it with a real controller is left, on all three platforms |
 | 5 | STEM module (Thunder Plus `beta` + `native`) | 0% | |
-| 6 | Rendered Thunder Plus clips, stem faders | 70% | All of `PHASE-6-PLAN.md` that needs no engine change, P1 to P6: IMPORT takes a `.thunder`, which is rendered in the background and plays as a clip, sliced and synced instruments included (decisions 50 to 55). Next: the engine PRs (sample layers, effect table, impulse responses), then stems |
+| 6 | Rendered Thunder Plus clips, stem faders | 80% | IMPORT takes a `.thunder`, which is rendered in the background and plays as a clip: samples, sliced and synced instruments, moving effect settings and the song's own impulse responses included (decisions 50 to 57). Left: stem faders (with phase 5), MUT / GEN, and the two engine problems in `ENGINE-PROPOSALS.md` |
 | 7 | Live Thunder Plus clips | 0% | |
 | 8 | Ableton Link, sample browser, soak tests, alpha | 0% | |
 
@@ -32,7 +32,8 @@ frame it was launched on, and the mixer band changes what is heard. **Start from
 
 ## The engine
 
-`thunder-plus` is the submodule, pinned to a commit on `native`, **unchanged: there is no patch and no engine PR**. A
+`thunder-plus` is the submodule, pinned to a commit on `native`, never patched here. Phase 6 needed three small engine PRs,
+all merged there (#991 samples, #992 the effect table, #993 impulse responses); none changes Thunder Plus. A
 clip start is `thunder_live_note_on_x`, a stop is `thunder_live_stop_track`, the mixer is `thunder_live_mix_set`
 (decisions 19 and 33). To move the pin: check out a newer `native` commit in the submodule, build, run `ctest`, commit.
 
@@ -63,6 +64,8 @@ The rolling Android build, from the last green push:
 
 ## Needs Matt
 
+- **Two engine fixes that would change Thunder Plus** (`ENGINE-PROPOSALS.md`, 1b and 2b): yes or no.
+- **The General MIDI font in the app** (24 MB more): yes or no. Without it, GM instruments in a song are silent.
 - **A song on the Fold:** EDIT, press an empty pad, IMPORT, pick a `.thunder`. How long does it take to reach 100%, and does it loop cleanly?
 - The Fold: **uninstall the old test build once** (its key changed with every build, decision 49), then install the new one and follow `docs/REVIEW-PHASE-0.md`, then press around the grid.
 - GitHub Pages for the old web app can be turned off (repo settings).

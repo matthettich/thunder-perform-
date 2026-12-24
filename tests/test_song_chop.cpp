@@ -248,8 +248,8 @@ void testFit() {
   };
   const std::string inst = R"({"pad":0,"slc":4,"sync":2})";
   check(issues(inst, tones()).empty(), "a chopped instrument is no issue: " + issues(inst, tones()));
-  const std::string sample = R"({"layers":[{"on":true,"type":"sample","level":1,"sample":{"b64":"AAAA"}}]})";
-  check(issues(inst, sample) == "[sample-layer]", "on a sample the sample is: " + issues(inst, sample));
+  const std::string sample = R"({"layers":[{"on":true,"type":"sample","level":1,"sample":{"ref":"x"}}]})";
+  check(issues(inst, sample) == "[sample-layer]", "on a sample the file lacks, the sample is: " + issues(inst, sample));
   const std::string sf = issues(inst, R"({"engine":"sf","sfFont":"mine"})");
   check(sf == "[font][chop]", "a SoundFont sound cannot be chopped: " + sf);
 }

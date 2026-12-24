@@ -7,6 +7,8 @@
 #include <memory>
 
 #include "seq/seq.h"
+#include "rt/json.h"
+#include "thunder/render.h"
 
 namespace tp {
 namespace {
@@ -24,6 +26,14 @@ thunder::SeqOpts seqOpts(const thunder::Song& song, uint32_t seed, bool once) {
   return so;
 }
 
+// What the render is given too (render.cpp), so that both sequencers take the same turns.
+thunder::SeqVars pageVars() {
+  thunder::SeqVars vars;
+  thunder::JsonDoc doc;
+  if (doc.parse(thunder_default_vars_json())) vars.load(doc.root());
+  return vars;
+}
+
 struct Walker {
   thunder::SeqVars vars;   // no voice per track: it is a setting of one machine, not of the song
   thunder::Seq seq;
@@ -31,7 +41,7 @@ struct Walker {
   std::unique_ptr<thunder::SeqStep> step{new thunder::SeqStep};
 
   Walker(const thunder::Song& song, uint32_t seed, bool once)
-      : seq(song, vars, thunder::SeqMode::Song, seqOpts(song, seed, once)) {}
+      : vars(pageVars()), seq(song, vars, thunder::SeqMode::Song, seqOpts(song, seed, once)) {}
   void next() { seq.step(events.get(), thunder::kSeqStepEvents, step.get()); }
   // Whether the last step read any row: END and a backward JMP stop the song before one plays.
   bool playedRow() const {

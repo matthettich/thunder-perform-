@@ -11,12 +11,11 @@
 namespace tp {
 
 // Command numbers a phrase stores: enum Fxc in thunder-plus/native/core/src/seq/seq.cpp (index.html's FXC).
-constexpr int kCmdIns = 7, kCmdTpo = 19, kCmdMut = 41, kCmdGen = 42, kCmdFxs = 44, kCmdFxv = 45;
+constexpr int kCmdIns = 7, kCmdTpo = 19, kCmdMut = 41, kCmdGen = 42;
 
 struct Usage {
   std::set<int> insts;            // instruments with at least one note
   std::set<int> variationTracks;  // tracks with MUT or GEN on a note
-  std::set<int> fxTracks;         // tracks (kSongNT: the master) that move an effect setting
   bool tempo = false;
 };
 

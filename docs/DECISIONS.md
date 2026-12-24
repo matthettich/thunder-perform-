@@ -1031,3 +1031,12 @@ hands the render its loop length and hits; the engine slices and stretches from 
 
 - **A sample the file only names is listed on the clip.** One that is damaged is listed too, and its layer is silent.
 - `kRendererVersion` is 3.
+
+## 57. Effect settings that move, and the song's own impulse responses, are rendered
+
+**Decision.** The engine's pin has `thunder-plus` PRs #992 and #993. A render is given the page's effect table, so LFOs, macros,
+scenes and PERFORM parts that move an effect's control do so, and the song's impulse responses for its Convolution reverbs.
+
+- **FXS and FXV already worked.** The list on a clip said they would not; that was wrong, and is gone.
+- **Still missing and listed:** a Song IR inside a pad's own effects (the pad is filled without the song), and one the file only names.
+- `kRendererVersion` is 4.
