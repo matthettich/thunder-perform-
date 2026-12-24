@@ -1197,6 +1197,226 @@ int main() {
     fs::remove_all(dir, ec);
   }
 
+  // ---- the STEMS page and the group editor (decision 62): nine strips at every size, a finger and a controller
+  {
+    using tp::session::MidiTarget;
+    using Mix = tp::ui::Ui::MixControl;
+    using Spot = tp::ui::Ui::StemSpot;
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    const fs::path dir = fs::temp_directory_path(ec) / "tp-ui-stem-test";
+    fs::remove_all(dir, ec);
+    fs::create_directories(dir, ec);
+    const std::string wav = (dir / "bar.wav").string();
+    writeWav(wav, 96000);
+    ImGuiIO& in = ImGui::GetIO();
+    const ImVec2 was = in.DisplaySize;
+    // Two song clips with eight groups on the first track; nothing renders them here.
+    const auto stemmed = [&](tp::ui::Ui& ui) {
+      std::string why;
+      for (int s = 0; s < 2; s++) {
+        ui.select(0, s);
+        check(ui.importSelected(wav, &why), "stems: a clip " + why);
+      }
+      check(ui.edit([](tp::session::Set* set, std::string*) {
+        set->quantize = tp::session::Quantize::None;
+        for (int s = 0; s < 2; s++) {
+          tp::session::Clip* c = set->clip(set->clipAt(0, s));
+          c->song = "a.thunder";
+          std::vector<tp::session::StemGroup> groups;
+          for (int id = 1; id <= 8; id++)
+            groups.push_back({id == 3 ? "Percussion and noises" : "Group " + std::to_string(id), id, tp::session::StemGroup::Kind::Tracks, 1u << id});
+          if (!c->setStemGroups(groups)) return false;
+        }
+        return true;
+      }, "test"), "stems: with eight groups");
+      ui.select(0, 0);
+      ui.setMixPage(4);
+    };
+    const auto click = [&](tp::ui::Ui& ui, const tp::ui::Ui::Box& box, float fracX = 0.5f, float fracY = 0.5f) {
+      in.AddMousePosEvent(box.min.x + (box.max.x - box.min.x) * fracX, box.min.y + (box.max.y - box.min.y) * fracY);
+      frame(ui);
+      in.AddMouseButtonEvent(0, true);
+      frame(ui);
+      in.AddMouseButtonEvent(0, false);
+      frame(ui);
+    };
+    struct Size { float w, h; int tracks, scenes; };
+    for (const Size z : {Size{1280, 800, 4, 4}, Size{373, 900, 4, 4}, Size{344, 882, 8, 8}, Size{900, 760, 8, 8}, Size{900, 373, 4, 4}, Size{1920, 1080, 32, 40}, Size{960, 600, 8, 16}}) {
+      const std::string where = "stems " + std::to_string((int)z.w) + " x " + std::to_string((int)z.h) + ": ";
+      in.DisplaySize = ImVec2(z.w, z.h);
+      in.AddMousePosEvent(-1.0f, -1.0f);
+      tp::ui::Ui ui(host);
+      if (z.tracks != 4) ui.resizeGrid(z.tracks, z.scenes);
+      stemmed(ui);
+      frame(ui, 2);
+      std::vector<tp::ui::Ui::Box> boxes = {ui.stemBox(Spot::Groups), ui.mixBox(0, Mix::StemLow), ui.mixBox(0, Mix::StemHigh)};
+      for (int id = 0; id <= 8; id++) {
+        boxes.push_back(ui.mixBox(id, Mix::StemName));
+        boxes.push_back(ui.mixBox(id, Mix::StemLevel));
+      }
+      for (int i = 0; i < 4; i++) boxes.push_back(ui.mixBox(i, Mix::Page));
+      bool inside = true, apart = true;
+      for (size_t i = 0; i < boxes.size(); i++) {
+        const tp::ui::Ui::Box& a = boxes[i];
+        inside = inside && a.valid && a.min.x >= 0.0f && a.min.y >= ui.stopBox(0).max.y && a.max.x <= z.w + 0.5f && a.max.y <= z.h + 0.5f;
+        for (size_t j = i + 1; j < boxes.size(); j++) {
+          const tp::ui::Ui::Box& b = boxes[j];
+          apart = apart && !(a.min.x < b.max.x - 0.5f && b.min.x < a.max.x - 0.5f && a.min.y < b.max.y - 0.5f && b.min.y < a.max.y - 0.5f);
+        }
+      }
+      const tp::ui::Ui::Box fader = ui.mixBox(1, Mix::StemLevel);
+      check(inside, where + "nine strips, their cuts, GROUPS and the tabs are inside the window");
+      check(apart, where + "and none on another");
+      check(fader.max.x - fader.min.x >= 32.0f && fader.max.y - fader.min.y >= 40.0f,
+            where + "faders a finger can hit: " + std::to_string(fader.max.x - fader.min.x) + " x " + std::to_string(fader.max.y - fader.min.y));
+      check(ui.cellBox(0, 0).valid && ui.cellBox(0, 0).max.y - ui.cellBox(0, 0).min.y >= 24.0f, where + "and the pads are still there");
+
+      // The group editor, with every one of a song's tracks in it.
+      ui.setTrackReader([](const std::string&, std::vector<tp::SongTrack>* out, std::string*) {
+        for (int t = 0; t < 32; t++) out->push_back({t, t % 3 ? "A track with a long name" : "", "Kick, Snare, Clap", t > 29});
+        return true;
+      });
+      click(ui, ui.stemBox(Spot::Groups));
+      frame(ui, 2);
+      check(ui.groupsOpen(), where + "GROUPS opens the editor");
+      std::vector<tp::ui::Ui::Box> in2 = {ui.stemBox(Spot::Make), ui.stemBox(Spot::Cancel), ui.stemBox(Spot::Clear)};
+      for (int t = 0; t < 32; t++)
+        if (ui.stemBox(Spot::TrackRow, t).valid) in2.push_back(ui.stemBox(Spot::TrackRow, t));
+      for (int id = 1; id <= 8; id++) in2.push_back(ui.stemBox(Spot::Name, id));
+      if (ui.stemBox(Spot::Pages).valid) in2.push_back(ui.stemBox(Spot::Pages));
+      inside = apart = true;
+      for (size_t i = 0; i < in2.size(); i++) {
+        const tp::ui::Ui::Box& a = in2[i];
+        inside = inside && a.valid && a.min.x >= 0.0f && a.min.y >= 0.0f && a.max.x <= z.w + 0.5f && a.max.y <= z.h + 0.5f;
+        for (size_t j = i + 1; j < in2.size(); j++) {
+          const tp::ui::Ui::Box& b = in2[j];
+          apart = apart && !(a.min.x < b.max.x - 0.5f && b.min.x < a.max.x - 0.5f && a.min.y < b.max.y - 0.5f && b.min.y < a.max.y - 0.5f);
+        }
+      }
+      check(inside && apart, where + "the editor is inside the window, nothing on anything");
+      check(ui.stemBox(Spot::TrackRow, 0).valid && (ui.stemBox(Spot::TrackRow, 31).valid || ui.stemBox(Spot::Pages).valid), where + "every track is shown or a page away");
+      click(ui, ui.stemBox(Spot::Cancel));
+      check(!ui.groupsOpen(), where + "CANCEL closes it");
+    }
+
+    // A song with no stems yet: the page offers to make them.
+    for (const ImVec2& size : {ImVec2(344, 882), ImVec2(900, 373)}) {
+      in.DisplaySize = size;
+      tp::ui::Ui plain(host);
+      plain.edit([](tp::session::Set* set, std::string*) {
+        tp::session::Clip c;
+        c.song = "a.thunder";
+        set->setCell(0, 0, tp::session::Cell());
+        return set->addClip(0, 0, c) >= 0;
+      }, "test");
+      plain.select(0, 0);
+      plain.setMixPage(4);
+      frame(plain, 2);
+      const tp::ui::Ui::Box make = plain.stemBox(Spot::Groups);
+      check(make.valid && make.max.x <= size.x && make.max.y <= plain.mixBox(0, Mix::Page).min.y + (size.x > 600 ? size.y : 0) &&
+                make.max.y - make.min.y >= 26.0f && !plain.mixBox(0, Mix::StemLevel).valid,
+            "stems: MAKE STEMS for a song that has none, at " + std::to_string((int)size.x));
+    }
+
+    in.DisplaySize = ImVec2(344, 882);
+    tp::ui::Ui ui(host);
+    stemmed(ui);
+    frame(ui, 2);
+    const int first = ui.perform().set().clipAt(0, 0), second = ui.perform().set().clipAt(0, 1);
+    const auto level = [&](int clip, int id) { return (double)ui.perform().stemFader(clip, id).level; };
+    check(ui.stemClip() == first, "stems: the page is about the picked clip");
+
+    // The mouse, then two fingers.
+    click(ui, ui.mixBox(1, Mix::StemLevel), 0.5f, 0.97f);
+    check(level(first, 1) == 0.0, "stems: down to the bottom is off");
+    click(ui, ui.mixBox(1, Mix::StemLevel), 0.5f, 0.02f);
+    check(std::abs(level(first, 1) - 1.995) < 0.01, "stems: the top is +6 dB: " + std::to_string(level(first, 1)));
+    const auto mid = [](const tp::ui::Ui::Box& b) { return ImVec2((b.min.x + b.max.x) * 0.5f, (b.min.y + b.max.y) * 0.5f); };
+    const tp::ui::Ui::Box two = ui.mixBox(2, Mix::StemLevel), rest = ui.mixBox(0, Mix::StemLevel);
+    ui.finger(1, tp::ui::Ui::Touch::Down, mid(two).x, mid(two).y);
+    ui.finger(2, tp::ui::Ui::Touch::Down, mid(rest).x, rest.max.y - 1.0f);
+    check(level(first, 2) < 0.7 && level(first, 2) > 0.0 && level(first, 0) == 0.0, "stems: two fingers, two faders");
+    ui.finger(1, tp::ui::Ui::Touch::Move, mid(two).x, two.min.y);
+    check(level(first, 2) > 1.9, "stems: and a finger drags");
+    ui.finger(1, tp::ui::Ui::Touch::Up, 0, 0);
+    ui.finger(2, tp::ui::Ui::Touch::Up, 0, 0);
+
+    // A strip's name picks it for the cuts.
+    click(ui, ui.mixBox(2, Mix::StemName));
+    check(ui.stemPicked() == 2, "stems: a name picks its strip");
+    click(ui, ui.mixBox(0, Mix::StemLow), 0.5f, 0.5f);
+    click(ui, ui.mixBox(0, Mix::StemHigh), 0.5f, 0.5f);
+    const tp::session::StemFader cut = ui.perform().stemFader(first, 2);
+    check(cut.lowCutHz > 300 && cut.lowCutHz < 1500 && cut.highCutHz > 300 && cut.highCutHz < 1500,
+          "stems: the middle of a cut is the middle by octaves: " + std::to_string(cut.lowCutHz) + " and " + std::to_string(cut.highCutHz));
+    click(ui, ui.mixBox(0, Mix::StemLow), 0.0f, 0.5f);
+    click(ui, ui.mixBox(0, Mix::StemHigh), 0.995f, 0.5f);
+    check(ui.perform().stemFader(first, 2).lowCutHz == 0.0 && ui.perform().stemFader(first, 2).highCutHz == 0.0, "stems: off at their ends");
+
+    // A controller, learned on the page: track 1, group 1.
+    ui.learnControl({MidiTarget::StemLevel, 0, 1});
+    frame(ui, 2);
+    check(ui.targetBox(MidiTarget::StemLevel, 0, 1).valid, "stems: the fader is on the screen to be mapped");
+    ui.midiMessage({0xb0, 40, 100});
+    check(ui.picked() && ui.perform().set().midi.size() == 1 && ui.perform().set().midi[0].target == MidiTarget::StemLevel &&
+              ui.perform().set().midi[0].index == 1,
+          "stems: a knob is learned");
+    ui.setMapping(false);
+    ui.perform().setStemFader(first, 1, {1.0, 0.0, 0.0});
+    ui.perform().setStemFader(second, 1, {0.0, 0.0, 0.0});
+    const auto knob = [&](int v) { ui.midiMessage({0xb0, 40, (uint8_t)v}); };
+    knob(20);
+    check(level(first, 1) == 1.0, "stems: pickup, nothing jumps");
+    knob(120);
+    check(level(first, 1) > 1.2, "stems: and moves once it has met the fader");
+    knob(100);
+    const double left = level(first, 1);
+    const auto play = [&](int scene) {
+      ui.perform().press(0, scene);
+      for (int i = 0; i < 400 && ui.perform().playingClip(0) != ui.perform().set().clipAt(0, scene); i++) {
+        frame(ui);
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+      }
+      frame(ui, 2);
+    };
+    play(1);
+    check(ui.stemTarget(0) == second && ui.stemClip() == second, "stems: the playing clip takes the page and the knob");
+    knob(90);
+    check(level(second, 1) == 0.0 && level(first, 1) == left, "stems: the knob has to meet the other clip's fader");
+    knob(0);
+    knob(60);
+    check(level(second, 1) > 0.0 && level(first, 1) == left, "stems: and then moves it");
+    ui.select(1, 0);
+    ui.perform().stopTrack(0);
+    for (int i = 0; i < 400 && ui.perform().playingClip(0) >= 0; i++) {
+      frame(ui);
+      std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    frame(ui, 2);
+    check(ui.stemTarget(0) == second, "stems: the one that played last keeps the knob");
+    ui.select(0, 0);
+    frame(ui, 2);
+    check(ui.stemTarget(0) == first && ui.stemClip() == first, "stems: until another is picked");
+    ui.select(1, 0);
+    frame(ui, 2);
+    check(ui.stemTarget(0) == first, "stems: which is then the one remembered");
+
+    // Typed and reset, and kept in the set.
+    check(ui.typeValue({MidiTarget::StemLevel, 0, 4}, "-6") && std::abs(level(first, 4) - 0.501) < 0.01, "stems: -6 dB typed");
+    check(ui.typeValue({MidiTarget::StemLowCut, 0, 4}, "200") && ui.perform().stemFader(first, 4).lowCutHz == 200.0, "stems: 200 Hz typed");
+    check(ui.resetValue({MidiTarget::StemLevel, 0, 4}) && std::abs(level(first, 4) - 1.0) < 1e-6, "stems: reset to 0 dB");
+    const std::string setFile = (dir / "stems.tpset").string();
+    std::string why;
+    check(ui.perform().saveSet(setFile, &why), "stems: saved " + why);
+    tp::session::Set back;
+    check(tp::session::loadSet(setFile, &back, &why) && back.midi == ui.perform().set().midi &&
+              back.clips[(size_t)back.clipAt(0, 0)].faders[4].lowCutHz == 200.0,
+          "stems: with the faders and the map " + why);
+    in.DisplaySize = was;
+    fs::remove_all(dir, ec);
+  }
+
   // ---- a controller: a control is picked on the screen, the controller is moved, and from then on it moves the control
   {
     using tp::session::MidiTarget;

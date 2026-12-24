@@ -132,6 +132,10 @@ class EnginePads final : public PadOutput, public PadRender {
   session::StemFader stemFader(int clip, int id) const;
   void followStems();                     // control thread: what changed, to thunder_live_pad_layer
   bool layered(int pad) const { return pad >= 0 && pad < kEnginePads && !layerIds_[pad].empty(); }
+  // Why a stem clip plays as one file, "" when it does not or has no stems to play.
+  std::string stemNote(int pad) const { return pad >= 0 && pad < kEnginePads ? stemNote_[pad] : std::string(); }
+  // What could not be stretched to the tempo since this was last asked, "" when nothing.
+  std::string takeStretchNote() { return std::exchange(stretchNote_, std::string()); }
   // Before open(): the engine's sample budget in bytes (a test's small one). 0: the platform's.
   void setPadBudget(uint64_t bytes) { padBudget_ = bytes; }
 
@@ -192,6 +196,7 @@ class EnginePads final : public PadOutput, public PadRender {
   uint64_t padBudget_ = 0;
   std::vector<int> layerIds_[kEnginePads];   // control thread; empty: not a layered pad
   std::string stemNote_[kEnginePads];        // why a stem clip plays as one file
+  std::string stretchNote_;
   std::atomic<float> stemLevel_[kEnginePads][session::kStemIds];
   std::atomic<float> stemLow_[kEnginePads][session::kStemIds];
   std::atomic<float> stemHigh_[kEnginePads][session::kStemIds];
@@ -223,6 +228,7 @@ class EnginePads final : public PadOutput, public PadRender {
     int rate = 48000;
     std::vector<float> left, right;
     std::unique_ptr<Layers> layers;   // a layered pad: these and not left / right
+    std::string failed;               // a layered pad that could not be stretched: its clip's name
   };
   struct Workshop {
     std::mutex lock;
@@ -297,6 +303,11 @@ class Perform final : private BlockSink {
   session::StemFader stemFader(int clip, int id) const { return enginePads_.stemFader(clip, id); }
   // The clip plays as layers (false while its stems are being made, or when they did not fit).
   bool layered(int clip) const { return enginePads_.layered(clip); }
+  std::string stemNote(int clip) const { return enginePads_.stemNote(clip); }
+  std::string takeStretchNote() { return enginePads_.takeStretchNote(); }
+  // The open set with the stem faders where they are now, not where it was loaded with them: what an edit starts from
+  // and what a save writes, so a copy of a clip takes the faders a person hears.
+  session::Set liveSet() const;
 
   // ---- transport -----------------------------------------------------------------------------------------------
   // Opens the audio (if it is not running) and starts the musical grid at zero.

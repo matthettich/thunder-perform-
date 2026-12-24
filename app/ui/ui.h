@@ -31,6 +31,7 @@
 #include "cache.h"   // SongRenderer: a Thunder Plus song on a pad is a render of it
 #include "imgui.h"   // ImVec2: Ui::cellBox answers where a pad was drawn
 #include "perform.h"
+#include "tracks.h"   // the tracks a stem group is picked from
 
 namespace tp {
 
@@ -135,10 +136,28 @@ class Ui {
   // How far the render for clip `index` is, 0 .. 1; -1 when none is being made.
   double songProgress(int index) const;
   // Asks for a song clip's stems (decision 61): the groups go on the clip, and once its plain render is there the layers
-  // are made in the background and put on it. An empty list takes the stems away. No control calls this yet.
+  // are made in the background and put on it. An empty list takes the stems away, their faders too.
   bool setClipStems(int clip, std::vector<session::StemGroup> groups, std::string* error = nullptr);
   // How far the stems for clip `index` are, 0 .. 1; -1 when none are being made.
   double stemProgress(int index) const;
+  // ---- the STEMS page and the group editor (decision 62)
+  // The clip the STEMS page is about, on the picked track: the stem clip playing there, else the selected song clip,
+  // else a song playing there. -1: none.
+  int stemClip() const;
+  // The clip a controller's stem fader moves on `track`: the stem clip playing there, else the picked one if it is a
+  // stem clip of that track, else the one that played or was picked there last and is still on it. -1: none.
+  int stemTarget(int track) const;
+  bool openGroups(int clip);   // the group editor, for a song clip; false with error() set when the song cannot be read
+  void closeGroups() { groups_.clip = -1; }
+  bool groupsOpen() const { return groups_.clip >= 0; }
+  int trackGroup(int track) const { return track >= 0 && track < session::kMaxTracks ? groups_.of[track] : 0; }   // 0 REST
+  void setTrackGroup(int track, int group);
+  void nameGroup(int id, const std::string& name);
+  std::vector<session::StemGroup> editedGroups() const;   // as MAKE would ask for them
+  bool makeStems();    // MAKE
+  bool clearStems();   // CLEAR: back to the plain clip
+  using TrackReader = bool (*)(const std::string& path, std::vector<SongTrack>* out, std::string* error);
+  void setTrackReader(TrackReader read) { trackReader_ = read; }   // for a test, in place of the song's own
   void setSongRenderer(std::unique_ptr<SongRenderer> renderer);   // for a test, in place of the engine's
   // The shell's General MIDI font, for the songs that use it. Before setProfileFolder and loadSet, which ask for renders.
   void setGmFont(FontReader read) { songOptions_.gmFontRead = std::move(read); }
@@ -197,13 +216,20 @@ class Ui {
   };
   using CellBox = Box;   // the grid's name for it
 
+  // Where the STEMS page's GROUPS (or MAKE STEMS) button and the group editor's controls were drawn: TrackRow by the
+  // song's track, Name by group id. The page's strips and cuts are mixBox()'s.
+  enum class StemSpot { Groups, Make, Cancel, Clear, TrackRow, Name, Pages };
+  Box stemBox(StemSpot which, int index = 0) const;
+
   CellBox cellBox(int track, int scene) const;
 
   // The mixer band's controls (decision 32). One per track, except the crossfader and its curve, which are the band's
   // own; ask for those with any track. Where each was drawn, so a test can press it with real mouse input.
-  enum class MixControl { Volume, Pan, Mute, Solo, Assign, Crossfader, Curve, Low, Mid, High, Filter, Repeat, Delay, Reverb, Echo, Page };
+  enum class MixControl { Volume, Pan, Mute, Solo, Assign, Crossfader, Curve, Low, Mid, High, Filter, Repeat, Delay, Reverb, Echo,
+                          StemLevel, StemName, StemLow, StemHigh, Page };
   // Page is the band's tabs: `track` 0 is volume and pan, 1 the EQ, 2 the effects (a second press: beat repeat or the
-  // delay and reverb).
+  // delay and reverb), 3 the stems. StemLevel and StemName are a strip of the STEMS page, `track` its group id (0 REST);
+  // StemLow and StemHigh are the picked strip's cuts, `track` 0.
   Box mixBox(int track, MixControl which) const;
   // Every finger after the first (the first is ImGui's mouse: it has only one). A touch shell calls this as the touch
   // arrives; it acts at once on what the last frame drew there: a pad, a scene, a stop, a control of the mixer band.
@@ -218,7 +244,8 @@ class Ui {
   Box cueBox() const { return cueBox_; }
   Box cueOutBox(int which) const { return which >= 0 && which < 3 ? cueOutBox_[which] : Box(); }   // off, split, 3 / 4
   Box editBox() const { return editBox_; }   // the grid's EDIT button
-  void setMixPage(int page) { mixPage_ = page; }
+  void setMixPage(int page) { mixPage_ = page; }   // 0 MIX, 1 EQ, 2 and 3 FX, 4 STEMS
+  int stemPicked() const { return stemPick_; }
   void showSet(bool on) { setPanel_ = on; }   // the panel's SET tab: the file, the grid's size, the test tone, the log
   Box panelTab(int which) const { return which >= 0 && which < 2 ? panelTab_[which] : Box(); }   // CLIP, SET
   void setEditing(bool on) { editing_ = on; }   // the EDIT button
@@ -277,7 +304,7 @@ class Ui {
 
   // Where the mixer band drew each of its controls, by control and track (MixControl has the column, the track the
   // row). Cleared at the top of every band, so a track the set has not got answers with no box.
-  int mixPage_ = 0;   // 0 volume, pan and M / S / side; 1 EQ and filter; 2 beat repeat; 3 delay and reverb
+  int mixPage_ = 0;   // 0 volume, pan and M / S / side; 1 EQ and filter; 2 beat repeat; 3 delay and reverb; 4 stems
   void pressTab(int tab);
   int fxPage_ = 2;    // the one of the two the FX tab opens
   // A finger beyond the first and what it came down on. A pad is held by it, a slider follows it, a repeat lasts as long.
@@ -298,6 +325,34 @@ class Ui {
   void applyRepeats();
   float stopY_ = 0.0f, stopH_ = 0.0f, sceneX_ = 0.0f, sceneW_ = 0.0f;   // the stop row and the scene column
   Box mixBox_[(int)MixControl::Page + 1][session::kMaxTracks];
+
+  // The STEMS page.
+  int stemPick_ = 1;                              // the strip whose cuts are shown
+  int lastStem_[session::kMaxTracks];             // stemTarget()'s memory, -1 none
+  int pickedSeen_ = -1;                           // the pad that was picked when noteStems() last looked
+  std::map<int, std::string> stemFail_;           // why a clip's stems could not be made
+  void noteStems();
+  void forgetStems();
+  bool stemClipOn(int clip, int track) const;     // a stem clip that a pad of that track holds
+  bool hasGroup(int clip, int id) const;
+  void stemsBand(float left, float top, float width, float height);
+  double stemPlace(int clip, session::MidiTarget target, int id) const;   // where its fader is, 0 .. 1
+  void stemPut(int clip, session::MidiTarget target, int id, double place);
+  // The group editor.
+  struct Groups {
+    int clip = -1;   // -1: closed
+    std::string song, why;
+    std::vector<SongTrack> tracks;
+    int of[session::kMaxTracks] = {};   // each track's group, 0 REST
+    std::string names[session::kMaxStemGroups + 1];   // typed; "": the automatic one
+    int page = 0;
+  } groups_;
+  std::string autoName(int id) const;
+  void groupsEditor(const ImVec2& origin, float width, float height);
+  TrackReader trackReader_ = &listSongTracks;
+  Box groupsBox_, makeBox_, cancelBox_, clearBox_, pagesBox_, rowBox_[session::kMaxTracks], nameBox_[session::kMaxStemGroups + 1];
+  int dragRow_ = -1, dragFrom0_ = 0;
+  bool dragged_ = false;
 
   // The controller.
   midi::Input* midi_ = nullptr;
@@ -415,7 +470,8 @@ class Ui {
   Box cueBox_, cueOutBox_[3];
   // The window's parts, from the top (decision 48).
   void topBar(const ImVec2& origin, float width, float height, bool mapping);
-  void gridAndMixer(const ImVec2& origin, float width, float mixY, float mixRowH, float mixBtnH, bool mixer);
+  void gridAndMixer(const ImVec2& origin, float width, float mixY, float mixRowH, float mixBtnH, float bandH, bool mixer);
+  void pageTab(int tab, const ImVec2& at, const ImVec2& size);
   void clipPanel(const ImVec2& at, float width, float cellH);
   void setPanel(const ImVec2& at, float width, float cellH, float bottom);
   bool setPanel_ = false;        // the panel is about the set, not about a clip

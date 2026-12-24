@@ -21,6 +21,7 @@
 #include "session.h"
 #include "stemrender.h"
 #include "stretch.h"
+#include "tracks.h"
 
 namespace fs = std::filesystem;
 using tp::session::StemGroup;
@@ -449,6 +450,26 @@ void testPlay(const Made& made) {
     check(apart(c, a) < -100, "and plays the plain clip");
   }
 
+  // The layers fit as they are and not stretched to a slower tempo: it is said, and they go on by speed.
+  {
+    tp::session::Set slow = oneClip(stemClip(made));
+    slow.clips[0].sync = slow.clips[0].keepPitch = true;
+    slow.bpm = 100;
+    const auto frames = static_cast<uint64_t>(layerAudio(made.state.layers[0]).size());
+    Player p(slow, frames * 13);   // 12 bytes a frame as they are, 14.4 stretched
+    check(p.perform->layered(0), "they fit as they are");
+    std::string said;
+    for (int i = 0; i < 1000 && said.empty(); i++) {
+      p.perform->collect();
+      p.run(512);
+      said = p.perform->takeStretchNote();
+      std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    check(said.find("by speed") != std::string::npos, "it says they do not fit stretched: " + said);
+    check(p.perform->layered(0) && p.perform->enginePads()->padScale(0) == 1.0 && p.perform->takeStretchNote().empty(),
+          "once, and the pad stays");
+  }
+
   // A layer file gone: the plain clip, until the stems are made again.
   {
     tp::session::Set lost = oneClip(stemClip(made));
@@ -566,6 +587,22 @@ void testStretchLevels() {
 
 }  // namespace
 
+// The tracks a group is picked from: those the arrangement plays, with the pads' names.
+void testTracks() {
+  std::vector<tp::SongTrack> tracks;
+  std::string error;
+  check(tp::listSongTracks(std::string(TP_ENGINE_SOUNDS) + "/ELECTRO.thunder", &tracks, &error), "ELECTRO's tracks: " + error);
+  bool ordered = !tracks.empty(), sounds = false, bus = false;
+  for (size_t i = 0; i < tracks.size(); i++) {
+    ordered = ordered && tracks[i].track >= 0 && tracks[i].track < 32 && (!i || tracks[i].track > tracks[i - 1].track);
+    sounds = sounds || !tracks[i].sound.empty();
+    bus = bus || tracks[i].bus;
+    std::printf("  track %d '%s' [%s]%s\n", tracks[i].track + 1, tracks[i].name.c_str(), tracks[i].sound.c_str(), tracks[i].bus ? " bus" : "");
+  }
+  check(ordered && sounds && bus, "in order, with sounds, and the bus is marked");
+  check(!tp::listSongTracks(at("nothing.thunder"), &tracks, &error) && tracks.empty() && !error.empty(), "a missing file is said");
+}
+
 int main() {
   dir = fs::temp_directory_path() / "tp_test_song_stems";
   fs::remove_all(dir);
@@ -574,6 +611,7 @@ int main() {
   testSum(readAll(std::string(TP_ENGINE_SOUNDS) + "/ELECTRO.thunder"), 8,
           {group(1, 0x0fu), group(2, 0xf0u)}, "electro");
   testStretchLevels();
+  testTracks();
   const Made made = testCache();
   if (made.state.status == tp::SongStatus::Ready) {
     testSave(made);

@@ -1099,3 +1099,22 @@ there is no copy in this repository.
 - **The cue plays the plain render,** so it does not follow the stem faders.
 - **Measured on two desktop cores,** `ELECTRO` (103 s), two groups: the layers against the song -97 dB RMS, -88 dB peak; a
   pass takes about as long as the render itself (21 to 36 s, with the machine's load). A layer is 20 MB, in memory and on disk.
+
+## 62. The STEMS page, the group editor, and a controller on the stems
+
+**Decision.** Stage S8 of `PHASE-5-PLAN.md`.
+
+- **The page is the mixer band's fourth tab.** It takes the panel's room, so that the faders stand up (34 points each on the Fold's cover, nine of them);
+  CUE, MIDI and EDIT bring the panel back. STEMS' tab is beside the crossfader, and CURVE moved to the crossfader's other end.
+- **Its clip** is on the picked track: the stem clip playing there, else the selected song clip, else a song playing there.
+- **A fader has the track faders' law:** off at the bottom, 0 dB with a small catch for a finger or the mouse, +6 dB at the top. A cut is off or 20 Hz to
+  20 kHz by the octave; a low cut is off at the left, a high cut at the right.
+- **Any song clip can be given stems,** with or without the STEM effect: MAKE STEMS, or GROUPS, lists the tracks that have a note and the buses. A tap or a
+  drag to the side gives a track its group. Groups are tracks, so MAKE renders the song once more per group, and the page says so. CLEAR goes back to the plain
+  clip and drops the faders. There is no undo in this app yet, so CANCEL and CLEAR are the ways back.
+- **A group is named** by what is typed, else by its tracks' one shared name, else `Group n`. Typing needs a keyboard: the Android build has no on-screen one yet.
+- **A controller moves a stem by track and group** (`stemLevel`, `stemLowCut`, `stemHighCut`; `index` is the group's id, 0 REST). It moves the stem clip playing on
+  that track; stopped, the picked one if it is a stem clip of that track, else the one that played or was picked there last. PICKUP meets the fader again when that
+  clip changes. An older build leaves these bindings out of a map.
+- **An edit starts from the faders as they are,** not as the set was opened, so whatever copies a clip takes what is heard.
+- **What could not be stretched is said** in the news line: those stems follow the tempo by speed.

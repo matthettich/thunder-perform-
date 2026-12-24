@@ -449,9 +449,15 @@ void EnginePads::stretchFor(const session::Set& set, const std::string& setFolde
             for (float& v : audio[c]) v *= (float)part.layers[k].scale;
           part.layers[k].scale = 1.0;
         }
-        if (!session::stretchLayers(&audio, rate, want, job.clip.loop, &warp)) continue;
+        if (!session::stretchLayers(&audio, rate, want, job.clip.loop, &warp)) {
+          made.failed = job.clip.name;
+          std::lock_guard<std::mutex> hold(shop->lock);
+          shop->made.push_back(std::move(made));
+          continue;
+        }
         made.scale = (double)want / (double)frames;
         made.layers = packLayers(part, &audio, rate);
+        made.failed = job.clip.name;   // for the engine's refusal
         std::lock_guard<std::mutex> hold(shop->lock);
         shop->made.push_back(std::move(made));
         continue;
@@ -483,10 +489,17 @@ bool EnginePads::takeStretched(const std::function<void(int)>& ready) {
   std::vector<const Made*> in;
   for (Made& m : made) {
     if (!live_ || !hasAudio_[m.pad] || padKey_[m.pad] != m.key) continue;   // another file, part or gain by now
+    if (!m.layers && !m.failed.empty()) {
+      stretchNote_ = m.failed + ": its stems could not be stretched, so they follow the tempo by speed";
+      continue;
+    }
+    const bool stems = m.layers != nullptr;
     const int rc = m.layers ? takeLayers(m.pad, std::move(m.layers))
                             : thunder_live_pad_set(live_, m.pad, m.left.data(), m.right.empty() ? nullptr : m.right.data(),
                                                    (int64_t)m.left.size(), (double)m.rate);
     if (rc == THUNDER_LIVE_OK) in.push_back(&m);
+    else if (stems)
+      stretchNote_ = m.failed + ": no room for its stretched stems, so they follow the tempo by speed";
   }
   if (in.empty()) return more;
   thunder_live_pads_publish(live_);

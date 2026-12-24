@@ -37,6 +37,14 @@ void scanChain(const thunder::Song& song, const int16_t* chain, int track, int* 
   }
 }
 
+void scanTrack(const thunder::Song& song, int track, Usage* use) {
+  int inst = 0;
+  for (int row = 0; row < thunder::kSongRows; row++) {
+    const int16_t* chain = song.chain(song.cell(row, track));
+    if (chain) scanChain(song, chain, track, &inst, use);
+  }
+}
+
 }  // namespace
 
 bool chops(const thunder::SongInst& inst) { return inst.slc > 1 || inst.sync != 0; }
@@ -44,14 +52,14 @@ bool chops(const thunder::SongInst& inst) { return inst.slc > 1 || inst.sync != 
 // Track by track in playing order, so a note without an instrument number gets the one before it.
 Usage scanUsage(const thunder::Song& song) {
   Usage use;
-  for (int track = 0; track < thunder::kSongCols; track++) {
-    int inst = 0;
-    for (int row = 0; row < thunder::kSongRows; row++) {
-      const int16_t* chain = song.chain(song.cell(row, track));
-      if (chain) scanChain(song, chain, track, &inst, &use);
-    }
-  }
+  for (int track = 0; track < thunder::kSongCols; track++) scanTrack(song, track, &use);
   return use;
+}
+
+std::set<int> trackInstruments(const thunder::Song& song, int track) {
+  Usage use;
+  scanTrack(song, track, &use);
+  return use.insts;
 }
 
 // The pads those instruments are on. Never the engine pad filler's guess (more than 16 voices: a voice per track): that

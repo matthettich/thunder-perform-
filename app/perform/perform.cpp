@@ -88,8 +88,10 @@ void Perform::takeStemFaders(const session::Set& set, const session::Set* before
     const session::Clip* was = before ? before->clip(i) : nullptr;
     for (int id = 0; id < session::kStemIds; id++) {
       const session::StemFader want = clip ? clip->faders[id] : session::StemFader();
-      // An edit leaves the live values alone unless it is about them, or the clip is another one now.
-      if (before && clip && was && was->faders[id] == want && was->song == clip->song) continue;
+      // An edit leaves the live values alone unless it is about them, or the clip is another one now, or its stems were
+      // taken away.
+      const bool cleared = was && clip && clip->stemGroups.empty() && !was->stemGroups.empty();
+      if (before && clip && was && !cleared && was->faders[id] == want && was->song == clip->song) continue;
       enginePads_.setStemFader(i, id, want);
     }
   }
@@ -181,14 +183,19 @@ void Perform::setFolder(std::string folder) {
   if (loadEnginePads() && host_.running()) enginePads_.waitPadsAdopted();
 }
 
+session::Set Perform::liveSet() const {
+  session::Set copy = launcher_.set();
+  for (int i = 0; i < (int)copy.clips.size() && i < kEnginePads; i++)
+    for (int id = 0; id < session::kStemIds; id++) copy.clips[(size_t)i].faders[id] = enginePads_.stemFader(i, id);
+  return copy;
+}
+
 bool Perform::saveSet(const std::string& path, std::string* error) const {
   // The tempo the performance is at belongs in the file even if the set was loaded at another one, and so do the
   // fader positions: they are moved in Perform::mixer(), not in the launcher's copy of the set (decision 32).
-  session::Set copy = launcher_.set();
+  session::Set copy = liveSet();
   copy.bpm = transport_.bpm();
   mixer_.store(&copy);
-  for (int i = 0; i < (int)copy.clips.size() && i < kEnginePads; i++)
-    for (int id = 0; id < session::kStemIds; id++) copy.clips[(size_t)i].faders[id] = enginePads_.stemFader(i, id);
   return session::saveSet(copy.compacted(), path, error);
 }
 

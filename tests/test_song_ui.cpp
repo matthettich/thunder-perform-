@@ -180,6 +180,73 @@ int main() {
           "one layered pad " + ui.perform().padError());
     check(!ui.setClipStems(index, {group, group}, &why), "a bad list is refused");
 
+    // The group editor (decision 62), with a stand-in for the song's tracks.
+    {
+      using Spot = tp::ui::Ui::StemSpot;
+      ui.setTrackReader([](const std::string&, std::vector<tp::SongTrack>* out, std::string*) {
+        *out = {{0, "Drums", "Kick, Snare", false}, {1, "", "Lead", false}, {5, "Drums", "", true}};
+        return true;
+      });
+      const uint32_t before = at(ui, 0, 0)->stemGroups[0].tracks;
+      check(ui.openGroups(index) && ui.groupsOpen() && ui.trackGroup(0) == 1 && ui.trackGroup(1) == 0, "it opens on what the clip has");
+      frame(ui, 2);
+      check(ui.stemBox(Spot::TrackRow, 0).valid && ui.stemBox(Spot::TrackRow, 5).valid && ui.stemBox(Spot::Make).valid &&
+                ui.stemBox(Spot::Clear).valid && !ui.stemBox(Spot::TrackRow, 2).valid,
+            "a row a track with something on it, and MAKE, CANCEL, CLEAR");
+      press(ui, ui.stemBox(Spot::TrackRow, 5));
+      check(ui.trackGroup(5) == 1, "a tap goes on to the next group");
+      std::vector<tp::session::StemGroup> edited = ui.editedGroups();
+      check(edited.size() == 1 && edited[0].tracks == (1u | 1u << 5) && edited[0].name == "Drums", "tracks of one name name their group");
+      press(ui, ui.stemBox(Spot::TrackRow, 1));
+      press(ui, ui.stemBox(Spot::TrackRow, 1));
+      edited = ui.editedGroups();
+      check(edited.size() == 2 && edited[1].id == 2 && edited[1].tracks == 2u && edited[1].name == "Group 2", "else it is Group 2");
+      {   // a drag to the side goes through them
+        const tp::ui::Ui::Box row = ui.stemBox(Spot::TrackRow, 1);
+        const float y = (row.min.y + row.max.y) * 0.5f, x = row.min.x + 60.0f;
+        io.AddMousePosEvent(x, y);
+        frame(ui);
+        io.AddMouseButtonEvent(0, true);
+        frame(ui);
+        io.AddMousePosEvent(x + 60.0f, y);
+        frame(ui);
+        io.AddMouseButtonEvent(0, false);
+        frame(ui);
+        check(ui.trackGroup(1) == 5, "a drag too: " + std::to_string(ui.trackGroup(1)));
+      }
+      ui.nameGroup(5, "Keys");
+      check(ui.editedGroups()[1].name == "Keys", "a typed name");
+      press(ui, ui.stemBox(Spot::Cancel));
+      check(!ui.groupsOpen() && at(ui, 0, 0)->stemGroups.size() == 1 && at(ui, 0, 0)->stemGroups[0].tracks == before, "CANCEL changes nothing");
+
+      // Live faders go with the clip through an edit (a copy of it takes them).
+      ui.perform().setStemFader(index, 0, {0.5, 100.0, 0.0});
+      ui.perform().setStemFader(index, 1, {0.25, 0.0, 0.0});
+      check(ui.edit([](tp::session::Set* s, std::string*) { s->scenes[0].name = "one"; return true; }, "test") &&
+                at(ui, 0, 0)->faders[0].level == 0.5 && at(ui, 0, 0)->faders[1].level == 0.25,
+            "an edit takes the faders as they are");
+
+      check(ui.openGroups(index), "open again");
+      ui.setTrackGroup(0, 0);
+      ui.setTrackGroup(1, 3);
+      frame(ui, 2);
+      press(ui, ui.stemBox(Spot::Make));
+      check(!ui.groupsOpen() && at(ui, 0, 0)->stemGroups.size() == 1 && at(ui, 0, 0)->stemGroups[0].id == 3 &&
+                at(ui, 0, 0)->stemGroups[0].tracks == 2u,
+            "MAKE puts the groups on the clip");
+      check(ui.perform().stemFader(index, 1).level == 1.0 && ui.perform().stemFader(index, 0).level == 0.5,
+            "a group that is gone leaves no fader; REST keeps its own");
+      check(until(ui, [&] { return ui.stemProgress(index) < 0 && at(ui, 0, 0)->layers.size() == 2; }), "and they are made");
+      check(ui.openGroups(index), "open for CLEAR");
+      frame(ui, 2);
+      press(ui, ui.stemBox(Spot::Clear));
+      check(!ui.groupsOpen() && at(ui, 0, 0)->stemGroups.empty() && at(ui, 0, 0)->layers.empty() && !ui.perform().layered(index) &&
+                ui.perform().stemFader(index, 0).flat() && at(ui, 0, 0)->faders[0].flat(),
+            "CLEAR goes back to the plain clip");
+      check(ui.setClipStems(index, {group}, &why) && until(ui, [&] { return ui.stemProgress(index) < 0 && at(ui, 0, 0)->layers.size() == 2; }),
+            "and again " + why);
+    }
+
     // A song that fails leaves the pad as it was.
     const Clip before = *at(ui, 0, 0);
     check(ui.importSelected((from / "fail.thunder").string(), &why), "another song on the same pad");
@@ -227,6 +294,7 @@ int main() {
     check(ui.perform().saveSet(setFile, &why), "the set is saved " + why);
   }
 
+  const int made0 = stemRenders;
   // Opened again: from the cache, with nothing rendered; without the cache, rendered again; without the song, as it was.
   {
     const int made = renders;
@@ -235,7 +303,7 @@ int main() {
     check(ui.loadSet(setFile, &why) && until(ui, [&] { return ui.songProgress(ui.perform().set().clipAt(0, 0)) < 0 && ui.songProgress(ui.perform().set().clipAt(2, 1)) < 0; }), "the set opens " + why);
     check(renders == made && at(ui, 0, 0)->sync && fs::exists(at(ui, 0, 0)->audio), "with its songs from the cache");
     const int index = ui.perform().set().clipAt(0, 0);
-    check(until(ui, [&] { return ui.stemProgress(index) < 0; }) && stemRenders == 1 && at(ui, 0, 0)->layers.size() == 2,
+    check(until(ui, [&] { return ui.stemProgress(index) < 0; }) && stemRenders == made0 && at(ui, 0, 0)->layers.size() == 2,
           "and its stems");
   }
   fs::remove_all(home / "songs", ec);
@@ -244,7 +312,7 @@ int main() {
     ui.setSongRenderer(renderer(home / "elsewhere"));
     check(ui.loadSet(setFile, &why) && until(ui, [&] { return fs::exists(at(ui, 0, 0)->audio); }), "on another machine they are made again");
     check(at(ui, 0, 0)->audio.find("elsewhere") != std::string::npos && at(ui, 0, 0)->beats() == 8.0, "in that machine's own folder");
-    check(until(ui, [&] { return stemRenders == 2 && ui.stemProgress(ui.perform().set().clipAt(0, 0)) < 0 && at(ui, 0, 0)->layers.size() == 2 &&
+    check(until(ui, [&] { return stemRenders == made0 + 1 && ui.stemProgress(ui.perform().set().clipAt(0, 0)) < 0 && at(ui, 0, 0)->layers.size() == 2 &&
                                   at(ui, 0, 0)->layers[0].file.find("elsewhere") != std::string::npos; }),
           "and so are the stems");
     check(ui.perform().saveSet(setFile, &why), "saved there");
