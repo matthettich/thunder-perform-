@@ -200,7 +200,7 @@ int main() {
       press(ui, ui.stemBox(Spot::TrackRow, 1));
       press(ui, ui.stemBox(Spot::TrackRow, 1));
       edited = ui.editedGroups();
-      check(edited.size() == 2 && edited[1].id == 2 && edited[1].tracks == 2u && edited[1].name == "Group 2", "else it is Group 2");
+      check(edited.size() == 2 && edited[1].id == 2 && edited[1].tracks == 2u && edited[1].name == "Lead", "a track with no name gives its first sound");
       {   // a drag to the side goes through them
         const tp::ui::Ui::Box row = ui.stemBox(Spot::TrackRow, 1);
         const float y = (row.min.y + row.max.y) * 0.5f, x = row.min.x + 60.0f;

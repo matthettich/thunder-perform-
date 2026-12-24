@@ -1112,7 +1112,7 @@ there is no copy in this repository.
 - **Any song clip can be given stems,** with or without the STEM effect: MAKE STEMS, or GROUPS, lists the tracks that have a note and the buses. A tap or a
   drag to the side gives a track its group. Groups are tracks, so MAKE renders the song once more per group, and the page says so. CLEAR goes back to the plain
   clip and drops the faders. There is no undo in this app yet, so CANCEL and CLEAR are the ways back.
-- **A group is named** by what is typed, else by its tracks' one shared name, else `Group n`. Typing needs a keyboard: the Android build has no on-screen one yet.
+- **A group is named** by what is typed, else by its tracks' one shared name, else its first track's name or first sound, else `Group n`. Typing needs a keyboard: the Android build has no on-screen one yet.
 - **A controller moves a stem by track and group** (`stemLevel`, `stemLowCut`, `stemHighCut`; `index` is the group's id, 0 REST). It moves the stem clip playing on
   that track; stopped, the picked one if it is a stem clip of that track, else the one that played or was picked there last. PICKUP meets the fader again when that
   clip changes. An older build leaves these bindings out of a map.

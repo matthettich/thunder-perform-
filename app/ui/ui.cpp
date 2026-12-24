@@ -2434,16 +2434,20 @@ void Ui::stemsBand(float left, float top, float width, float height) {
 
 // ---- the group editor: which of the song's tracks are in which group ----------------------------------------------------
 
+// What its tracks are called when they share a name, else the first track's name or first sound: a phone has no way to
+// type one here, and "Kick" says more than "Group 3".
 std::string Ui::autoName(int id) const {
-  std::string shared;
+  std::string shared, lead;
   bool first = true;
   for (const SongTrack& t : groups_.tracks) {
     if (groups_.of[t.track] != id) continue;
     if (first) shared = t.name;
     else if (t.name != shared) shared.clear();
     first = false;
+    if (lead.empty()) lead = !t.name.empty() ? t.name : t.sound.substr(0, t.sound.find(','));
   }
-  return shared.empty() ? "Group " + std::to_string(id) : shared;
+  if (!shared.empty()) return shared;
+  return lead.empty() ? "Group " + std::to_string(id) : lead;
 }
 
 bool Ui::openGroups(int index) {
