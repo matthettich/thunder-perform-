@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -42,10 +43,15 @@ struct RenderResult {
   float peak = 0;                      // may be above 1: the file is float and is not normalised
 };
 
+// The pads of one song, kept from one render to the next so that the passes of a stem render make them once. For one
+// song and one set of options only (pads.h).
+struct PadCache;
+std::shared_ptr<PadCache> makePadCache();
+
 // Writes `outPath` through `outPath`.part. On failure or cancel neither is left behind (an earlier file at `outPath`
 // stays). `progress` gets 0 to 1, never going back. Nothing is thrown.
 RenderResult renderSong(const SongFile& file, const RenderOptions& options, const std::string& outPath,
                         const std::function<void(double)>& progress = nullptr,
-                        const std::atomic<bool>* cancel = nullptr);
+                        const std::atomic<bool>* cancel = nullptr, PadCache* pads = nullptr);
 
 }  // namespace tp

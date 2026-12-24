@@ -123,6 +123,10 @@ void applySong(session::Clip* clip, const std::string& key, const CachedSong& so
   if (!clip) return;
   const SongInfo& info = song.info;
   const bool fresh = clip->songKey.empty() || clip->frames != info.fileFrames;
+  if (clip->songKey != key) {   // the stems are of the old sound
+    clip->stemKey.clear();
+    clip->layers.clear();
+  }
   clip->audio = song.wavPath;
   clip->songKey = key;
   clip->frames = info.fileFrames;
@@ -134,6 +138,12 @@ void applySong(session::Clip* clip, const std::string& key, const CachedSong& so
   clip->bpm = info.beats > 0 && info.bpm > 0 && info.bpm <= kMaxBpm ? info.bpm : 0.0;
   clip->sync = clip->bpm > 0;
   clip->keepPitch = false;
+}
+
+void applyStems(session::Clip* clip, const std::string& stemKey, const std::vector<session::StemLayer>& layers) {
+  if (!clip) return;
+  clip->stemKey = stemKey;
+  clip->layers = layers;
 }
 
 }  // namespace tp

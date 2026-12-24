@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "midi.h"
+#include "stems.h"
 
 namespace tp {
 namespace session {
@@ -105,6 +106,17 @@ struct Clip {
   std::vector<std::string> songNotes;   // what the render leaves out, in words for a musician
   static constexpr size_t kMaxSongNotes = 256, kMaxSongNoteBytes = 400;   // the reader cuts to these
   bool fromSong() const { return !song.empty(); }
+
+  // Stems of a song clip (stems.h). `stemGroups` is what is asked for; `layers` is the render `stemKey` names, the groups
+  // in id order and REST last (none: the clip plays as one file). The faders are by group id and outlive a new render.
+  std::vector<StemGroup> stemGroups;
+  std::string stemKey;
+  std::vector<StemLayer> layers;
+  StemFader faders[kStemIds];
+  // False, changing nothing, for a list validStemGroups() refuses or a clip that is not a song. Any change drops the
+  // layers: they are of the old groups.
+  bool setStemGroups(std::vector<StemGroup> groups);
+  void clearStems();   // groups, layers and faders
 
   int64_t regionEnd() const { return end > 0 && end < frames ? end : frames; }
   int64_t regionFrames() const { return regionEnd() > start ? regionEnd() - start : 0; }

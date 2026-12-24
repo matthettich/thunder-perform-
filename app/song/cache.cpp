@@ -204,7 +204,53 @@ bool publish(const std::string& folder, const std::string& key, const fs::path& 
   return session::writeFileWhole(entry(folder, key, ".json").string(), writeInfo(key, info), &error);
 }
 
+// ---- One stem set on disk -------------------------------------------------------------------------------------------
+
+std::string layerSuffix(int id) { return id ? ".s" + std::to_string(id) + ".wav" : std::string(".rest.wav"); }
+
+// A stem file as stems.cpp writes it: 16-bit stereo, and exactly as long as it says.
+bool stemAgrees(const fs::path& path, uint64_t frames) {
+  std::error_code failed;
+  const uintmax_t size = fs::file_size(path, failed);
+  if (failed || size != kWavHeader + frames * 4) return false;
+  unsigned char h[kWavHeader];
+  std::ifstream file(path, std::ios::binary);
+  if (!file.read(reinterpret_cast<char*>(h), kWavHeader)) return false;
+  return std::memcmp(h, "RIFF", 4) == 0 && std::memcmp(h + 8, "WAVEfmt ", 8) == 0 && word(h + 20, 2) == 1 &&
+         word(h + 22, 2) == 2 && word(h + 34, 2) == 16 && word(h + 40, 4) == frames * 4;
+}
+
+bool publishStems(const std::string& folder, const std::string& key, uint64_t frames,
+                  const std::vector<session::StemLayer>& layers) {
+  std::error_code failed;
+  fs::remove(entry(folder, key, ".stems.json"), failed);
+  if (failed) return false;
+  json::Value root = json::Value::objectOf(), list = json::Value::arrayOf();
+  for (const session::StemLayer& l : layers) {
+    const std::string suffix = layerSuffix(l.id);
+    fs::rename(entry(folder, key, (".new" + suffix).c_str()), entry(folder, key, suffix.c_str()), failed);
+    if (failed) return false;
+    json::Value one = json::Value::objectOf();
+    one.set("id", json::Value::of(l.id));
+    one.set("scale", json::Value::of(std::isfinite(l.scale) ? l.scale : 0.0));
+    one.set("silent", json::Value::of(l.silent));
+    list.array.push_back(std::move(one));
+  }
+  root.set("format", json::Value::of(kFormat));
+  root.set("key", json::Value::of(key));
+  root.set("frames", json::Value::of(static_cast<double>(frames)));
+  root.set("layers", std::move(list));
+  std::string error;
+  return session::writeFileWhole(entry(folder, key, ".stems.json").string(), json::write(root), &error);
+}
+
 // ---- Pruning --------------------------------------------------------------------------------------------------------
+
+bool isLayer(const std::string& suffix) {
+  for (int id = 0; id <= session::kMaxStemGroups; id++)
+    if (suffix == layerSuffix(id)) return true;
+  return false;
+}
 
 // The key of a file this cache could have made, else empty. Compared character by character, so another program's
 // file with letters the platform cannot convert is simply not ours.
@@ -217,8 +263,14 @@ std::string ourKey(const fs::path& path, std::string* suffix) {
   }
   if (name.size() <= kKeyLength || name.find_first_not_of("0123456789abcdef") != kKeyLength) return "";
   *suffix = name.substr(kKeyLength);
-  for (const char* ours : {".wav", ".json", ".json.saving", ".wav.part", ".new.wav", ".new.wav.part"})
+  for (const char* ours : {".wav", ".json", ".json.saving", ".wav.part", ".new.wav", ".new.wav.part", ".rest.wav",
+                           ".stems.json", ".stems.json.saving", ".new.rest.wav", ".new.rest.wav.part",
+                           ".new.pass0.wav", ".new.pass0.wav.part", ".new.pass1.wav", ".new.pass1.wav.part"})
     if (*suffix == ours) return name.substr(0, kKeyLength);
+  for (int id = 1; id <= session::kMaxStemGroups; id++)
+    for (const char* around : {"", ".new"})
+      for (const char* tail : {"", ".part"})
+        if (*suffix == around + layerSuffix(id) + tail && (!*tail || *around)) return name.substr(0, kKeyLength);
   return "";
 }
 
@@ -238,14 +290,15 @@ std::map<std::string, Stored> listEntries(const std::string& folder) {
     const std::string key = ourKey(it->path(), &suffix);
     if (key.empty() || !fs::is_regular_file(it->symlink_status(bad))) continue;
     Stored& s = found[key];
-    if (suffix != ".wav" && suffix != ".json") {
+    const bool sidecar = suffix == ".json" || suffix == ".stems.json";   // a stem set counts as whole with its REST
+    if (suffix != ".wav" && !sidecar && !isLayer(suffix)) {
       s.leftovers.push_back(it->path());
       continue;
     }
     const uintmax_t size = fs::file_size(it->path(), bad);
     if (!bad) s.bytes += size;
-    if (suffix == ".json") s.used = fs::last_write_time(it->path(), bad);
-    (suffix == ".wav" ? s.wav : s.json) = true;
+    if (sidecar) s.used = fs::last_write_time(it->path(), bad), s.json = true;
+    else if (suffix == ".wav" || suffix == ".rest.wav") s.wav = true;
   }
   return found;
 }
@@ -253,7 +306,9 @@ std::map<std::string, Stored> listEntries(const std::string& folder) {
 void removeEntry(const std::string& folder, const std::string& key) {
   std::error_code ignored;
   fs::remove(entry(folder, key, ".json"), ignored);   // first: without it there is no hit
+  fs::remove(entry(folder, key, ".stems.json"), ignored);
   fs::remove(entry(folder, key, ".wav"), ignored);
+  for (int id = 0; id <= session::kMaxStemGroups; id++) fs::remove(entry(folder, key, layerSuffix(id).c_str()), ignored);
 }
 
 void pruneFolder(const std::string& folder, uint64_t maxBytes, const std::set<std::string>& keep) {
@@ -357,10 +412,55 @@ bool findSong(const std::string& folder, const std::string& key, CachedSong* out
   return true;
 }
 
+std::string stemsKey(const std::string& songKey, const std::vector<session::StemGroup>& groups) {
+  std::string all = "tp-stems";
+  all += '\0';
+  all += songKey;
+  std::vector<const session::StemGroup*> order;
+  for (const session::StemGroup& g : groups) order.push_back(&g);
+  std::sort(order.begin(), order.end(), [](const auto* a, const auto* b) { return a->id < b->id; });
+  for (const session::StemGroup* g : order) {
+    put(&all, static_cast<uint64_t>(g->id));
+    put(&all, static_cast<uint64_t>(g->kind));
+    put(&all, g->tracks);
+  }
+  return hex(hash128(all));
+}
+
+bool findStems(const std::string& folder, const std::string& key, std::vector<session::StemLayer>* out) {
+  std::string text;
+  json::Value root;
+  if (!readWhole(entry(folder, key, ".stems.json"), kMaxJsonBytes, &text) || !json::parse(text, &root)) return false;
+  const json::Value *format = root.find("format"), *named = root.find("key"), *list = root.find("layers");
+  double frames = 0;
+  if (!format || format->num(0) != kFormat || !named || named->text("") != key || !list || !list->isArray() ||
+      list->array.empty() || list->array.size() > static_cast<size_t>(session::kStemIds) ||
+      !number(root, "frames", 1, kMaxFrames, &frames))
+    return false;
+  std::vector<session::StemLayer> layers;
+  for (const json::Value& v : list->array) {
+    session::StemLayer l;
+    double id = 0;
+    const json::Value* silent = v.find("silent");
+    if (!number(v, "id", 0, session::kMaxStemGroups, &id) || !number(v, "scale", 0, 1e6, &l.scale) || !silent)
+      return false;
+    l.id = static_cast<int>(id);
+    l.silent = silent->flag(false);
+    const fs::path path = entry(folder, key, layerSuffix(l.id).c_str());
+    if (!stemAgrees(path, static_cast<uint64_t>(frames))) return false;
+    l.file = path.string();
+    layers.push_back(std::move(l));
+  }
+  std::error_code ignored;
+  fs::last_write_time(entry(folder, key, ".stems.json"), fs::file_time_type::clock::now(), ignored);
+  *out = std::move(layers);
+  return true;
+}
+
 // ---- The worker -----------------------------------------------------------------------------------------------------
 
-SongRenderer::SongRenderer(std::string folder, SongBuild build)
-    : folder_(std::move(folder)), build_(std::move(build)) {
+SongRenderer::SongRenderer(std::string folder, SongBuild build, StemBuild stems)
+    : folder_(std::move(folder)), build_(std::move(build)), stemBuild_(std::move(stems)) {
   thread_ = std::thread([this] { work(); });
 }
 
@@ -386,6 +486,25 @@ SongRenderer::Id SongRenderer::requestBytes(std::string fileBytes, const RenderO
   auto job = std::make_shared<Job>();
   job->bytes = std::move(fileBytes);
   job->options = options;
+  return enqueue(std::move(job));
+}
+
+SongRenderer::Id SongRenderer::requestStemsFile(std::string path, const RenderOptions& options,
+                                                std::vector<session::StemGroup> groups) {
+  auto job = std::make_shared<Job>();
+  job->path = std::move(path);
+  job->fromFile = true;
+  job->options = options;
+  job->groups = std::move(groups);
+  return enqueue(std::move(job));
+}
+
+SongRenderer::Id SongRenderer::requestStemsBytes(std::string fileBytes, const RenderOptions& options,
+                                                 std::vector<session::StemGroup> groups) {
+  auto job = std::make_shared<Job>();
+  job->bytes = std::move(fileBytes);
+  job->options = options;
+  job->groups = std::move(groups);
   return enqueue(std::move(job));
 }
 
@@ -435,11 +554,14 @@ void SongRenderer::forget(Id id) {
 
 void SongRenderer::prune(uint64_t maxBytes, std::set<std::string> keep) {
   std::lock_guard<std::mutex> files(files_);
-  if (!busy_.empty()) keep.insert(busy_);
+  keep.insert(busy_.begin(), busy_.end());
   {
     std::lock_guard<std::mutex> lock(mutex_);
     for (const auto& [id, job] : jobs_)
-      if (job->state.status == SongStatus::Ready) keep.insert(job->state.key);
+      if (job->state.status == SongStatus::Ready) {
+        keep.insert(job->state.key);
+        keep.insert(job->state.stemKey);
+      }
   }
   pruneFolder(folder_, maxBytes, keep);
 }
@@ -475,39 +597,95 @@ void SongRenderer::handle(Job& job) {
     return fail(job, "The song file could not be read. It may be missing or too large.");
   if (job.cancel.load()) return;
   const std::string key = songKey(job.bytes, job.options);
+  const bool stems = !job.groups.empty();
+  const std::string stemKey = stems ? stemsKey(key, job.groups) : std::string();
   std::string earlier;
   {
     std::lock_guard<std::mutex> lock(mutex_);
     job.state.key = key;
-    const auto failed = failures_.find(key);
-    if (failed != failures_.end() && job.id <= failed->second.upTo) earlier = failed->second.message;
+    job.state.stemKey = stemKey;
+    for (const std::string& k : {key, stemKey}) {
+      const auto failed = failures_.find(k);
+      if (failed != failures_.end() && job.id <= failed->second.upTo) earlier = failed->second.message;
+    }
   }
   if (!earlier.empty()) return fail(job, earlier);
   hold(key);
+  if (stems) {
+    if (!stemBuild_) return fail(job, "Stems cannot be made here.");
+    if (!session::validStemGroups(job.groups)) return fail(job, "Those stem groups cannot be used.");
+    hold(stemKey);
+  }
   CachedSong song;
-  if (findSong(folder_, key, &song)) return ready(job, song);
-  make(job, key);
+  double done = 0;
+  if (!findSong(folder_, key, &song)) {
+    done = stems ? 1.0 / static_cast<double>(job.groups.size() + 1) : 1.0;
+    if (!make(job, key, done, &song)) return;
+  }
+  if (!stems) return ready(job, song);
+  makeStems(job, song, stemKey, done);
 }
 
 // The new render is made under another name, so whatever is already at `key` is untouched until it is complete.
-void SongRenderer::make(Job& job, const std::string& key) {
+// `share` is its part of the request's progress. False when it failed (said) or was cancelled.
+bool SongRenderer::make(Job& job, const std::string& key, double share, CachedSong* song) {
   std::error_code ignored;
   fs::create_directories(folder_, ignored);
   const fs::path made = entry(folder_, key, ".new.wav");
   SongInfo info;
   std::string error;
-  const auto progress = [&job](double v) { job.progress.store(v); };
+  const auto progress = [&job, share](double v) { job.progress.store(share * v); };
   bool ok = build_(job.bytes, job.options, made.string(), progress, &job.cancel, &info, &error);
-  CachedSong song;
   if (ok && !job.cancel.load()) {
     std::lock_guard<std::mutex> files(files_);
-    ok = publish(folder_, key, made, info) && findSong(folder_, key, &song);
+    ok = publish(folder_, key, made, info) && findSong(folder_, key, song);
     if (!ok) error = "The clip could not be written. Is the disk full, or the folder read-only?";
   }
   fs::remove(made, ignored);   // already renamed away when all went well
-  if (job.cancel.load()) return;
-  if (ok) return ready(job, song);
+  if (job.cancel.load()) return false;
+  if (ok) return true;
   if (error.empty()) error = "The song could not be rendered.";
+  remember(job, key, error);
+  return false;
+}
+
+// The plain render is in: say so, then find or make the layers beside it.
+void SongRenderer::makeStems(Job& job, const CachedSong& plain, const std::string& key, double done) {
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    job.state.song = plain;
+    job.state.plainReady = true;
+  }
+  std::vector<session::StemLayer> layers;
+  bool ok = findStems(folder_, key, &layers);
+  std::string error;
+  if (!ok) {
+    std::error_code ignored;
+    const auto progress = [&job, done](double v) { job.progress.store(done + (1 - done) * v); };
+    const std::string prefix = entry(folder_, key, ".new").string();
+    std::vector<session::StemLayer> made;
+    ok = stemBuild_(job.bytes, job.options, job.groups, plain.wavPath, prefix, progress, &job.cancel, &made, &error);
+    if (ok && !job.cancel.load()) {
+      std::lock_guard<std::mutex> files(files_);
+      ok = publishStems(folder_, key, static_cast<uint64_t>(plain.info.fileFrames), made) &&
+           findStems(folder_, key, &layers);
+      if (!ok) {
+        removeEntry(folder_, key);   // no half set
+        error = "The stems could not be written. Is the disk full, or the folder read-only?";
+      }
+    }
+    for (int id = 0; id <= session::kMaxStemGroups; id++)
+      fs::remove(entry(folder_, key, (".new" + layerSuffix(id)).c_str()), ignored);
+  }
+  if (job.cancel.load()) return;
+  if (!ok) return remember(job, key, error.empty() ? "The stems could not be rendered." : error);
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (job.state.status != SongStatus::Rendering) return;   // cancelled meanwhile
+  job.state.status = SongStatus::Ready;
+  job.state.layers = std::move(layers);
+}
+
+void SongRenderer::remember(Job& job, const std::string& key, const std::string& error) {
   {
     std::lock_guard<std::mutex> lock(mutex_);
     failures_[key] = {lastId_, error};
@@ -520,6 +698,7 @@ void SongRenderer::ready(Job& job, const CachedSong& song) {
   if (job.state.status != SongStatus::Rendering) return;   // cancelled meanwhile
   job.state.status = SongStatus::Ready;
   job.state.song = song;
+  job.state.plainReady = true;
 }
 
 void SongRenderer::fail(Job& job, const std::string& message) {
@@ -531,7 +710,8 @@ void SongRenderer::fail(Job& job, const std::string& message) {
 
 void SongRenderer::hold(const std::string& key) {
   std::lock_guard<std::mutex> files(files_);
-  busy_ = key;
+  if (key.empty()) busy_.clear();
+  else busy_.insert(key);
 }
 
 }  // namespace tp
