@@ -26,8 +26,12 @@ namespace tp {
 constexpr int kRendererVersion = 4;
 
 // 32 hex digits, the same on every platform, from the file's bytes, the engine commit, kRendererVersion and the options
-// that change the result. Of a General MIDI font only its presence counts, not which one it is.
+// that change the result. Of a General MIDI font only its presence counts, not which one it is, and only for a file that
+// has a SoundFont voice: every other song keeps its key whether the app has the font or not.
 std::string songKey(std::string_view fileBytes, const RenderOptions& options);
+
+// A FontReader over the file at `path`; null when there is no file there.
+FontReader fontFileReader(const std::string& path);
 
 // What is known about a render without making it again (see RenderResult and FitReport).
 struct SongInfo {

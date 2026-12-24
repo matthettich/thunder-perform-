@@ -78,6 +78,15 @@ std::string profileFolder() {
   return toUtf8(folder.c_str());
 }
 
+// The General MIDI font, which the build puts beside the program. "" when Windows will not say where the program is.
+std::string gmFontPath() {
+  wchar_t exe[1024] = L"";
+  const DWORD n = GetModuleFileNameW(nullptr, exe, 1024);
+  if (n == 0 || n >= 1024) return std::string();
+  const std::string path = toUtf8(exe);
+  return path.substr(0, path.find_last_of('\\') + 1) + "FluidR3Mono_GM.sf3";
+}
+
 // The shell's file dialog (tp::ui::FileChooser). A cancel is `false` with no error; a dialog that failed says so, because
 // it is not the same thing as a person changing their mind. `user` is the window the dialog is modal to.
 bool chooseFile(void* user, const tp::ui::FileRequest& request, std::string* path, std::string* error) {
@@ -255,6 +264,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
 
   tp::ui::Ui ui(host);
   ui.setFileChooser(&chooseFile, hwnd);
+  ui.setGmFont(tp::fontFileReader(gmFontPath()));
   ui.setProfileFolder(profileFolder());
   std::unique_ptr<tp::midi::Input> midi = tp::midi::openInput();
   ui.setMidiInput(midi.get());

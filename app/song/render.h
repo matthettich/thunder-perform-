@@ -13,10 +13,15 @@
 
 namespace tp {
 
+// Reads the General MIDI SoundFont (thunder-plus/sounds/FluidR3Mono_GM.sf3, which each shell ships with the app).
+// Empty when it cannot. Called on the thread that renders, and only for a song with a note that needs it.
+using FontReader = std::function<std::vector<uint8_t>()>;
+
 struct RenderOptions {
   int sampleRate = 48000;              // 8000 to 192000
   const uint8_t* gmFont = nullptr;     // the General MIDI SoundFont's bytes, when the caller has them
   size_t gmFontBytes = 0;
+  FontReader gmFontRead;               // ... or how to read them when a song needs them; null: there is no font
   double maxSeconds = 1200;            // a longer song is cut here (and no longer than 1200, as Thunder Plus)
   uint32_t seed = 1;                   // chance and random commands: the same seed gives the same file
   bool foldTail = true;                // false: the tail stays at the end of the file, after musicalFrames
