@@ -41,6 +41,11 @@ target_link_libraries(test_song_file PRIVATE tp_song)
 target_compile_definitions(test_song_file PRIVATE TP_ENGINE_SOUNDS="${CMAKE_CURRENT_SOURCE_DIR}/../thunder-plus/sounds")
 add_test(NAME test_song_file COMMAND test_song_file)
 
+# Phase 6: the chop data of sliced and synced instruments, against numbers taken from the web code.
+add_executable(test_song_chop test_song_chop.cpp)
+target_link_libraries(test_song_chop PRIVATE tp_song tp_session Threads::Threads)
+add_test(NAME test_song_chop COMMAND test_song_chop)
+
 # Phase 6: the song rendered to a clip's WAV (app/song/render.h), read back with the session's own reader.
 add_executable(test_song_render test_song_render.cpp)
 target_link_libraries(test_song_render PRIVATE tp_song tp_session Threads::Threads)

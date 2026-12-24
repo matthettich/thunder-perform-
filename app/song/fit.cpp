@@ -191,10 +191,12 @@ void addImpulses(const thunder::Song& song, Json voices, const std::set<int>& pa
   }
 }
 
-void addPatternIssues(const thunder::Song& song, const Usage& use, FitReport* report) {
+// A SoundFont pad is played note by note from its font: there is no buffer to take the loop and the hits from.
+void addPatternIssues(const thunder::Song& song, const Usage& use, Json voices, FitReport* report) {
   for (int i : use.insts)
-    if (chops(song.insts[i]))
-      add(report, "chop", "Instrument " + hex2(i) + " is sliced or synced, which cannot be rendered yet.");
+    if (chops(song.insts[i]) && voices.at(static_cast<size_t>(song.insts[i].pad)).str("engine") == "sf")
+      add(report, "chop",
+          "Instrument " + hex2(i) + " is sliced or synced on a SoundFont sound. It will play without that.");
   for (int t : use.variationTracks)
     add(report, "mut-gen", trackName(t) + " uses MUT or GEN. Those notes will be silent.");
   for (int t : use.fxTracks)
@@ -221,7 +223,7 @@ void check(const SongFile& file, const FitOptions& options, FitReport* report) {
   addSongFit(file, *song, use, voices, pads, options, report);
   addSamples(voices, pads, report);
   addImpulses(*song, voices, pads, report);
-  addPatternIssues(*song, use, report);
+  addPatternIssues(*song, use, voices, report);
 }
 
 }  // namespace

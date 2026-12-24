@@ -64,6 +64,7 @@ add_library(thunderperform SHARED
   "${REPO}/app/song/fit.cpp"
   "${REPO}/app/song/usage.cpp"
   "${REPO}/app/song/length.cpp"
+  "${REPO}/app/song/chop.cpp"
   "${REPO}/app/song/pads.cpp"
   "${REPO}/app/song/wavfile.cpp"
   "${REPO}/app/song/render.cpp"
@@ -105,7 +106,8 @@ set_source_files_properties("${REPO}/app/session/vendor/dr_impl.c" "${REPO}/app/
 set(TP_ENGINE_SHELL "${REPO}/thunder-plus/native/android/app/src/main/cpp")
 set_source_files_properties("${REPO}/app/song/songfile.cpp" "${REPO}/app/song/fit.cpp"
   "${REPO}/app/song/usage.cpp" "${REPO}/app/song/length.cpp" "${REPO}/app/song/pads.cpp"
-  "${REPO}/app/song/wavfile.cpp" "${REPO}/app/song/render.cpp" "${REPO}/app/song/cache_build.cpp"
+  "${REPO}/app/song/chop.cpp" "${REPO}/app/song/wavfile.cpp" "${REPO}/app/song/render.cpp"
+  "${REPO}/app/song/cache_build.cpp"
   "${TP_ENGINE_SHELL}/pad_filler.cpp" "${TP_ENGINE_SHELL}/songfit.cpp"
   PROPERTIES INCLUDE_DIRECTORIES "${TP_ENGINE_SHELL};${REPO}/thunder-plus/native/core/src")
 set_source_files_properties("${TP_ENGINE_SHELL}/pad_filler.cpp" "${TP_ENGINE_SHELL}/songfit.cpp"

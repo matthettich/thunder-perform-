@@ -3,10 +3,13 @@
 // openKit). Nothing a voice sounds like depends on its slot number, which is set here afterwards.
 #include "pads.h"
 
+#include <algorithm>
 #include <set>
 
+#include "chop.h"
 #include "pad_filler.h"
 #include "rt/json.h"
+#include "seq/chop.h"
 #include "usage.h"
 
 namespace tp {
@@ -55,6 +58,24 @@ bool setSampler(Filler& f, int pad, const tpa::RenderedPad& p) {
   return true;
 }
 
+// What a sliced or synced instrument on this pad needs (chop.h). After set_pad, which drops it.
+void setChop(Filler& f, int pad, const tpa::RenderedPad& p) {
+  std::string voice;
+  double loop = 0;
+  for (const thunder::SongInst& inst : f.song.insts) {
+    if (inst.pad != pad || !chops(inst)) continue;
+    if (voice.empty()) {
+      thunder::json_write(f.kit.arr("voices").at(static_cast<size_t>(pad)), voice);
+      loop = loopSecs(voice, static_cast<size_t>(p.frames), f.options.sampleRate);
+      if (thunder_render_set_pad_chop(f.handle, pad, loop) != THUNDER_RENDER_OK) return;
+    }
+    const int n = std::min(inst.slc, thunder::kSeqChopMaxSlices);
+    if (n < 2 || !inst.smode) continue;
+    const std::vector<double> pts = findHits(p.block, static_cast<size_t>(p.frames), f.options.sampleRate, loop, n);
+    thunder_render_set_pad_hits(f.handle, pad, n, pts.data(), static_cast<int>(pts.size()));
+  }
+}
+
 // The live engine when it can be built, else the pad keeps the buffer it already has.
 void setLive(Filler& f, int pad, const tpa::LivePad& live, const std::string& oneKit, bool hasBuffer) {
   thunder_render_live_params params = {};
@@ -97,7 +118,11 @@ void fillPad(Filler& f, int pad) {
     return f.warn(pad, "could not be rendered and will be silent.");
   for (const tpa::SfPadSpec& sf : set.sf) setSoundFont(f, pad, sf);
   bool buffer = false;
-  for (const tpa::RenderedPad& p : set.pads) buffer = setSampler(f, pad, p) || buffer;
+  for (const tpa::RenderedPad& p : set.pads) {
+    if (!setSampler(f, pad, p)) continue;
+    buffer = true;
+    setChop(f, pad, p);
+  }
   for (const tpa::LivePad& live : set.live) setLive(f, pad, live, oneKit, buffer);
   if (set.pads.empty() && set.live.empty() && set.sf.empty())
     f.warn(pad, "could not be rendered and will be silent.");
