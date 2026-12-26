@@ -1124,7 +1124,7 @@ there is no copy in this repository.
 **Decision.** Step 1 of the design plan. (63 is used by another branch.)
 
 - **A row's cells share its whole width** in the mockups' proportions: one row on a desk and unfolded, two folded. OUT is a cell, so nothing is drawn over LAUNCH.
-- **EDIT is in the bar on a phone.** A desk (over 1060 points) keeps it under the scenes, and gets MASTER and SET in the bar. A second finger works EDIT and MASTER.
+- **EDIT is in the bar on a phone.** A desk (over 1060 points) keeps it under the scenes (until 66), and gets MASTER and SET in the bar. A second finger works EDIT and MASTER.
 - **MASTER is the set's master volume,** and ends at 0 dB (224): the engine's master has nothing above it, so a larger stored value shows and plays as 0 dB.
   It is dragged, never placed where it is touched, so the room cannot jump; a double click is 0 dB.
   A phone has it in the SET panel.
@@ -1147,3 +1147,18 @@ there is no copy in this repository.
 - **Pink is playing and queued.** A stem that is off and an EQ band at zero are hatched; MUTE and MAKE are on ink; the
   picked control while mapping has a thick green frame.
 - **A pad's controller tag is in its top right corner,** with the name below it.
+
+## 66. STOP ALL, and the grid's corner turns the pages
+
+**Decision.** Step 3 of the design plan.
+
+- **STOP ALL** is under the scenes, in the stop row ("ALL" where the column is narrow). Each track with a clip playing or a
+  launch waiting gets the press its own STOP would, so it stops at its line. A track with nothing gets none. It is not the
+  transport's stop: the clock runs on. A second finger works it with EDIT on too. A controller presses it as `stopAll`.
+- **A full press queue** refuses, and the news says so once.
+- **The corner above the scenes** has the next scenes and the next tracks, half each when both have pages. The wheel over
+  the grid still turns the scenes.
+- **A desk has EDIT in the bar** too (SET EDIT CUE MIDI), until its clip panel needs no EDIT. This replaces "under the
+  scenes" in decision 64.
+- **A press is in the queue or in the published state, never in neither.** The audio thread hands the queue's slots back after it has
+  published what became of them, so STOP ALL cannot miss a launch that lands as it looks. No lock, nothing allocated.

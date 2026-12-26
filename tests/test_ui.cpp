@@ -1130,7 +1130,7 @@ int main() {
         const std::string at = "bar " + std::to_string((int)z.w) + " x " + std::to_string((int)z.h) + ", " + std::to_string(grid) + ": ";
         const std::vector<Box> cells = ui.barCells();
         const bool desk = ui.masterBox().valid;
-        check(cells.size() == (desk ? 14u : 13u) && ui.setBox().valid == desk && (z.w > 1100.0f) <= desk && (z.w < 1061.0f) <= !desk, at + "its cells");
+        check(cells.size() == (desk ? 15u : 13u) && ui.setBox().valid == desk && (z.w > 1100.0f) <= desk && (z.w < 1061.0f) <= !desk, at + "its cells");
         bool fine = true;
         for (size_t i = 0; i < cells.size(); i++) {
           const Box& c = cells[i];
@@ -1146,8 +1146,8 @@ int main() {
         check(fine, at + "valid, inside, side by side and no hole");
         check(!over(ui.outBox(), cells[8]) && ui.outBox().min.x >= cells[8].max.x - 1.5f, at + "OUT does not touch LAUNCH");
         const Box edit = ui.editBox();
-        check(desk ? edit.valid && edit.min.y > cells.back().max.y : edit.valid && edit.min.x == cells.back().min.x && edit.min.y == cells.back().min.y,
-              at + (desk ? "EDIT is under the scenes" : "EDIT is in the bar"));
+        const size_t mine = desk ? 12 : cells.size() - 1;   // SET, EDIT, CUE, MIDI on a desk
+        check(edit.valid && cells.size() > mine && edit.min.x == cells[mine].min.x && edit.min.y == cells[mine].min.y, at + "EDIT is in the bar");
         ui.showSet(true);
         frame(ui, 2);
         const Box master = ui.masterBox();
@@ -2076,6 +2076,216 @@ int main() {
                   ui.padMarks(0, 0).tag.min.y == ui.cellBox(0, 0).min.y && ui.padMarks(0, 0).tag.min.x > ui.cellBox(0, 0).min.x,
               at + "blocks on the queued and ending pads, the tag in the top corner");
         check(fine, at + "nothing on anything, nothing out of its pad");
+      }
+
+    in.DisplaySize = was;
+    fs::remove_all(dir, ec);
+  }
+
+  // ---- STOP ALL (decision 66): every track stops at its line and the clock runs on; the grid's corner turns both pages
+  {
+    namespace fs = std::filesystem;
+    using Box = tp::ui::Ui::Box;
+    using Touch = tp::ui::Ui::Touch;
+    using Target = tp::session::MidiTarget;
+    std::error_code ec;
+    const fs::path dir = fs::temp_directory_path(ec) / "tp-ui-stopall-test";
+    fs::remove_all(dir, ec);
+    fs::create_directories(dir, ec);
+    writeWav((dir / "bar.wav").string(), 96000);
+    host.stop();   // the blocks below are this thread's
+    ImGuiIO& in = ImGui::GetIO();
+    const ImVec2 was = in.DisplaySize;
+    in.DisplaySize = ImVec2(1280, 800);
+    in.AddMousePosEvent(-1.0f, -1.0f);
+
+    const auto make = [](int tracks, int scenes) {
+      tp::session::Set set;
+      set.reset(tracks, scenes);
+      set.bpm = 120.0;
+      set.quantize = tp::session::Quantize::Bar1;
+      for (int s = 0; s < 2; s++)
+        for (int t = 0; t < tracks; t++) {
+          tp::session::Clip c;
+          c.name = "Loop";
+          c.audio = "bar.wav";
+          c.frames = 96000;
+          c.rate = 48000;
+          c.bpm = 120.0;
+          set.addClip(t, s, c);
+        }
+      return set;
+    };
+    const auto mid = [](const Box& b) { return ImVec2((b.min.x + b.max.x) * 0.5f, (b.min.y + b.max.y) * 0.5f); };
+    const auto click = [&](tp::ui::Ui& ui, const Box& b, int button = 0) {
+      in.AddMousePosEvent(mid(b).x, mid(b).y);
+      frame(ui);
+      in.AddMouseButtonEvent(button, true);
+      frame(ui);
+      in.AddMouseButtonEvent(button, false);
+      frame(ui, 2);
+    };
+    const auto run = [](tp::ui::Ui& ui, int blocks) {   // 50 blocks are a beat at 120
+      for (int i = 0; i < blocks; i++) ui.perform().advanceBlock(ui.perform().frame(), 480);
+      frame(ui);
+    };
+    const auto silent = [](tp::ui::Ui& ui) {
+      bool all = true;
+      for (int t = 0; t < 4; t++) all = all && ui.perform().playingClip(t) < 0 && !ui.perform().trackQueued(t);
+      return all;
+    };
+
+    for (int how = 0; how < 3; how++) {   // the mouse, a second finger, a controller
+      const std::string at = how == 0 ? "stop all, mouse: " : how == 1 ? "stop all, finger: " : "stop all, MIDI: ";
+      tp::session::Set set = make(5, 4);
+      set.clip(set.clipAt(1, 0))->mode = tp::session::LaunchMode::Gate;
+      set.clip(set.clipAt(2, 0))->mode = tp::session::LaunchMode::Repeat;
+      tp::ui::Ui ui(host, set, dir.string());
+      ui.perform().anchorClock(48000, 120.0);
+      frame(ui);
+      if (how == 2) {
+        ui.learnControl({Target::StopAll});
+        frame(ui);
+        ui.midiMessage({0x90, 62, 100});
+        ui.setMapping(false);
+        ui.midiMessage({0x80, 62, 0});
+      }
+      ui.finger(1, Touch::Down, mid(ui.cellBox(1, 0)).x, mid(ui.cellBox(1, 0)).y);   // the gate and the repeat stay held
+      ui.finger(2, Touch::Down, mid(ui.cellBox(2, 0)).x, mid(ui.cellBox(2, 0)).y);
+      ui.perform().press(0, 0);
+      run(ui, 50);
+      check(ui.perform().playingClip(0) >= 0 && ui.perform().playingClip(1) >= 0 && ui.perform().playingClip(2) >= 0, at + "three clips play");
+      ui.perform().press(3, 1);
+      run(ui, 2);
+      const auto stopAll = [&] {
+        if (how == 0) click(ui, ui.stopAllBox());
+        else if (how == 1) {
+          ui.finger(7, Touch::Down, mid(ui.stopAllBox()).x, mid(ui.stopAllBox()).y);
+          ui.finger(7, Touch::Up, 0, 0);
+        } else {
+          ui.midiMessage({0x90, 62, 100});
+          ui.midiMessage({0x80, 62, 0});
+        }
+        frame(ui);
+      };
+      const double before = ui.perform().beat();
+      stopAll();
+      bool due = true;
+      for (int t = 0; t < 4; t++) due = due && ui.perform().trackQueued(t) && ui.perform().queuedClip(t) < 0;
+      check(due && !ui.perform().trackQueued(4), at + "a stop on each track that plays or waits, none on an empty one");
+      check(ui.perform().playingClip(0) >= 0 && ui.padMarks(0, 0).ending && ui.padMarks(0, 0).beats >= 2, at + "at the line, not at once");
+      run(ui, 2);
+      check(ui.perform().playingClip(0) >= 0 && !ui.perform().trackQueued(4), at + "still playing before it");
+      run(ui, 160);
+      check(silent(ui), at + "all silent after it, the queued one never started");
+      check(ui.perform().playing() && ui.perform().beat() > before + 2.0, at + "and the clock goes on");
+      ui.finger(1, Touch::Up, 0, 0);
+      ui.finger(2, Touch::Up, 0, 0);
+      run(ui, 220);
+      check(silent(ui), at + "lifting the held pads starts nothing");
+
+      // A launch the audio thread has not taken yet is stopped as well.
+      const Box pad = ui.cellBox(0, 0);
+      ui.finger(3, Touch::Down, mid(pad).x, mid(pad).y);
+      ui.finger(3, Touch::Up, 0, 0);
+      stopAll();
+      run(ui, 220);
+      check(silent(ui), at + "a press with no block since is stopped too");
+      click(ui, ui.targetBox(Target::Scene, 0, 0));
+      stopAll();
+      run(ui, 220);
+      check(silent(ui) && ui.runningScene() == -1, at + "and a scene just launched");
+    }
+
+    // With EDIT on; the controller's binding is saved, loaded and tagged; the right button's menu.
+    {
+      tp::ui::Ui ui(host, make(4, 4), dir.string());
+      ui.perform().anchorClock(48000, 120.0);
+      frame(ui);
+      ui.perform().press(0, 0);
+      run(ui, 120);
+      ui.setEditing(true);
+      frame(ui);
+      ui.finger(1, Touch::Down, mid(ui.stopAllBox()).x, mid(ui.stopAllBox()).y);
+      ui.finger(1, Touch::Up, 0, 0);
+      run(ui, 220);
+      check(silent(ui), "stop all: a second finger with EDIT on");
+      ui.setEditing(false);
+      frame(ui);
+
+      click(ui, ui.stopAllBox(), 1);
+      check(ui.menuItem(1).valid && !ui.menuItem(0).valid, "stop all: the right button has LEARN and no value");
+      click(ui, ui.menuItem(1));
+      check(ui.mapping() && ui.picked() && ui.picked()->target == Target::StopAll, "stop all: LEARN picks it");
+      ui.midiMessage({0xb0, 40, 127});
+      ui.setMapping(false);
+      check(ui.perform().set().midi.size() == 1 && ui.perform().set().midi[0].target == Target::StopAll, "stop all: learned");
+      const std::string file = (dir / "stop.tpset").string();
+      std::string why;
+      check(ui.perform().saveSet(file, &why), "stop all: saved " + why);
+      tp::ui::Ui again(host);
+      check(again.loadSet(file) && again.perform().set().midi.size() == 1 && again.perform().set().midi[0].target == Target::StopAll &&
+                again.targetBox(Target::StopAll, 0, 0).valid == false,
+            "stop all: and loaded, with no box before a frame");
+      again.setMapping(true);
+      frame(again, 2);
+      check(again.targetBox(Target::StopAll, 0, 0).valid && again.pickAt(mid(again.stopAllBox()).x, mid(again.stopAllBox()).y) &&
+                again.picked()->target == Target::StopAll,
+            "stop all: picked on the screen while mapping");
+    }
+
+    // A full press queue refuses, and the news says so once.
+    {
+      tp::ui::Ui ui(host, make(4, 4), dir.string());
+      ui.perform().anchorClock(48000, 120.0);
+      frame(ui);
+      for (int t = 0; t < 4; t++) ui.perform().press(t, 0);
+      for (int i = 0; i < 300; i++) ui.perform().press(0, 0);
+      const size_t lines = ui.log().size();
+      click(ui, ui.stopAllBox());
+      int said = 0;
+      for (size_t i = lines; i < ui.log().size(); i++) said += ui.log()[i].find("STOP ALL") != std::string::npos;
+      check(said == 1, "stop all: a full queue is said once (" + std::to_string(said) + ")");
+    }
+
+    // The layout with no paging, with more scenes, more tracks, and both.
+    const auto over = [](const Box& a, const Box& b) {
+      return a.valid && b.valid && std::min(a.max.x, b.max.x) - std::max(a.min.x, b.min.x) > 1.5f &&
+             std::min(a.max.y, b.max.y) - std::max(a.min.y, b.min.y) > 1.5f;
+    };
+    struct Grid { int tracks, scenes; };
+    for (const ImVec2& size : {ImVec2(1280, 800), ImVec2(843, 543), ImVec2(475, 694), ImVec2(344, 882), ImVec2(1061, 700)})
+      for (const Grid g : {Grid{4, 4}, Grid{8, 8}, Grid{4, 40}, Grid{32, 4}, Grid{32, 40}}) {
+        in.DisplaySize = size;
+        in.AddMousePosEvent(-1.0f, -1.0f);
+        const std::string at = "corner " + std::to_string((int)size.x) + ", " + std::to_string(g.tracks) + "x" + std::to_string(g.scenes) + ": ";
+        tp::ui::Ui ui(host, make(g.tracks, g.scenes), dir.string());
+        frame(ui, 2);
+        int tracks = 0, scenes = 0;
+        for (int t = 0; t < g.tracks; t++) tracks += ui.cellBox(t, 0).valid;
+        for (int s = 0; s < g.scenes; s++) scenes += ui.cellBox(0, s).valid;
+        const Box stop = ui.stopAllBox(), sp = ui.scenePageBox(), tpage = ui.trackPageBox();
+        check(sp.valid == (scenes < g.scenes) && tpage.valid == (tracks < g.tracks), at + "a page button only with pages");
+        const auto inside = [&](const Box& b) { return !b.valid || (b.min.x >= 0 && b.min.y >= 0 && b.max.x <= size.x && b.max.y <= size.y); };
+        const Box row = ui.targetBox(Target::Scene, 0, 0), pad = ui.cellBox(0, 0);
+        bool fine = stop.valid && inside(stop) && inside(sp) && inside(tpage) && stop.max.x <= pad.min.x && stop.min.y == ui.stopBox(0).min.y &&
+                    stop.max.y == ui.stopBox(0).max.y && !over(sp, tpage) && !over(sp, row) && !over(tpage, row) && !over(sp, pad) && !over(tpage, pad) &&
+                    !over(stop, ui.cellBox(0, scenes - 1)) && !over(stop, ui.targetBox(Target::Scene, 0, scenes - 1)) && !over(stop, ui.mixBox(0, tp::ui::Ui::MixControl::Volume));
+        for (const Box& c : ui.barCells()) fine = fine && !over(c, sp) && !over(c, tpage);
+        check(fine, at + "STOP ALL and the corner overlap nothing");
+        if (sp.valid) {
+          click(ui, sp);
+          check(!ui.cellBox(0, 0).valid && ui.cellBox(0, scenes).valid, at + "the next scenes");
+          in.AddMousePosEvent(mid(ui.cellBox(0, scenes)).x, mid(ui.cellBox(0, scenes)).y);
+          frame(ui);
+          in.AddMouseWheelEvent(0.0f, 1.0f);
+          frame(ui, 3);
+          check(ui.cellBox(0, scenes - 1).valid, at + "and the wheel still turns them");
+        }
+        if (tpage.valid) {
+          click(ui, ui.trackPageBox());
+          check(!ui.cellBox(0, scenes - 1).valid && ui.cellBox(tracks, scenes - 1).valid, at + "the next tracks");
+        }
       }
 
     in.DisplaySize = was;

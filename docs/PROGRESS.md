@@ -2,7 +2,7 @@
 
 Where the clip launcher stands and what comes next. Updated with every PR. The older log is `PROGRESS-ARCHIVE.md`.
 
-## Now (24 Dec 2026)
+## Now (26 Dec 2026)
 
 **One branch again.** The files, mixer and sound branches are merged into `dev`. A clip plays its own WAV from the exact
 frame it was launched on, and the mixer band changes what is heard. **Start from `dev`.**
@@ -21,10 +21,13 @@ frame it was launched on, and the mixer band changes what is heard. **Start from
 
 **The window** was redrawn in Thunder Plus's own cells (decision 48, `GUI-AUDIT.md`), and the set the app opens with has sounds.
 
-**The design plan** (25 Dec) is being built: step 1, the bar (decision 64), and step 2, pads and marks (decision 65), are done.
+**The design plan** (25 Dec) is being built: step 1, the bar (decision 64), step 2, pads and marks (decision 65), and step 3,
+STOP ALL (decision 66), are done. **Paused there; go on with step 4 from `DESIGN-PLAN.md`,** which has the plan, the notes for
+steps 4 to 8, what the reviews found, and the state of the parked branch `phase5/stem-groups`.
 
 ## What comes next, in order
 
+0. **The design plan, steps 4 to 8** (`DESIGN-PLAN.md`), before the device tests below: step 5 is the one to try on the Fold.
 1. **Phase 1, last step:** the grid under real fingers on the Fold (two pads at once: only possible since decision 41, untested on a device), IMPORT and OPEN included.
 2. **Phase 2, tempo on real loops:** detection has only heard synthesized ones. Import a dozen real loops, note what it
    gets wrong, and correct `tempo.cpp` from that.
@@ -66,6 +69,9 @@ The rolling Android build, from the last green push:
 
 ## Needs Matt
 
+- **A level on every track** (`ENGINE-PROPOSALS.md`, part 3): it needs no engine change. Shall the bar show the track before its
+  fader (recommended: a track that plays with its fader down is seen) or after it?
+- **`phase5/stem-groups`:** say "go on STEM" when it may land, before or after the design plan.
 - **A song on the Fold:** EDIT, press an empty pad, IMPORT, pick a `.thunder`. How long does it take to reach 100%, and does it loop cleanly?
 - The Fold: **uninstall the old test build once** (its key changed with every build, decision 49), then install the new one and follow `docs/REVIEW-PHASE-0.md`, then press around the grid.
 - GitHub Pages for the old web app can be turned off (repo settings).
