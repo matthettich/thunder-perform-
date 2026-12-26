@@ -1100,6 +1100,240 @@ int main() {
     fs::remove_all(dir, ec);
   }
 
+  // ---- the bar (decision 64): cells that share the width, OUT and MASTER of their own, EDIT in it on a phone
+  {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    const fs::path dir = fs::temp_directory_path(ec) / "tp-ui-bar-test";
+    fs::remove_all(dir, ec);
+    fs::create_directories(dir, ec);
+    ImGuiIO& in = ImGui::GetIO();
+    const ImVec2 was = in.DisplaySize;
+    using Box = tp::ui::Ui::Box;
+    using Mix = tp::ui::Ui::MixControl;
+    using Target = tp::session::MidiTarget;
+    in.AddMousePosEvent(-1.0f, -1.0f);
+    const auto over = [](const Box& a, const Box& b) {   // more than the border two neighbours share
+      return a.valid && b.valid && std::min(a.max.x, b.max.x) - std::max(a.min.x, b.min.x) > 1.5f &&
+             std::min(a.max.y, b.max.y) - std::max(a.min.y, b.min.y) > 1.5f;
+    };
+    const auto mid = [](const Box& b) { return ImVec2((b.min.x + b.max.x) * 0.5f, (b.min.y + b.max.y) * 0.5f); };
+
+    struct Size { float w, h; };
+    for (const Size z : {Size{1280, 800}, Size{843, 543}, Size{475, 694}, Size{700, 700}, Size{701, 700}, Size{1060, 700}, Size{1061, 700},
+                         Size{716, 700}, Size{717, 700}, Size{1076, 700}, Size{1077, 700}, Size{344, 882}})
+      for (int grid : {4, 8}) {
+        in.DisplaySize = ImVec2(z.w, z.h);
+        tp::ui::Ui ui(host);
+        if (grid != 4) ui.resizeGrid(grid, grid);
+        frame(ui, 2);
+        const std::string at = "bar " + std::to_string((int)z.w) + " x " + std::to_string((int)z.h) + ", " + std::to_string(grid) + ": ";
+        const std::vector<Box> cells = ui.barCells();
+        const bool desk = ui.masterBox().valid;
+        check(cells.size() == (desk ? 14u : 13u) && ui.setBox().valid == desk && (z.w > 1100.0f) <= desk && (z.w < 1061.0f) <= !desk, at + "its cells");
+        bool fine = true;
+        for (size_t i = 0; i < cells.size(); i++) {
+          const Box& c = cells[i];
+          fine = fine && c.valid && c.min.x >= 0.0f && c.min.y >= 0.0f && c.max.x <= z.w && c.max.y <= z.h && c.max.x - c.min.x >= 24.0f;
+          for (size_t j = i + 1; j < cells.size(); j++) fine = fine && !over(c, cells[j]);
+          fine = fine && !over(c, ui.cellBox(0, 0));
+          if (i == 0 || cells[i - 1].min.y != c.min.y) continue;
+          const float gap = c.min.x - cells[i - 1].max.x;   // none but the desk's two
+          fine = fine && (desk && (i == 9 || i == 11) ? gap > 5.0f && gap < 20.0f : gap <= 0.0f && gap >= -1.5f);
+        }
+        const bool two = cells.back().min.y > cells.front().min.y;
+        if (two) fine = fine && cells[7].max.x == cells.back().max.x && cells[0].min.x == cells[8].min.x;
+        check(fine, at + "valid, inside, side by side and no hole");
+        check(!over(ui.outBox(), cells[8]) && ui.outBox().min.x >= cells[8].max.x - 1.5f, at + "OUT does not touch LAUNCH");
+        const Box edit = ui.editBox();
+        check(desk ? edit.valid && edit.min.y > cells.back().max.y : edit.valid && edit.min.x == cells.back().min.x && edit.min.y == cells.back().min.y,
+              at + (desk ? "EDIT is under the scenes" : "EDIT is in the bar"));
+        ui.showSet(true);
+        frame(ui, 2);
+        const Box master = ui.masterBox();
+        check(master.valid && master.max.x <= z.w && master.max.y <= z.h && !over(master, ui.saveBox()), at + "MASTER is there with SET open");
+      }
+
+    const auto click = [&](tp::ui::Ui& ui, const Box& box) {
+      in.AddMousePosEvent(mid(box).x, mid(box).y);
+      frame(ui);
+      in.AddMouseButtonEvent(0, true);
+      frame(ui);
+      in.AddMouseButtonEvent(0, false);
+      frame(ui, 2);
+    };
+
+    // EDIT in the bar, by the mouse and by a second finger.
+    {
+      in.DisplaySize = ImVec2(475, 694);
+      tp::ui::Ui ui(host);
+      frame(ui, 2);
+      click(ui, ui.editBox());
+      check(!ui.mixBox(0, Mix::Volume).valid, "EDIT in the bar turns on");
+      click(ui, ui.editBox());
+      check(ui.mixBox(0, Mix::Volume).valid, "and off");
+      using T = tp::ui::Ui::Touch;
+      for (int i = 0; i < 2; i++) {
+        ui.finger(5, T::Down, mid(ui.editBox()).x, mid(ui.editBox()).y);
+        ui.finger(5, T::Up, 0.0f, 0.0f);
+        frame(ui, 2);
+        check(ui.mixBox(0, Mix::Volume).valid == (i == 1), i ? "a second finger turns EDIT off again" : "a second finger turns EDIT on");
+      }
+    }
+
+    // MASTER: dragged, touched, typed, reset, saved with the set, and learned by a controller.
+    {
+      in.DisplaySize = ImVec2(1280, 800);
+      tp::ui::Ui ui(host);
+      tp::session::MixerState& mix = ui.perform().mixer();
+      frame(ui, 2);
+      const ImVec2 c = mid(ui.masterBox());
+      in.AddMousePosEvent(c.x, c.y);
+      frame(ui);
+      in.AddMouseButtonEvent(0, true);
+      frame(ui);
+      check(mix.masterVolume() == 224, "a press on MASTER moves nothing");
+      in.AddMousePosEvent(c.x - 100.0f, c.y);
+      frame(ui, 2);
+      in.AddMouseButtonEvent(0, false);
+      frame(ui, 2);
+      const int low = mix.masterVolume();
+      check(low < 200 && low > 100 && tp::session::MixerState::faderGain(low) < 0.8, "a drag turns the output down (" + std::to_string(low) + ")");
+      frame(ui, 30);   // long enough that the next press is not a double click
+      in.AddMousePosEvent(c.x, c.y);
+      for (int i = 0; i < 2; i++) {
+        frame(ui);
+        in.AddMouseButtonEvent(0, true);
+        frame(ui);
+        in.AddMouseButtonEvent(0, false);
+        frame(ui);
+      }
+      check(mix.masterVolume() == 224, "a double click is 0 dB");
+
+      frame(ui, 30);
+      in.AddMousePosEvent(c.x, c.y);
+      frame(ui);
+      in.AddMouseButtonEvent(0, true);
+      frame(ui);
+      in.AddMousePosEvent(c.x + 200.0f, c.y);
+      frame(ui, 2);
+      in.AddMouseButtonEvent(0, false);
+      frame(ui, 2);
+      check(mix.masterVolume() == 224, "a drag goes no further than 0 dB (" + std::to_string(mix.masterVolume()) + ")");
+
+      using T = tp::ui::Ui::Touch;
+      ui.setEditing(true);
+      frame(ui, 2);
+      ui.finger(3, T::Down, c.x + 20.0f, c.y);
+      check(mix.masterVolume() == 224, "a second finger does not jump it");
+      ui.finger(3, T::Move, c.x + 100.0f, c.y);
+      check(mix.masterVolume() == 224, "nor does a finger's");
+      ui.finger(3, T::Move, c.x - 40.0f, c.y);
+      ui.finger(3, T::Up, 0.0f, 0.0f);
+      check(mix.masterVolume() == 194, "and drags it, EDIT on or not (" + std::to_string(mix.masterVolume()) + ")");
+      ui.setEditing(false);
+
+      const tp::session::MidiBinding master{Target::Master};
+      check(ui.typeValue(master, "-6") && std::abs(20.0 * std::log10(tp::session::MixerState::faderGain(mix.masterVolume())) + 6.0) < 0.3, "MASTER: -6 dB typed");
+      check(ui.resetValue(master) && mix.masterVolume() == 224, "MASTER: reset to 0 dB");
+      check(ui.typeValue(master, "+3") && mix.masterVolume() == 224, "MASTER: +3 typed is 0 dB");
+
+      ui.setMapping(true);
+      frame(ui, 2);
+      check(ui.pickAt(c.x, c.y) && ui.picked() && ui.picked()->target == Target::Master, "MASTER can be picked");
+      ui.midiMessage({0xb0, 9, 127});
+      ui.setMapping(false);
+      frame(ui);
+      check(ui.perform().set().midi.size() == 1 && ui.perform().set().midi[0].target == Target::Master, "and learned");
+      ui.midiMessage({0xb0, 9, 0});
+      check(mix.masterVolume() == 224, "MASTER waits for the knob to meet it");
+      ui.midiMessage({0xb0, 9, 127});
+      ui.midiMessage({0xb0, 9, 64});
+      check(mix.masterVolume() == 113, "and follows it, its top at 0 dB (" + std::to_string(mix.masterVolume()) + ")");
+
+      const std::string file = (dir / "master.tpset").string();
+      std::string why;
+      check(ui.perform().saveSet(file, &why), "MASTER is saved" + (why.empty() ? std::string() : ": " + why));
+      tp::ui::Ui again(host);
+      check(again.loadSet(file) && again.perform().mixer().masterVolume() == 113 && again.perform().set().midi.size() == 1 &&
+                again.perform().set().midi[0].target == Target::Master,
+            "and loaded, with its binding");
+    }
+
+    // A phone: MASTER is in the SET panel, SET's desk button is not there, and OUT stands for MASTER while mapping.
+    {
+      in.DisplaySize = ImVec2(475, 694);
+      tp::ui::Ui ui(host);
+      frame(ui, 2);
+      check(!ui.masterBox().valid && !ui.targetBox(Target::Master, 0, 0).valid, "no MASTER on a phone until SET is open");
+      ui.setMapping(true);
+      frame(ui, 2);
+      check(ui.pickAt(mid(ui.outBox()).x, mid(ui.outBox()).y) && ui.picked() && ui.picked()->target == Target::Master, "OUT picks MASTER while mapping");
+    }
+
+    // MASTER's right-click menu, where it is in the SET panel.
+    for (const Size z : {Size{843, 543}, Size{475, 694}}) {
+      in.DisplaySize = ImVec2(z.w, z.h);
+      in.AddMousePosEvent(-1.0f, -1.0f);
+      tp::ui::Ui ui(host);
+      ui.showSet(true);
+      frame(ui, 2);
+      ui.perform().mixer().setMasterVolume(100);
+      in.AddMousePosEvent(mid(ui.masterBox()).x, mid(ui.masterBox()).y);
+      frame(ui);
+      in.AddMouseButtonEvent(1, true);
+      frame(ui);
+      in.AddMouseButtonEvent(1, false);
+      frame(ui, 3);
+      const Box reset = ui.menuItem(0);
+      const std::string at = "bar " + std::to_string((int)z.w) + ": ";
+      check(reset.valid && ui.menuItem(1).valid, at + "a right click on MASTER opens its menu");
+      if (reset.valid) click(ui, reset);
+      check(ui.perform().mixer().masterVolume() == 224 && !ui.menuItem(0).valid, at + "and RESET is 0 dB");
+    }
+
+    // SET on the STEMS page: the set's panel is shown, and the page's faders stay above it.
+    {
+      in.DisplaySize = ImVec2(1280, 800);
+      in.AddMousePosEvent(-1.0f, -1.0f);
+      tp::ui::Ui ui(host);
+      ui.edit([](tp::session::Set* s, std::string*) {
+        tp::session::Clip clip;
+        clip.name = "STEMS";
+        clip.song = "x.thunder";
+        std::vector<tp::session::StemGroup> list;
+        for (int id = 1; id <= 8; id++) list.push_back({"G", id, tp::session::StemGroup::Kind::Tracks, 1u << (id - 1)});
+        clip.setStemGroups(std::move(list));
+        s->setCell(0, 0, tp::session::Cell());
+        return s->addClip(0, 0, clip) >= 0;
+      }, "test");
+      ui.select(0, 0);
+      ui.setMixPage(4);
+      frame(ui, 2);
+      check(!ui.saveBox().valid && ui.mixBox(1, Mix::StemLevel).valid, "STEMS takes the panel's room");
+      click(ui, ui.setBox());
+      bool fits = ui.saveBox().valid;
+      for (int id = 1; id <= 8; id++) {
+        const Box f = ui.mixBox(id, Mix::StemLevel);
+        fits = fits && f.valid && f.max.y - f.min.y >= 30.0f && f.max.y < ui.saveBox().min.y;
+      }
+      check(fits, "SET shows the set's panel under the STEMS faders");
+    }
+
+    // The desk's SET opens the panel's SET tab and closes it again.
+    {
+      in.DisplaySize = ImVec2(1280, 800);
+      tp::ui::Ui ui(host);
+      frame(ui, 2);
+      click(ui, ui.setBox());
+      check(ui.saveBox().valid && !ui.loopBox().valid, "SET opens the set's panel");
+      click(ui, ui.setBox());
+      check(!ui.saveBox().valid && ui.loopBox().valid, "and again goes back to the clip");
+    }
+    in.DisplaySize = was;
+    fs::remove_all(dir, ec);
+  }
+
   // ---- the window at the sizes it is used at: every control is inside it, and no two pads or strips overlap
   {
     namespace fs = std::filesystem;
@@ -1139,8 +1373,7 @@ int main() {
       check(ok && seenTracks > 0 && seenScenes > 0, at + "so are the grid and the mixer (" + std::to_string(seenTracks) + " tracks and " + std::to_string(seenScenes) + " scenes at a time)");
       check(ui.cellBox(0, 0).max.y - ui.cellBox(0, 0).min.y >= 24.0f, at + "with pads a finger can hit");
       if (seenTracks < z.tracks) {   // the corner turns the page
-        const tp::ui::Ui::Box edge = ui.editBox();
-        in.AddMousePosEvent((edge.min.x + edge.max.x) * 0.5f, ui.cellBox(0, 0).min.y - 12.0f);
+        in.AddMousePosEvent(ui.cellBox(0, 0).min.x - (ui.cellBox(0, 0).min.x - 8.0f) * 0.5f, ui.cellBox(0, 0).min.y - 12.0f);
         frame(ui);
         in.AddMouseButtonEvent(0, true);
         frame(ui);

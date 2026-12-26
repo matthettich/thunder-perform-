@@ -1118,3 +1118,15 @@ there is no copy in this repository.
   clip changes. An older build leaves these bindings out of a map.
 - **An edit starts from the faders as they are,** not as the set was opened, so whatever copies a clip takes what is heard.
 - **What could not be stretched is said** in the news line: those stems follow the tempo by speed.
+
+## 64. The bar's cells share the width; OUT and MASTER are cells
+
+**Decision.** Step 1 of the design plan. (63 is used by another branch.)
+
+- **A row's cells share its whole width** in the mockups' proportions: one row on a desk and unfolded, two folded. OUT is a cell, so nothing is drawn over LAUNCH.
+- **EDIT is in the bar on a phone.** A desk (over 1060 points) keeps it under the scenes, and gets MASTER and SET in the bar. A second finger works EDIT and MASTER.
+- **MASTER is the set's master volume,** and ends at 0 dB (224): the engine's master has nothing above it, so a larger stored value shows and plays as 0 dB.
+  It is dragged, never placed where it is touched, so the room cannot jump; a double click is 0 dB.
+  A phone has it in the SET panel.
+- **A controller moves it** as `master`. An older build leaves that binding out of a map. On a phone, while controls are mapped, the OUT meter stands for it,
+  since the mapping panel is where the SET panel would be.

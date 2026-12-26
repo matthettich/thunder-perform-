@@ -54,8 +54,7 @@ class MixerState {
     curve_.store((int)set.crossfaderCurve, std::memory_order_relaxed);
   }
 
-  // The mixer's values into a set (a copy, never the one the audio thread reads). The mixer band has no master
-  // fader yet, so the master volume is the one the set was loaded with.
+  // The mixer's values into a set (a copy, never the one the audio thread reads).
   void store(Set* set) const {
     if (!set) return;
     const int n = std::min(trackCount(), set->trackCount());
@@ -118,6 +117,7 @@ class MixerState {
   void setVolume(int track, int volume) {
     if (inRange(track)) volume_[(size_t)track].store(clampVolume(volume), std::memory_order_relaxed);
   }
+  void setMasterVolume(int volume) { master_.store(clampVolume(volume), std::memory_order_relaxed); }
   void setEq(int track, int band, int value) {   // band: 0 low, 1 mid, 2 high
     if (track >= 0 && track < kMaxTracks && band >= 0 && band < 3)
       eq_[(size_t)track][(size_t)band].store(clampVolume(value), std::memory_order_relaxed);

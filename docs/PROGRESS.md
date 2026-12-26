@@ -21,6 +21,8 @@ frame it was launched on, and the mixer band changes what is heard. **Start from
 
 **The window** was redrawn in Thunder Plus's own cells (decision 48, `GUI-AUDIT.md`), and the set the app opens with has sounds.
 
+**The design plan** (25 Dec) is being built: step 1, the bar, is done (decision 64).
+
 ## What comes next, in order
 
 1. **Phase 1, last step:** the grid under real fingers on the Fold (two pads at once: only possible since decision 41, untested on a device), IMPORT and OPEN included.

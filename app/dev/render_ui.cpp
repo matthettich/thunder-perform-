@@ -2,6 +2,7 @@
 // layout and the text can be looked at on a machine with no display (CI, a Linux box, the agent that wrote it).
 //
 //   thunder_perform_shot --out shot.ppm [--playing] [--seconds N] [--set FILE.tpset] [--stems SONG [--groups]]
+//                        [--home DIR --grid TRACKS SCENES]
 //
 // `--set` opens a .tpset instead of the starter set; its folder is what the set's stored audio paths are relative to.
 //
@@ -135,6 +136,47 @@ bool writePpm(const std::string& path, const Canvas& c) {
   return true;
 }
 
+// The design mockups' set, cut to `tracks` x `scenes`: their names, their empty pads and a clip colour to a column, with the
+// demo's loops as the sound so that the pads play. False without those loops (they need --home).
+bool mockupGrid(tp::ui::Ui& ui, int tracks, int scenes) {
+  static const char* const kTracks[8] = {"DRUMS", "PERC", "BASS", "KEYS", "LEAD", "PADS", "VOX", "FX"};
+  static const char* const kScenes[8] = {"INTRO", "GROOVE", "BREAK", "DROP", "VERSE", "BRIDGE", "PEAK", "OUTRO"};
+  static const char* const kColors[4] = {"#2F8FD0", "#1F9E5A", "#E0A31C", "#A8246E"};
+  static const char* const kPads[8][8] = {
+      {"", "Break 90", "Four Floor", "Live Drums", "Stabs", "Vox Out", "Bass Drop", ""},
+      {"Chord Wash", "Intro Beat", "Rolling Bass", "Vox Chop", "Arp 174", "", "Hook", "Pad Swell"},
+      {"Pad Swell", "Sub Intro", "Acid 140", "", "Four Floor", "Live Drums", "Stabs", "Vox Out"},
+      {"Vox Out", "", "Chord Wash", "Intro Beat", "Rolling Bass", "Vox Chop", "Arp 174", "Break"},
+      {"Break", "Hook", "Pad Swell", "Sub Intro", "Acid 140", "Break 90", "", "Live Drums"},
+      {"Live Drums", "Stabs", "Vox Out", "Bass Drop", "", "Intro Beat", "Rolling Bass", "Vox Chop"},
+      {"Vox Chop", "Arp 174", "", "Hook", "Pad Swell", "Sub Intro", "Acid 140", "Break 90"},
+      {"", "Four Floor", "Live Drums", "Stabs", "Vox Out", "Bass Drop", "Chord Wash", ""}};
+  std::vector<tp::session::Clip> loops;
+  for (const tp::session::Clip& c : ui.perform().set().clips)
+    if (!c.audio.empty()) loops.push_back(c);
+  if (loops.empty()) return false;
+  return ui.edit([&](tp::session::Set* s, std::string*) {
+    s->resizeGrid(tracks, scenes);
+    for (int t = 0; t < s->trackCount(); t++)
+      for (int r = 0; r < s->sceneCount(); r++) s->setCell(t, r, tp::session::Cell());   // the old clips stay, on no pad
+    for (int t = 0; t < s->trackCount(); t++) s->tracks[(size_t)t].name = t < 8 ? kTracks[t] : "TRACK " + std::to_string(t + 1);
+    for (int r = 0; r < s->sceneCount(); r++) {
+      s->scenes[(size_t)r].name = r < 8 ? kScenes[r] : "SCENE " + std::to_string(r + 1);
+      for (int t = 0; t < s->trackCount(); t++) {
+        const std::string name = kPads[r % 8][t % 8];
+        if (name.empty()) continue;
+        tp::session::Clip clip = loops[(size_t)(t * 3 + r) % loops.size()];
+        for (const tp::session::Clip& loop : loops)
+          if (loop.name == name) clip = loop;
+        clip.name = name;
+        clip.color = kColors[t % 4];
+        s->addClip(t, r, clip);
+      }
+    }
+    return true;
+  }, "shot");
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -154,6 +196,7 @@ int main(int argc, char** argv) {
   bool groups = false;   // ... and its group editor
   double seconds = 0.6;
   int width = 1280, height = 800;
+  int gridTracks = 0, gridScenes = 0;   // the mockups' set in place of the one that is open
   for (int i = 1; i < argc; i++) {
     const std::string a = argv[i];
     if (a == "--out" && i + 1 < argc) out = argv[++i];
@@ -170,6 +213,7 @@ int main(int argc, char** argv) {
     else if (a == "--warp" && i + 1 < argc) zoom = std::atof(argv[++i]);   // with --import: warped, and the wave this much closer
     else if (a == "--stems" && i + 1 < argc) stems = argv[++i];
     else if (a == "--groups") groups = true;
+    else if (a == "--grid" && i + 2 < argc) { gridTracks = std::atoi(argv[++i]); gridScenes = std::atoi(argv[++i]); }
     else if (a == "--import" && i + 1 < argc) import = argv[++i];   // into the second scene's first pad, with EDIT on
     else if (a == "--seconds" && i + 1 < argc) seconds = std::atof(argv[++i]);
     else if (a == "--size" && i + 2 < argc) { width = std::atoi(argv[++i]); height = std::atoi(argv[++i]); }
@@ -203,6 +247,7 @@ int main(int argc, char** argv) {
     if (!ui.loadSet(setPath, &why)) std::fprintf(stderr, "set did not load: %s\n", why.c_str());
   }
   if (!home.empty()) ui.setProfileFolder(home);
+  if (gridTracks > 0 && gridScenes > 0 && !mockupGrid(ui, gridTracks, gridScenes)) std::fprintf(stderr, "no grid: it needs --home for its sounds\n");
   if (!import.empty()) {
     std::string why;
     ui.select(0, 1);
