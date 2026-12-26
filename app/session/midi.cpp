@@ -23,7 +23,7 @@ constexpr double kKeep = 0.035;     // a fader this near to where its knob left 
 const char* const kTargetNames[(int)MidiTarget::Count] = {
     "pad", "scene", "stop", "volume", "pan", "mute", "solo", "low", "mid", "high", "filter", "delay", "reverb", "repeat",
     "crossfader", "play", "tap", "nudgeDown", "nudgeUp", "cue",
-    "stemLevel", "stemLowCut", "stemHighCut"};
+    "stemLevel", "stemLowCut", "stemHighCut", "master"};
 const char* const kSourceNames[3] = {"note", "cc", "bend"};
 const char* const kModeNames[7] = {"pickup", "jump", "rel1", "rel2", "rel3", "hold", "toggle"};
 
@@ -38,7 +38,7 @@ bool latches(MidiTarget t) {
 // Where a button takes a fader: an EQ band and a volume go out, everything else comes all the way in.
 double buttonValue(const MidiBinding& b) {
   const bool cut = b.target == MidiTarget::Low || b.target == MidiTarget::Mid || b.target == MidiTarget::High ||
-                   b.target == MidiTarget::Volume || b.target == MidiTarget::StemLevel || b.target == MidiTarget::StemHighCut;
+                   b.target == MidiTarget::Volume || b.target == MidiTarget::Master || b.target == MidiTarget::StemLevel || b.target == MidiTarget::StemHighCut;
   return cut ? b.low : b.high;
 }
 
@@ -114,7 +114,7 @@ bool midiTargetIsFader(MidiTarget t) {
   switch (t) {
     case MidiTarget::Volume: case MidiTarget::Pan: case MidiTarget::Low: case MidiTarget::Mid: case MidiTarget::High:
     case MidiTarget::Filter: case MidiTarget::Delay: case MidiTarget::Reverb: case MidiTarget::Crossfader:
-    case MidiTarget::StemLevel: case MidiTarget::StemLowCut: case MidiTarget::StemHighCut: return true;
+    case MidiTarget::StemLevel: case MidiTarget::StemLowCut: case MidiTarget::StemHighCut: case MidiTarget::Master: return true;
     default: return false;
   }
 }
@@ -122,7 +122,7 @@ bool midiTargetIsFader(MidiTarget t) {
 bool midiTargetHasTrack(MidiTarget t) {
   switch (t) {
     case MidiTarget::Scene: case MidiTarget::Crossfader: case MidiTarget::Play: case MidiTarget::Tap:
-    case MidiTarget::NudgeDown: case MidiTarget::NudgeUp: case MidiTarget::Cue: return false;
+    case MidiTarget::NudgeDown: case MidiTarget::NudgeUp: case MidiTarget::Cue: case MidiTarget::Master: return false;
     default: return true;
   }
 }

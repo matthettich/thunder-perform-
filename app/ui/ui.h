@@ -243,7 +243,13 @@ class Ui {
   void setCueing(bool on);
   Box cueBox() const { return cueBox_; }
   Box cueOutBox(int which) const { return which >= 0 && which < 3 ? cueOutBox_[which] : Box(); }   // off, split, 3 / 4
-  Box editBox() const { return editBox_; }   // the grid's EDIT button
+  Box editBox() const { return editBox_; }   // EDIT: in the bar, on a desk in the grid's corner
+  // The bar's cells as they were drawn, left to right and top to bottom: play, BAR, BPM -, BPM, BPM +, TAP, the nudges,
+  // LAUNCH, OUT; then MASTER, SET, CUE, MIDI on a desk and CUE, MIDI, EDIT on a phone (decision 64).
+  const std::vector<Box>& barCells() const { return barCells_; }
+  Box outBox() const { return outBox_; }         // the bar's OUT meter
+  Box masterBox() const { return masterBox_; }   // MASTER: in the bar on a desk, else in the SET panel
+  Box setBox() const { return setBox_; }         // the desk's SET
   void setMixPage(int page) { mixPage_ = page; }   // 0 MIX, 1 EQ, 2 and 3 FX, 4 STEMS
   int stemPicked() const { return stemPick_; }
   void showSet(bool on) { setPanel_ = on; }   // the panel's SET tab: the file, the grid's size, the test tone, the log
@@ -314,6 +320,8 @@ class Ui {
     int clip = -1;   // the pad's
     bool pad = false;
     bool slider = false;
+    bool master = false;             // MASTER is dragged, not placed: a touch must not jump the output
+    float x0 = 0.0f, from = 0.0f;    // ... from where the finger came down, and the value then
     MixControl control = MixControl::Volume;
     double repeat = 0.0;
   };
@@ -463,6 +471,12 @@ class Ui {
   bool clipBpmHeld_ = false;
   Box syncBox_;
   bool editing_ = false;        // EDIT is on: a pad press picks and does not launch
+  void toggleEdit();
+  void masterCell(const ImVec2& at, const ImVec2& size);
+  float masterDrag_ = 0.0f;     // MASTER while it is dragged, before the catch at 0 dB
+  bool masterHeld_ = false;
+  std::vector<Box> barCells_;
+  Box outBox_, masterBox_, setBox_;
   float gainDb_ = 0.0f;         // the gain slider while it is dragged
   bool gainHeld_ = false;
   Box editBox_, loopBox_, songBox_;
