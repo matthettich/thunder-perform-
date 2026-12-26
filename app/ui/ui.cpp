@@ -162,8 +162,7 @@ Ui::Box rectOf(const ImVec2& min, const ImVec2& max) {
   return box;
 }
 
-// A mixer button that shows an on state: the skin's pink for a kill (mute), its green for a bus (solo), a panel
-// button when off, and ink type on the accent.
+// A button that shows an on state: the accent it is given when on, a panel button when off.
 bool stateButton(const char* label, bool on, ImU32 onFill, ImU32 onText, const ImVec2& size) {
   const ImVec4 onColor = ImGui::ColorConvertU32ToFloat4(onFill);
   // A strip is one third of a column, which on the Fold's cover is about twenty points: the skin's wide button padding
@@ -223,11 +222,27 @@ std::string fit(const std::string& text, ImFont* font, float size, float maxWidt
   if (maxWidth <= 0.0f || font->CalcTextSizeA(size, FLT_MAX, 0.0f, text.c_str()).x <= maxWidth) return text;
   std::string cut = text;
   while (!cut.empty()) {
+    while (cut.size() > 1 && (cut.back() & 0xc0) == 0x80) cut.pop_back();   // a whole letter at a time
     cut.pop_back();
     const std::string tryIt = cut + "...";
     if (font->CalcTextSizeA(size, FLT_MAX, 0.0f, tryIt.c_str()).x <= maxWidth) return tryIt;
   }
   return std::string();
+}
+
+// `text` as two lines of `maxW` at most, broken at a space when there is one: a strip is a few letters wide.
+void twoLines(const std::string& text, float size, float maxW, std::string out[2]) {
+  const auto fits = [&](const std::string& s) { return gBold->CalcTextSizeA(size, FLT_MAX, 0.0f, s.c_str()).x <= maxW; };
+  out[0] = text;
+  out[1].clear();
+  if (fits(text)) return;
+  size_t n = text.size();
+  while (n > 1 && !fits(text.substr(0, n))) n--;
+  const size_t space = text.rfind(' ', n);
+  if (space != std::string::npos && space > 0) n = space;
+  while (n > 1 && (text[n] & 0xc0) == 0x80) n--;   // not inside a letter
+  out[0] = text.substr(0, n);
+  out[1] = fit(text.substr(text[n] == ' ' ? n + 1 : n), gBold, size, maxW);
 }
 
 // ---- the skin's own controls (decision 48) ------------------------------------------------------------------------
@@ -343,25 +358,26 @@ void drawFader(ImDrawList* dl, float at, float from, const char* label, const ch
   dl->AddRectFilled(ImVec2(x - cap * 0.5f, a.y + S(1)), ImVec2(x + cap * 0.5f, b.y - S(1)), ImGui::IsItemActive() ? kPink : fade(kInk));
 }
 
-// The last widget as an EQ band: how much of it is left, with its name at the foot. One that is gone is pink, as a mute is.
-void drawColumn(ImDrawList* dl, float at, const char* label) {
-  const ImVec2 a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax();
-  const float cap = S(6), y = b.y - cap * 0.5f - S(2) - (b.y - a.y - cap - S(4)) * at;
-  const bool gone = at <= 0.0f;
-  dl->AddRectFilled(a, b, fade(gone ? kPink : kPanel));
-  if (!gone) dl->AddRectFilled(ImVec2(a.x, y), b, fade(kPanel2));
-  dl->AddRect(a, b, fade(kInk), 0.0f, 0, S(1));
-  const float size = tiny(), w = gBold->CalcTextSizeA(size, FLT_MAX, 0.0f, label).x;
-  dl->AddText(gBold, size, ImVec2((a.x + b.x - w) * 0.5f, at < 0.35f ? a.y + S(6) : b.y - size - S(6)), fade(kInk), label);
-  dl->AddRectFilled(ImVec2(a.x + S(1), y - cap * 0.5f), ImVec2(b.x - S(1), y + cap * 0.5f), ImGui::IsItemActive() ? kPink : fade(kInk));
-}
-
-// The stripes of a place that is waiting for something.
+// The stripes of a place that is waiting for something, or has nothing in it.
 void hatch(ImDrawList* dl, const ImVec2& a, const ImVec2& b) {
   dl->PushClipRect(a, b, true);
   const float h = b.y - a.y, step = S(12);
   for (float x = a.x - h; x < b.x; x += step) dl->AddLine(ImVec2(x, b.y), ImVec2(x + h, a.y), kPanel2, S(4));
   dl->PopClipRect();
+}
+
+// The last widget as an EQ band: how much of it is left, with its name at the foot. One that is gone is hatched.
+void drawColumn(ImDrawList* dl, float at, const char* label) {
+  const ImVec2 a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax();
+  const float cap = S(6), y = b.y - cap * 0.5f - S(2) - (b.y - a.y - cap - S(4)) * at;
+  const bool gone = at <= 0.0f;
+  dl->AddRectFilled(a, b, fade(kPanel));
+  if (gone) hatch(dl, a, b);
+  else dl->AddRectFilled(ImVec2(a.x, y), b, fade(kPanel2));
+  dl->AddRect(a, b, fade(kInk), 0.0f, 0, S(1));
+  const float size = tiny(), w = gBold->CalcTextSizeA(size, FLT_MAX, 0.0f, label).x;
+  dl->AddText(gBold, size, ImVec2((a.x + b.x - w) * 0.5f, at < 0.35f ? a.y + S(6) : b.y - size - S(6)), fade(kInk), label);
+  dl->AddRectFilled(ImVec2(a.x + S(1), y - cap * 0.5f), ImVec2(b.x - S(1), y + cap * 0.5f), ImGui::IsItemActive() ? kPink : fade(kInk));
 }
 
 }  // namespace
@@ -432,6 +448,8 @@ bool Ui::loadSet(const std::string& path, std::string* error) {
   }
   mapper_ = session::MidiMapper();   // what the old set's faders were is nothing to this one
   forgetStems();
+  askedScene_ = runScene_ = markedScene_ = -1;
+  for (Count& c : count_) c = Count();
   closeGroups();
   dropSongs();
   // The set's own folder is what its stored audio paths are relative to; only a set that loaded may name it.
@@ -1506,6 +1524,90 @@ void Ui::notePads() {
   }
 }
 
+// Whole beats, rounded up, until each track's queued change. After a tempo change the old frame is kept off the new tempo:
+// the last number stays until the audio thread has retimed the frame.
+void Ui::noteCounts() {
+  const session::Set& set = perform_.set();
+  for (int t = 0; t < session::kMaxTracks; t++) {
+    Count& c = count_[t];
+    const int64_t at = t < set.trackCount() && perform_.playing() ? perform_.queuedFrame(t) : -1;
+    if (at < 0) {
+      c = Count();
+      continue;
+    }
+    const double perBeat = perform_.transport().framesPerBeat();
+    if (at == c.at && perBeat != c.perBeat) continue;
+    c.at = at;
+    c.perBeat = perBeat;
+    // (a hair off, so that a line that rounds to a frame past a whole beat is not one beat more)
+    c.beats = std::max(1, (int)std::ceil((double)(at - perform_.frame()) / perBeat - 1e-3));
+  }
+}
+
+void Ui::launchScene(int scene) {
+  if (scene < 0 || scene >= perform_.set().sceneCount()) return;
+  perform_.launchScene(scene);
+  askedScene_ = scene;
+  askedDead_ = -1;
+}
+
+// Which row is running: the scene button used last, from when the first of its clips starts until none of them plays.
+// Without one, a row whose clips all play.
+void Ui::noteScene() {
+  const session::Set& set = perform_.set();
+  const auto clipAt = [&set](int t, int s) {
+    const session::Cell cell = set.cell(t, s);
+    return cell.kind == session::CellKind::Clip ? cell.clip : -1;
+  };
+  const int tracks = set.trackCount(), scenes = set.sceneCount();
+  if (askedScene_ >= scenes) askedScene_ = -1;
+  if (runScene_ >= scenes) runScene_ = -1;
+  if (askedScene_ >= 0) {
+    bool started = false, waiting = false;
+    for (int t = 0; t < tracks; t++) {
+      const int clip = clipAt(t, askedScene_);
+      if (clip < 0) continue;
+      if (perform_.trackQueued(t) && perform_.queuedClip(t) == clip) waiting = true;
+      else if (perform_.playingClip(t) == clip) started = true;
+    }
+    if (started) {
+      runScene_ = askedScene_;
+      askedScene_ = -1;
+    } else if (waiting) {
+      askedDead_ = -1;
+    } else if (askedDead_ < 0) {
+      askedDead_ = perform_.frame();
+    } else if (perform_.frame() < askedDead_ || perform_.frame() - askedDead_ > 8192) {   // the clock restarted, or it is long
+      // (not at once: between the audio thread taking a press and saying so, nothing shows)
+      askedScene_ = -1;
+    }
+  }
+  bool plays = false;
+  for (int t = 0; t < tracks && runScene_ >= 0; t++) plays = plays || (clipAt(t, runScene_) >= 0 && perform_.playingClip(t) == clipAt(t, runScene_));
+  if (!plays) runScene_ = -1;
+  markedScene_ = runScene_;
+  for (int s = 0; s < scenes && markedScene_ < 0; s++) {
+    int clips = 0, playing = 0;
+    for (int t = 0; t < tracks; t++) {
+      if (clipAt(t, s) < 0) continue;
+      clips++;
+      playing += perform_.playingClip(t) == clipAt(t, s);
+    }
+    if (clips > 0 && playing == clips) markedScene_ = s;
+  }
+}
+
+Ui::PadMarks* Ui::marksOf(int track, int scene) {
+  if (!cellBox(track, scene).valid) return nullptr;
+  const size_t at = (size_t)((scene - firstScene_) * shownTracks_ + track - firstTrack_);
+  return at < padMarks_.size() ? &padMarks_[at] : nullptr;
+}
+
+Ui::PadMarks Ui::padMarks(int track, int scene) const {
+  const PadMarks* m = const_cast<Ui*>(this)->marksOf(track, scene);
+  return m ? *m : PadMarks();
+}
+
 void Ui::pump() {
   readMidi();
   perform_.collect();
@@ -1528,6 +1630,8 @@ void Ui::pump() {
   }
 
   notePads();
+  noteCounts();
+  noteScene();
   takeTempos();
   takeSongs();
   noteStems();
@@ -1555,6 +1659,7 @@ void Ui::frame() {
 
   // What is not drawn this frame cannot be pressed.
   barCells_.clear();
+  padMarks_.clear();
   editBox_ = outBox_ = masterBox_ = setBox_ = Box();
 
   // The group editor takes the whole window.
@@ -2000,27 +2105,30 @@ void Ui::gridAndMixer(const ImVec2& origin, float width, float mixY, float mixRo
     const bool launch = ImGui::IsItemActivated();
     const bool hovered = ImGui::IsItemHovered();
     ImGui::PopID();
-    if (launch) perform_.launchScene(s);
-    dl->AddRectFilled(p, q, hovered ? kDim : kPanel2);
+    if (launch) launchScene(s);
+    const bool running = s == markedScene_;   // on ink, with a pink triangle
+    const ImU32 ink = running ? kInverse : kInk;
+    dl->AddRectFilled(p, q, running ? kInk : hovered ? kDim : kPanel2);
     dl->AddRect(p, q, kInk, 0.0f, 0, S(1));
     // A play triangle, drawn rather than typed: the atlas is Latin text only.
     const float cy = p.y + cellH * 0.5f, ty = S(6);
     const bool named = sceneW > S(80);
     const float tx = named ? p.x + S(9) : p.x + (sceneW - ty * 1.6f) * 0.5f;
     const float triY = named ? cy : cy - S(5);
-    dl->AddTriangleFilled(ImVec2(tx, triY - ty), ImVec2(tx, triY + ty), ImVec2(tx + ty * 1.6f, triY), kInk);
+    dl->AddTriangleFilled(ImVec2(tx, triY - ty), ImVec2(tx, triY + ty), ImVec2(tx + ty * 1.6f, triY), running ? kPink : kInk);
     if (named) {
       const float nameX = tx + ty * 1.6f + S(8);
-      dl->AddText(gBold, smallSize, ImVec2(nameX, cy - smallSize * 0.5f), kInk, fit(set.scenes[(size_t)s].name, gBold, smallSize, q.x - nameX - S(4)).c_str());
+      dl->AddText(gBold, smallSize, ImVec2(nameX, cy - smallSize * 0.5f), ink, fit(set.scenes[(size_t)s].name, gBold, smallSize, q.x - nameX - S(4)).c_str());
     } else {
       const std::string number = std::to_string(s + 1);
       const float w = gBold->CalcTextSizeA(smallSize, FLT_MAX, 0.0f, number.c_str()).x;
-      dl->AddText(gBold, smallSize, ImVec2(p.x + (sceneW - w) * 0.5f, cy + S(3)), kInk, number.c_str());
+      dl->AddText(gBold, smallSize, ImVec2(p.x + (sceneW - w) * 0.5f, cy + S(3)), ink, number.c_str());
     }
   }
 
   // The pads.
-  const bool blink = std::fmod(nowSeconds(), 0.5) < 0.25;   // a queued pad waits for its line, and looks it
+  const bool blink = std::fmod(nowSeconds(), 0.5) < 0.25;   // for the block of a queued pad in its last beat
+  padMarks_.assign((size_t)(shownTracks_ * shownScenes_), PadMarks());
   for (int s = firstScene_; s < lastScene; s++) {
     for (int t = firstTrack_; t < lastTrack; t++) {
       const ImVec2 p = padOrigin(t, s);
@@ -2042,8 +2150,9 @@ void Ui::gridAndMixer(const ImVec2& origin, float width, float mixY, float mixRo
       }
       const ImVec2 q(p.x + size.x, p.y + size.y);
       const bool selected = t == selectedTrack_ && s == selectedScene_;
+      float inset = 0.0f;   // the frames of selected and cued go inside a queued pad's own
       const auto frameSelected = [&] {
-        if (selected) dl->AddRect(ImVec2(p.x + S(1), p.y + S(1)), ImVec2(q.x - S(1), q.y - S(1)), kInk, 0.0f, 0, S(3));
+        if (selected) dl->AddRect(ImVec2(p.x + S(1) + inset, p.y + S(1) + inset), ImVec2(q.x - S(1) - inset, q.y - S(1) - inset), kInk, 0.0f, 0, S(3));
       };
       if (cueing_ && activated) {
         cuePad(t, s);
@@ -2068,47 +2177,101 @@ void Ui::gridAndMixer(const ImVec2& origin, float width, float mixY, float mixRo
       }
 
       const session::Clip* clip = set.clip(cell.clip);
-      const bool playing = perform_.playingClip(t) == cell.clip;
-      const bool queued = perform_.trackQueued(t) && perform_.queuedClip(t) == cell.clip;
       const bool silent = !clip || clip->audio.empty();
-      const ImU32 tint = hexColor(clip ? clip->color : std::string(), 255);
+      const bool has = perform_.playingClip(t) == cell.clip;   // the track has this clip, whether or not it is heard
+      const bool due = perform_.trackQueued(t);
+      const int next = due ? perform_.queuedClip(t) : -1;
+      // A held repeat's next turn, or the same clip pressed again, is not queued or ending to a person: it just plays.
+      PadMarks& m = padMarks_[(size_t)((s - firstScene_) * shownTracks_ + t - firstTrack_)];
+      m.playing = has && !silent;
+      m.queued = !has && due && next == cell.clip;
+      m.ending = has && !silent && due && next != cell.clip;
+      const bool blocked = m.queued || m.ending;
+      if (blocked) m.beats = count_[t].beats;
 
-      // Playing is pink with ink type, queued blinks pink, everything else is panel on paper. The clip's own colour is a
-      // band down its side. A clip with no sound yet is hatched, as an empty effect slot is in the tracker.
-      dl->AddRectFilled(p, q, playing || (queued && blink) ? kPink : hovered ? kPanel2 : kPanel);
-      if (silent && !playing) hatch(dl, p, q);
-      if (playing) {   // how far through the clip it is
+      // Playing is pink with ink type; queued is a thick pink frame; a block on the right says how many beats until it
+      // starts or stops. The clip's own colour is a band down its side. A clip with no sound is hatched, as an empty effect
+      // slot is in the tracker, and never pink.
+      dl->AddRectFilled(p, q, m.playing ? kPink : hovered ? kPanel2 : kPanel);
+      if (silent) hatch(dl, p, q);
+      const float edge = m.queued ? S(3) : S(1);
+      dl->AddRectFilled(ImVec2(p.x + edge, p.y + edge), ImVec2(p.x + edge + S(7), q.y - edge), hexColor(clip ? clip->color : std::string(), 255));
+      dl->AddRectFilled(ImVec2(p.x + edge + S(7), p.y + edge), ImVec2(p.x + edge + S(8), q.y - edge), kInk);
+      const float blockW = blocked ? std::floor(std::min(S(26), std::max(S(17), cellW * 0.3f))) : 0.0f;
+      if (blocked) {
+        m.block = rectOf(ImVec2(q.x - edge - blockW, p.y + edge), ImVec2(q.x - edge, q.y - edge));
+        // In the last beat before it starts the block blinks.
+        dl->AddRectFilled(m.block.min, m.queued ? q : m.block.max, m.ending ? kInk : m.beats == 1 && blink ? kPanel2 : kPink);
+        if (m.beats > 0) {
+          const std::string beats = std::to_string(std::min(99, m.beats));
+          const float wide = gBold->CalcTextSizeA(bodySize, FLT_MAX, 0.0f, "99").x;
+          const float size = std::min(bodySize, bodySize * (blockW - S(2)) / wide);
+          const float w = gBold->CalcTextSizeA(size, FLT_MAX, 0.0f, beats.c_str()).x;
+          dl->AddText(gBold, size, ImVec2(m.block.min.x + (blockW - w) * 0.5f, (p.y + q.y - size) * 0.5f), m.ending ? kInverse : kInk, beats.c_str());
+        }
+      }
+      if (m.playing) {   // how far through the clip it is
         const double at = perform_.clipProgress(t);
         if (at >= 0.0) dl->AddRectFilled(ImVec2(p.x, q.y - S(5)), ImVec2(p.x + size.x * (float)at, q.y), kInk);
-      } else {
-        dl->AddRectFilled(p, ImVec2(p.x + S(5), q.y), tint);
       }
-      dl->AddRect(p, q, queued ? kPink : kInk, 0.0f, 0, queued ? S(3) : S(1));
+      if (m.queued) {
+        const float half = S(1.5f) - 0.5f;   // the line is centred (ImGui adds the half pixel): all of it inside the pad
+        dl->AddRect(ImVec2(p.x + half, p.y + half), ImVec2(q.x - half, q.y - half), kPink, 0.0f, 0, S(3));
+        inset = S(3);
+      } else {
+        dl->AddRect(p, q, kInk, 0.0f, 0, S(1));
+      }
       frameSelected();
       if (cell.clip == perform_.cuedClip()) {   // in the headphones
-        dl->AddRect(ImVec2(p.x + S(2), p.y + S(2)), ImVec2(q.x - S(2), q.y - S(2)), kGreen, 0.0f, 0, S(3));
-        dl->AddText(gBold, smallSize, ImVec2(p.x + S(9), q.y - S(8) - smallSize), kInk, "CUE");
+        dl->AddRect(ImVec2(p.x + S(2) + inset, p.y + S(2) + inset), ImVec2(q.x - S(2) - inset, q.y - S(2) - inset), kGreen, 0.0f, 0, S(3));
+        dl->AddText(gBold, smallSize, ImVec2(p.x + S(14), q.y - S(8) - smallSize), kInk, "CUE");
       }
 
       if (clip) {
-        const float inX = p.x + S(11), inW = size.x - S(16);
+        const float inX = p.x + S(14), inW = (blocked ? m.block.min.x - S(2) : q.x - S(3)) - inX;
         std::string about;   // under the name, when there is room: how long, and whether it follows the tempo
-        if (cellH > S(44) && cell.clip != perform_.cuedClip()) {
+        if ((cellH > S(44) || silent) && cell.clip != perform_.cuedClip()) {   // (no sound is said on a low pad too)
           char text[48] = "";
           if (const double done = songProgress(cell.clip); done >= 0.0)
             std::snprintf(text, sizeof text, inW > S(90) ? "RENDERING %d%%" : "%d%%", (int)(done * 100.0));
-          else if (silent) std::snprintf(text, sizeof text, "%s", inW > S(70) ? "NO SOUND YET" : "EMPTY");
+          else if (silent) {
+            const auto fits = [&](const char* say) { return gFont->CalcTextSizeA(smallSize, FLT_MAX, 0.0f, say).x <= inW; };
+            std::snprintf(text, sizeof text, "%s", fits("NO SOUND: IMPORT") ? "NO SOUND: IMPORT" : fits("NO SOUND") ? "NO SOUND" : "EMPTY");
+          }
           else if (clip->bpm > 0.0 && inW > S(48)) std::snprintf(text, sizeof text, "%g beats%s", std::round(clip->beats() * 100.0) / 100.0, inW < S(120) || !clip->sync ? "" : clip->keepPitch ? " · STRETCH" : " · SPEED");
           else if (clip->bpm > 0.0) std::snprintf(text, sizeof text, "%g", std::round(clip->beats() * 100.0) / 100.0);
           else if (clip->rate > 0) std::snprintf(text, sizeof text, "%.1f s", (double)clip->regionFrames() / clip->rate);
           about = fit(text, gFont, smallSize, inW);
         }
-        const float block = bodySize + (about.empty() ? 0.0f : S(4) + smallSize);
-        const float y = p.y + (size.y - block) * 0.5f;
-        // A narrow pad gets smaller type before it loses letters.
+        // A narrow pad gets smaller type before it loses letters, and one with a block a second line.
         const float nameSize = gBold->CalcTextSizeA(bodySize, FLT_MAX, 0.0f, clip->name.c_str()).x > inW ? smallSize * 1.05f : bodySize;
-        dl->AddText(gBold, nameSize, ImVec2(inX, y + (bodySize - nameSize) * 0.5f), silent && !playing ? kMuted : kInk, fit(clip->name, gBold, nameSize, inW).c_str());
-        if (!about.empty()) dl->AddText(gFont, smallSize, ImVec2(inX, y + bodySize + S(4)), playing ? kInk : kMuted, about.c_str());
+        // The controller's tag is in the top corner while controls are mapped: the name stays below it.
+        float top = p.y + S(1);
+        if (mapping_) {
+          session::MidiBinding pad;
+          pad.target = session::MidiTarget::Pad;
+          pad.track = t;
+          pad.index = s;
+          const float below = p.y + ImGui::GetFontSize() * 0.82f + S(2);
+          if (bindingFor(pad) && q.y - below >= nameSize) top = below;
+        }
+        std::string lines[2] = {fit(clip->name, gBold, nameSize, inW), std::string()};
+        if (blocked && lines[0] != clip->name && q.y - top >= 2.0f * nameSize + S(3)) twoLines(clip->name, nameSize, inW, lines);
+        const float nameH = lines[1].empty() ? std::max(bodySize, nameSize) : 2.0f * nameSize + S(1);
+        if (nameH + S(4) + smallSize > q.y - S(1) - top) about.clear();
+        const float block = nameH + (about.empty() ? 0.0f : S(4) + smallSize);
+        const float y = std::max(top, std::min(p.y + (size.y - block) * 0.5f, q.y - S(1) - block));
+        const float first = y + (lines[1].empty() ? (nameH - nameSize) * 0.5f : 0.0f);
+        float widest = 0.0f;
+        for (int k = 0; k < 2; k++) {
+          dl->AddText(gBold, nameSize, ImVec2(inX, first + (float)k * (nameSize + S(1))), kInk, lines[k].c_str());
+          widest = std::max(widest, gBold->CalcTextSizeA(nameSize, FLT_MAX, 0.0f, lines[k].c_str()).x);
+        }
+        m.name = rectOf(ImVec2(inX, first), ImVec2(inX + widest, first + (lines[1].empty() ? nameSize : nameH)));
+        if (!about.empty()) {
+          dl->AddText(gFont, smallSize, ImVec2(inX, y + nameH + S(4)), m.playing ? kInk : kMuted, about.c_str());
+          m.about = rectOf(ImVec2(inX, y + nameH + S(4)), ImVec2(inX + gFont->CalcTextSizeA(smallSize, FLT_MAX, 0.0f, about.c_str()).x, y + nameH + S(4) + smallSize));
+        }
       }
 
       if (activated) {
@@ -2267,9 +2430,9 @@ void Ui::gridAndMixer(const ImVec2& origin, float width, float mixY, float mixRo
       else std::snprintf(number, sizeof number, "%c%d", side100 < 0 ? 'L' : 'R', side100 < 0 ? -side100 : side100);
       drawFader(dl, (float)mix.pan(t) / 255.0f, 0.5f, "PAN", number, roomy);
 
-      // Mute is the skin's kill, so it is pink when it is on; solo is the green bus block decision 27 kept for the
+      // Mute is on ink when it is on (pink is for playing and queued); solo is the green bus block decision 27 kept for the
       // mixer. Both are latching: a press is the whole gesture, unlike the grid's gate pads.
-      if (cellButton("##mute", nullptr, "M", ImVec2(x, btnY), ImVec2(third, mixBtnH), mix.mute(t), kPink, kInk)) {
+      if (cellButton("##mute", nullptr, "M", ImVec2(x, btnY), ImVec2(third, mixBtnH), mix.mute(t))) {
         mix.setMute(t, !mix.mute(t));
         note(std::string("mix: ") + set.tracks[(size_t)t].name + (mix.mute(t) ? " muted" : " unmuted"));
       }
@@ -2326,27 +2489,6 @@ void Ui::gridAndMixer(const ImVec2& origin, float width, float mixY, float mixRo
 }
 
 // ---- the STEMS page (decision 62): a fader a group of the stem clip on the picked track, and REST ----------------------
-
-namespace {
-
-// `text` as two lines of `maxW` at most, broken at a space when there is one: a strip is a few letters wide.
-void twoLines(const std::string& text, float size, float maxW, std::string out[2]) {
-  const auto fits = [&](const std::string& s) { return gBold->CalcTextSizeA(size, FLT_MAX, 0.0f, s.c_str()).x <= maxW; };
-  out[0] = text;
-  out[1].clear();
-  if (fits(text)) return;
-  size_t n = text.size();
-  while (n > 1 && !fits(text.substr(0, n))) n--;
-  const size_t space = text.rfind(' ', n);
-  if (space != std::string::npos && space > 0) n = space;
-  while (n > 1 && (text[n] & 0xc0) == 0x80) n--;   // not inside a letter
-  out[0] = text.substr(0, n);
-  std::string rest = text.substr(text[n] == ' ' ? n + 1 : n);
-  while (!rest.empty() && !fits(rest)) rest.pop_back();
-  out[1] = rest;
-}
-
-}  // namespace
 
 void Ui::stemsBand(float left, float top, float width, float height) {
   ImDrawList* dl = ImGui::GetWindowDrawList();
@@ -2473,8 +2615,9 @@ void Ui::stemsBand(float left, float top, float width, float height) {
       const float cap = S(6), y = b.y - cap * 0.5f - S(2) - (b.y - a.y - cap - S(4)) * at;
       const float unity = b.y - cap * 0.5f - S(2) - (b.y - a.y - cap - S(4)) * (session::MixerState::kUnityVolume / 255.0f);
       const bool gone = at <= 0.0f;
-      dl->AddRectFilled(a, b, fade(gone ? kPink : kPanel));
-      if (!gone) dl->AddRectFilled(ImVec2(a.x, y), b, fade(kPanel2));
+      dl->AddRectFilled(a, b, fade(kPanel));
+      if (gone) hatch(dl, a, b);
+      else dl->AddRectFilled(ImVec2(a.x, y), b, fade(kPanel2));
       dl->AddLine(ImVec2(a.x, unity), ImVec2(b.x, unity), fade(kMuted), S(1));
       dl->AddRect(a, b, fade(kInk), 0.0f, 0, S(1));
       dl->AddRectFilled(ImVec2(a.x + S(1), y - cap * 0.5f), ImVec2(b.x - S(1), y + cap * 0.5f), ImGui::IsItemActive() ? kPink : fade(kInk));
@@ -2606,7 +2749,7 @@ void Ui::groupsEditor(const ImVec2& origin, float width, float height) {
   const int buttons = hasStems ? 3 : 2;
   const float bw = std::min(S(140), (width - (float)(buttons - 1) * gap) / (float)buttons);
   ImGui::BeginDisabled(groups.empty() || !groups_.why.empty());
-  const bool make = cellButton("##make", nullptr, "MAKE", ImVec2(origin.x, y), ImVec2(bw, buttonH), !groups.empty(), kPink, kInk);
+  const bool make = cellButton("##make", nullptr, "MAKE", ImVec2(origin.x, y), ImVec2(bw, buttonH), !groups.empty());
   makeBox_ = rectOf(ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
   ImGui::EndDisabled();
   const bool cancel = cellButton("##cancel", nullptr, "CANCEL", ImVec2(origin.x + bw + gap, y), ImVec2(bw, buttonH));
@@ -3123,7 +3266,7 @@ void Ui::finger(int id, Touch what, float x, float y) {
     }
   }
   for (int s = 0; s < gridScenes_; s++) {
-    if (targetBox(session::MidiTarget::Scene, 0, s).contains(at)) return (void)perform_.launchScene(s);
+    if (targetBox(session::MidiTarget::Scene, 0, s).contains(at)) return launchScene(s);
   }
   for (int i = 0; i < 4; i++)
     if (mixBox(i, MixControl::Page).contains(at)) return pressTab(i);
@@ -3407,7 +3550,7 @@ void Ui::actButton(const MidiBinding& b, bool down) {
       }
       return;
     case MidiTarget::Scene:
-      if (down && b.index < set.sceneCount()) perform_.launchScene(b.index);
+      if (down) launchScene(b.index);
       return;
     case MidiTarget::Stop:
       if (down && perform_.stopTrack(b.track) < 0) note("the stop was refused");
@@ -3676,18 +3819,26 @@ void Ui::drawMidiMarks(ImDrawList* dl) {
     const Box box = targetBox(b.target, b.track, b.index);
     if (!box.valid) continue;
     std::string text = session::midiSourceText(b);
-    const float room = box.max.x - box.min.x - S(6);
+    // A pad has its tag in the top right corner, left of its block, so the name stays readable. A small control keeps it
+    // at the bottom left, as does a pad too low to have the name under it.
+    PadMarks* pad = b.target == MidiTarget::Pad ? marksOf(b.track, b.index) : nullptr;
+    const bool corner = pad && (!pad->name.valid || pad->name.min.y >= box.min.y + size + S(2) - 0.5f);
+    const float right = corner && pad->block.valid ? pad->block.min.x : box.max.x;
+    const float room = right - box.min.x - S(6);
     if (gFont->CalcTextSizeA(size, FLT_MAX, 0.0f, text.c_str()).x > room) text = text.substr(0, text.find(" ch "));
     text = fit(text, gFont, size, room);
     const ImVec2 t = gFont->CalcTextSizeA(size, FLT_MAX, 0.0f, text.c_str());
-    const ImVec2 at(box.min.x + S(3), box.max.y - t.y - S(2));
-    dl->AddRectFilled(ImVec2(box.min.x, at.y - S(1)), ImVec2(at.x + t.x + S(3), box.max.y), kGreen);
+    const ImVec2 at = corner ? ImVec2(right - t.x - S(3), box.min.y + S(1)) : ImVec2(box.min.x + S(3), box.max.y - t.y - S(2));
+    const Box tag = corner ? rectOf(ImVec2(at.x - S(3), box.min.y), ImVec2(right, at.y + t.y + S(1)))
+                           : rectOf(ImVec2(box.min.x, at.y - S(1)), ImVec2(at.x + t.x + S(3), box.max.y));
+    if (pad) pad->tag = tag;
+    dl->AddRectFilled(tag.min, tag.max, kGreen);
     dl->AddRect(box.min, box.max, kGreen, 0.0f, 0, S(2));
     dl->AddText(gFont, size, at, kInverse, text.c_str());
   }
   if (!hasPicked_) return;
   const Box box = targetBox(picked_.target, picked_.track, picked_.index);
-  if (box.valid) dl->AddRect(ImVec2(box.min.x - S(1), box.min.y - S(1)), ImVec2(box.max.x + S(1), box.max.y + S(1)), kPink, 0.0f, 0, S(4));
+  if (box.valid) dl->AddRect(ImVec2(box.min.x - S(1), box.min.y - S(1)), ImVec2(box.max.x + S(1), box.max.y + S(1)), kGreen, 0.0f, 0, S(5));
 }
 
 void Ui::midiPanel(float width) {

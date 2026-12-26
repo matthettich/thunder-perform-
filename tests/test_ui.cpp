@@ -1817,6 +1817,271 @@ int main() {
     fs::remove_all(dir, ec);
   }
 
+  // ---- pads and marks (decision 65): queued and ending pads count the beats, a silent one stays silent, the running row
+  {
+    namespace fs = std::filesystem;
+    using Box = tp::ui::Ui::Box;
+    using Target = tp::session::MidiTarget;
+    std::error_code ec;
+    const fs::path dir = fs::temp_directory_path(ec) / "tp-ui-pads-test";
+    fs::remove_all(dir, ec);
+    fs::create_directories(dir, ec);
+    writeWav((dir / "bar.wav").string(), 96000);
+    host.stop();   // the blocks below are this thread's
+    ImGuiIO& in = ImGui::GetIO();
+    const ImVec2 was = in.DisplaySize;
+    in.DisplaySize = ImVec2(1280, 800);
+    in.AddMousePosEvent(-1.0f, -1.0f);
+
+    // n x n, a clip on every pad of the first rows; the last row is left empty.
+    const auto make = [](int n) {
+      tp::session::Set set;
+      set.reset(n, n);
+      set.bpm = 120.0;
+      set.quantize = tp::session::Quantize::Bar1;
+      for (int s = 0; s < n - 1; s++)
+        for (int t = 0; t < n; t++) {
+          tp::session::Clip c;
+          c.name = "A rather long clip name";
+          c.audio = "bar.wav";
+          c.frames = 96000;
+          c.rate = 48000;
+          c.bpm = 120.0;
+          set.addClip(t, s, c);
+        }
+      return set;
+    };
+    const auto mid = [](const Box& b) { return ImVec2((b.min.x + b.max.x) * 0.5f, (b.min.y + b.max.y) * 0.5f); };
+    const auto down = [&](tp::ui::Ui& ui, const Box& b, int button = 0) {
+      in.AddMousePosEvent(mid(b).x, mid(b).y);
+      frame(ui);
+      in.AddMouseButtonEvent(button, true);
+      frame(ui);
+    };
+    const auto up = [&](tp::ui::Ui& ui, int button = 0) {
+      in.AddMouseButtonEvent(button, false);
+      frame(ui);
+    };
+    const auto click = [&](tp::ui::Ui& ui, const Box& b) { down(ui, b); up(ui); };
+    const auto run = [](tp::ui::Ui& ui, int blocks) {   // 50 blocks are a beat at 120
+      for (int i = 0; i < blocks; i++) ui.perform().advanceBlock(ui.perform().frame(), 480);
+      frame(ui);
+    };
+
+    {
+      tp::session::Set set = make(4);
+      set.clip(set.clipAt(2, 0))->audio.clear();                              // no sound
+      set.clip(set.clipAt(3, 2))->mode = tp::session::LaunchMode::Repeat;     // held: it re-triggers itself
+      set.clip(set.clipAt(3, 2))->quantize = tp::session::Quantize::Quarter;
+      tp::ui::Ui ui(host, set, dir.string());
+      ui.perform().anchorClock(48000, 120.0);
+      frame(ui);
+      check(ui.runningScene() == -1, "pads: nothing runs at first");
+      click(ui, ui.cellBox(0, 0));
+      click(ui, ui.cellBox(1, 0));
+      click(ui, ui.cellBox(2, 0));
+      run(ui, 2);
+      check(ui.padMarks(0, 0).playing && !ui.padMarks(0, 0).queued && !ui.padMarks(0, 0).ending && !ui.padMarks(0, 0).block.valid,
+            "pads: a playing pad has no block");
+      check(ui.perform().playingClip(2) >= 0 && !ui.padMarks(2, 0).playing && ui.padMarks(2, 0).about.valid,
+            "pads: a clip with no sound never looks like playing, and says so");
+
+      run(ui, 48);   // beat 1
+      click(ui, ui.cellBox(0, 1));
+      check(ui.padMarks(0, 1).queued && ui.padMarks(0, 1).block.valid && ui.padMarks(0, 1).beats == 3,
+            "pads: queued at one bar, three beats left on the press (" + std::to_string(ui.padMarks(0, 1).beats) + ")");
+      check(ui.padMarks(0, 0).ending && !ui.padMarks(0, 0).queued && ui.padMarks(0, 0).beats == 3,
+            "pads: and the one that plays on that track is ending");
+      check(ui.padMarks(1, 0).playing && !ui.padMarks(1, 0).ending, "pads: the other track is not");
+      down(ui, ui.cellBox(0, 1), 1);
+      up(ui, 1);
+      check(ui.padMarks(0, 1).queued && ui.padMarks(0, 1).beats == 3, "pads: the right button picks it and changes nothing");
+
+      ui.perform().setBpm(240.0);
+      frame(ui);
+      check(ui.padMarks(0, 1).beats == 3, "pads: a new tempo does not count the old frame (" + std::to_string(ui.padMarks(0, 1).beats) + ")");
+      run(ui, 1);
+      check(ui.padMarks(0, 1).beats == 3, "pads: and the retimed one says the same beats (" + std::to_string(ui.padMarks(0, 1).beats) + ")");
+      run(ui, 25);   // a beat at 240
+      check(ui.padMarks(0, 1).beats == 2, "pads: which count down at the new tempo (" + std::to_string(ui.padMarks(0, 1).beats) + ")");
+      bool sane = true;
+      for (int i = 0; i < 200 && ui.perform().playingClip(0) != ui.perform().set().clipAt(0, 1); i++) {
+        run(ui, 1);
+        const tp::ui::Ui::PadMarks m = ui.padMarks(0, 1);
+        if (m.queued) sane = sane && m.beats >= 1 && m.beats <= 2;
+      }
+      check(sane && ui.padMarks(0, 1).playing && !ui.padMarks(0, 1).block.valid && !ui.padMarks(0, 0).ending, "pads: never nought, and it lands");
+
+      click(ui, ui.cellBox(0, 1));   // the same clip again: a restart is not a change to a person
+      check(ui.perform().trackQueued(0) && ui.padMarks(0, 1).playing && !ui.padMarks(0, 1).queued && !ui.padMarks(0, 1).ending,
+            "pads: pressed again it just plays");
+      run(ui, 110);
+      click(ui, ui.stopBox(0));
+      frame(ui);   // the stop row is drawn after the pads
+      check(ui.padMarks(0, 1).ending && ui.padMarks(0, 1).beats >= 1, "pads: a queued stop ends it");
+
+      down(ui, ui.cellBox(3, 2));
+      run(ui, 120);
+      check(ui.perform().trackQueued(3) && ui.padMarks(3, 2).playing && !ui.padMarks(3, 2).queued && !ui.padMarks(3, 2).ending,
+            "pads: a held repeat just plays");
+      up(ui);
+      run(ui, 120);
+
+      ui.perform().stop();
+      frame(ui);
+      click(ui, ui.targetBox(Target::Scene, 0, 1));
+      check(ui.padMarks(0, 1).queued && ui.padMarks(0, 1).beats == 0, "pads: with the transport stopped there is no number");
+    }
+
+    {
+      tp::ui::Ui ui(host, make(4), dir.string());
+      ui.perform().anchorClock(48000, 120.0);
+      frame(ui);
+      click(ui, ui.targetBox(Target::Scene, 0, 0));
+      run(ui, 2);
+      check(ui.runningScene() == 0, "scene: the launched row is marked");
+      run(ui, 48);
+      click(ui, ui.targetBox(Target::Scene, 0, 1));
+      check(ui.runningScene() == 0, "scene: a queued one is not yet");
+      run(ui, 100);
+      check(ui.runningScene() == 0, "scene: nor a beat before its line");
+      run(ui, 60);
+      check(ui.runningScene() == 1, "scene: it is when it starts");
+      click(ui, ui.cellBox(0, 2));
+      run(ui, 220);
+      check(ui.runningScene() == 1, "scene: and stays while one track plays its clip");
+      for (int t = 1; t < 4; t++) click(ui, ui.stopBox(t));
+      run(ui, 220);
+      check(ui.runningScene() == -1, "scene: cleared when its clips have stopped");
+      for (int t = 1; t < 4; t++) click(ui, ui.cellBox(t, 2));
+      run(ui, 220);
+      check(ui.runningScene() == 2, "scene: a row pressed pad by pad runs too");
+
+      const Box row = ui.targetBox(Target::Scene, 0, 0);
+      ui.finger(1, tp::ui::Ui::Touch::Down, mid(row).x, mid(row).y);
+      ui.finger(1, tp::ui::Ui::Touch::Up, 0, 0);
+      run(ui, 220);
+      check(ui.runningScene() == 0, "scene: launched by a second finger");
+      ui.learnControl({Target::Scene, 0, 1});
+      frame(ui);
+      ui.midiMessage({0x90, 60, 100});
+      ui.setMapping(false);
+      ui.midiMessage({0x90, 60, 100});
+      run(ui, 220);
+      check(ui.runningScene() == 1, "scene: and by a controller");
+
+      std::string why;
+      check(ui.resizeGrid(4, 6, &why), "scene: rows are added " + why);
+      frame(ui);
+      check(ui.runningScene() == 1, "scene: and the mark stays on its row");
+      ui.edit([](tp::session::Set* s, std::string*) {
+        for (int t = 0; t < 4; t++) s->setCell(t, 1, tp::session::Cell());
+        return true;
+      }, "test");
+      frame(ui);
+      check(ui.runningScene() == -1, "scene: a row that was emptied is not marked");
+      click(ui, ui.targetBox(Target::Scene, 0, 2));
+      run(ui, 2);
+      click(ui, ui.stopBox(0));   // ... and one asked for but stopped before its line is forgotten
+      for (int t = 1; t < 4; t++) click(ui, ui.stopBox(t));
+      run(ui, 220);
+      run(ui, 20);
+      click(ui, ui.cellBox(0, 2));
+      run(ui, 220);
+      check(ui.runningScene() == -1, "scene: a launch that was called off does not mark its row later");
+    }
+
+    // A lift that calls nothing off changes nothing, also in the moment before the audio thread has taken it.
+    {
+      using Touch = tp::ui::Ui::Touch;
+      tp::ui::Ui ui(host, make(4), dir.string());
+      ui.perform().anchorClock(48000, 120.0);
+      frame(ui);
+      ui.perform().press(0, 0);
+      run(ui, 50);   // beat 1
+      const auto still = [&](const std::string& what) {
+        const tp::ui::Ui::PadMarks next = ui.padMarks(0, 1), old = ui.padMarks(0, 0);
+        check(next.queued && next.beats == 3 && old.ending && old.beats == 3, "pads: " + what + " leaves it queued and the old one ending");
+      };
+      const Box pad = ui.cellBox(0, 1);
+      ui.finger(1, Touch::Down, mid(pad).x, mid(pad).y);
+      run(ui, 1);
+      ui.finger(1, Touch::Up, 0, 0);
+      frame(ui);
+      still("a finger lifted");
+      ui.learnControl({Target::Pad, 0, 1});
+      frame(ui);
+      ui.midiMessage({0x90, 60, 100});
+      ui.setMapping(false);
+      ui.midiMessage({0x90, 60, 100});
+      run(ui, 1);
+      ui.midiMessage({0x80, 60, 0});
+      frame(ui);
+      still("a note let go");
+
+      run(ui, 200);
+      ui.perform().press(0, 2);
+      run(ui, 220);
+      const Box held = ui.cellBox(0, 2), row = ui.targetBox(Target::Scene, 0, 2);
+      ui.finger(1, Touch::Down, mid(held).x, mid(held).y);
+      run(ui, 220);
+      ui.finger(2, Touch::Down, mid(row).x, mid(row).y);
+      ui.finger(1, Touch::Up, 0, 0);
+      frame(ui);
+      check(ui.perform().playingClip(0) == ui.perform().set().clipAt(0, 2) && ui.runningScene() != 2,
+            "scene: a finger lifted off its playing pad does not mark the row early");
+      ui.finger(2, Touch::Up, 0, 0);
+      run(ui, 220);
+      check(ui.runningScene() == 2, "scene: which is marked when it starts");
+    }
+
+    // The block, the words and a controller's tag keep off one another at the three sizes.
+    for (const ImVec2& size : {ImVec2(1280, 800), ImVec2(843, 543), ImVec2(475, 694)})
+      for (int n : {4, 8}) {
+        in.DisplaySize = size;
+        in.AddMousePosEvent(-1.0f, -1.0f);
+        const std::string at = "pads " + std::to_string((int)size.x) + ", " + std::to_string(n) + ": ";
+        tp::ui::Ui ui(host, make(n), dir.string());
+        ui.perform().anchorClock(48000, 120.0);
+        frame(ui);
+        ui.perform().launchScene(0);
+        run(ui, 2);
+        ui.perform().press(0, 1);
+        ui.perform().stopTrack(1);
+        frame(ui);
+        for (int t = 0; t < 2; t++)
+          for (int s = 0; s < 2; s++) {
+            ui.learnControl({Target::Pad, t, s});
+            frame(ui);
+            ui.midiMessage({0x99, (uint8_t)(36 + s * 4 + t), 100});
+          }
+        frame(ui);
+        const auto over = [](const Box& a, const Box& b) {
+          return a.valid && b.valid && a.min.x < b.max.x - 0.5f && b.min.x < a.max.x - 0.5f && a.min.y < b.max.y - 0.5f && b.min.y < a.max.y - 0.5f;
+        };
+        const auto within = [](const Box& a, const Box& b) {
+          return !a.valid || (a.min.x >= b.min.x - 0.5f && a.min.y >= b.min.y - 0.5f && a.max.x <= b.max.x + 0.5f && a.max.y <= b.max.y + 0.5f);
+        };
+        bool fine = true;
+        for (int t = 0; t < n; t++)
+          for (int s = 0; s < n; s++) {
+            const Box cell = ui.cellBox(t, s);
+            if (!cell.valid) continue;
+            const tp::ui::Ui::PadMarks m = ui.padMarks(t, s);
+            const Box window{true, ImVec2(0, 0), size};
+            fine = fine && within(cell, window) && within(m.block, cell) && within(m.name, cell) && within(m.about, cell) && within(m.tag, cell) &&
+                   !over(m.block, m.name) && !over(m.block, m.about) && !over(m.tag, m.name) && !over(m.tag, m.block) && !over(m.name, m.about);
+          }
+        check(ui.padMarks(0, 1).block.valid && ui.padMarks(0, 0).block.valid && ui.padMarks(1, 0).block.valid && ui.padMarks(0, 0).tag.valid &&
+                  ui.padMarks(0, 0).tag.min.y == ui.cellBox(0, 0).min.y && ui.padMarks(0, 0).tag.min.x > ui.cellBox(0, 0).min.x,
+              at + "blocks on the queued and ending pads, the tag in the top corner");
+        check(fine, at + "nothing on anything, nothing out of its pad");
+      }
+
+    in.DisplaySize = was;
+    fs::remove_all(dir, ec);
+  }
+
   tp::ui::shutdown();
 
   std::printf("%s\n", failures == 0 ? "PASS" : "FAIL");

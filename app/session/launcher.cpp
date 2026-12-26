@@ -247,6 +247,17 @@ const Launcher::Press* Launcher::newestPress(int track) const {
       if (set_.cell(track, p.scene).kind == CellKind::Empty) continue;
     } else if (p.track != track) {
       continue;
+    } else if (p.kind == Press::Kind::Release && p.clip >= 0) {
+      // A lift only calls off a gate or a repeat, and only the one that is queued at that point. Any other says nothing.
+      const Clip* clip = set_.clip(p.clip);
+      if (clip && clip->mode != LaunchMode::Gate && clip->mode != LaunchMode::Repeat) continue;
+      int due = view_[track].queuedClip.load(std::memory_order_acquire);
+      if (found) {
+        due = -1;
+        if (found->kind == Press::Kind::Launch && !found->stopIntent) due = found->clip;
+        if (found->kind == Press::Kind::Scene && set_.cell(track, found->scene).kind == CellKind::Clip) due = set_.cell(track, found->scene).clip;
+      }
+      if (due != p.clip) continue;
     }
     found = &p;
   }

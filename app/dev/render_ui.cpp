@@ -2,7 +2,7 @@
 // layout and the text can be looked at on a machine with no display (CI, a Linux box, the agent that wrote it).
 //
 //   thunder_perform_shot --out shot.ppm [--playing] [--seconds N] [--set FILE.tpset] [--stems SONG [--groups]]
-//                        [--home DIR --grid TRACKS SCENES]
+//                        [--home DIR --grid TRACKS SCENES] [--queue]
 //
 // `--set` opens a .tpset instead of the starter set; its folder is what the set's stored audio paths are relative to.
 //
@@ -194,6 +194,7 @@ int main(int argc, char** argv) {
   std::string import;
   std::string stems;     // a song put on the first pad with eight groups, on the STEMS page; nothing is rendered
   bool groups = false;   // ... and its group editor
+  bool queue = false;    // the pads' states: with --playing, a queued, two ending and a silent one; a band gone and a mute
   double seconds = 0.6;
   int width = 1280, height = 800;
   int gridTracks = 0, gridScenes = 0;   // the mockups' set in place of the one that is open
@@ -213,6 +214,7 @@ int main(int argc, char** argv) {
     else if (a == "--warp" && i + 1 < argc) zoom = std::atof(argv[++i]);   // with --import: warped, and the wave this much closer
     else if (a == "--stems" && i + 1 < argc) stems = argv[++i];
     else if (a == "--groups") groups = true;
+    else if (a == "--queue") queue = true;
     else if (a == "--grid" && i + 2 < argc) { gridTracks = std::atoi(argv[++i]); gridScenes = std::atoi(argv[++i]); }
     else if (a == "--import" && i + 1 < argc) import = argv[++i];   // into the second scene's first pad, with EDIT on
     else if (a == "--seconds" && i + 1 < argc) seconds = std::atof(argv[++i]);
@@ -281,6 +283,14 @@ int main(int argc, char** argv) {
     ui.setMixPage(4);
     if (groups) ui.openGroups(ui.perform().set().clipAt(0, 0));
   }
+  if (queue) {
+    ui.edit([](tp::session::Set* s, std::string*) {
+      if (tp::session::Clip* clip = s->inGrid(2, 1) ? s->clip(s->clipAt(2, 1)) : nullptr) clip->audio.clear();
+      return true;
+    }, "shot");
+    ui.perform().mixer().setEq(2, 0, 0);
+    ui.perform().mixer().setMute(1, true);
+  }
   ui.setCueing(cue);
   ui.start();
   if (midi) {
@@ -311,7 +321,13 @@ int main(int argc, char** argv) {
   }
 
   const auto deadline = std::chrono::steady_clock::now() + std::chrono::duration<double>(seconds);
+  bool queued = false;
   while (std::chrono::steady_clock::now() < deadline) {
+    if (queue && !queued && std::chrono::steady_clock::now() > deadline - std::chrono::milliseconds(300)) {
+      ui.perform().press(0, 2);    // the next scene's pad: queued, and the one that plays is ending
+      ui.perform().stopTrack(3);   // ... and a stop that is due
+      queued = true;
+    }
     if (zoom > 0.0 && !asked && !ui.detecting()) ui.setWarp(asked = true);   // once the import has been listened to
     io.DeltaTime = 1.0f / 60.0f;
     ImGui::NewFrame();
