@@ -296,6 +296,26 @@ bool cellButton(const char* id, const char* label, const char* value, const ImVe
   return pressed;
 }
 
+// A page button: what is shown, and a drawn mark for the way to the next (the atlas is Latin text only). `brief` when
+// `text` does not fit; where even that does not, the mark goes under it.
+bool pageCell(const char* id, const char* text, const char* brief, bool down, const ImVec2& at, const ImVec2& size) {
+  const bool pressed = cellButton(id, nullptr, "", at, size);
+  ImDrawList* dl = ImGui::GetWindowDrawList();
+  float fs = tiny();
+  const float mark = S(8), gap = S(3), room = size.x - S(4);
+  const auto wide = [&](const char* s) { return gBold->CalcTextSizeA(fs, FLT_MAX, 0.0f, s).x; };
+  if (wide(text) + gap + mark > room) text = brief;
+  const bool under = wide(text) + gap + mark > room;
+  if (wide(text) > size.x - S(2)) fs *= (size.x - S(2)) / wide(text);
+  const float w = wide(text), x = at.x + (size.x - (under ? w : w + gap + mark)) * 0.5f;
+  dl->AddText(gBold, fs, ImVec2(x, at.y + (under ? S(2) : (size.y - fs) * 0.5f)), fade(kInk), text);
+  const ImVec2 c(under ? at.x + size.x * 0.5f : x + w + gap + mark * 0.5f, under ? at.y + size.y - S(5) : at.y + size.y * 0.5f);
+  const float r = under ? S(3) : S(4);
+  if (down) dl->AddTriangleFilled(ImVec2(c.x - r, c.y - r * 0.6f), ImVec2(c.x + r, c.y - r * 0.6f), ImVec2(c.x, c.y + r * 0.8f), fade(kInk));
+  else dl->AddTriangleFilled(ImVec2(c.x - r * 0.6f, c.y - r), ImVec2(c.x - r * 0.6f, c.y + r), ImVec2(c.x + r * 0.8f, c.y), fade(kInk));
+  return pressed;
+}
+
 // A widget at a place and of a height: ImGui takes a height from the padding.
 void slot(const ImVec2& at, const ImVec2& size) {
   ImGui::SetCursorScreenPos(at);
@@ -1544,6 +1564,15 @@ void Ui::noteCounts() {
   }
 }
 
+// STOP ALL: each track with a clip playing or coming gets the press its own STOP would. The clock runs on.
+void Ui::stopAll() {
+  for (int t = 0; t < perform_.set().trackCount(); t++) {
+    // (coming first: a launch that lands between the two looks is published as playing before it leaves the queue)
+    if (perform_.queuedClip(t) < 0 && perform_.playingClip(t) < 0) continue;
+    if (perform_.stopTrack(t) < 0) return note("STOP ALL: the stop was refused");   // a full queue refuses the rest too
+  }
+}
+
 void Ui::launchScene(int scene) {
   if (scene < 0 || scene >= perform_.set().sceneCount()) return;
   perform_.launchScene(scene);
@@ -1661,6 +1690,7 @@ void Ui::frame() {
   barCells_.clear();
   padMarks_.clear();
   editBox_ = outBox_ = masterBox_ = setBox_ = Box();
+  stopAllBox_ = trackPageBox_ = scenePageBox_ = Box();
 
   // The group editor takes the whole window.
   groupsBox_ = Box();
@@ -1855,7 +1885,7 @@ void Ui::topBar(const ImVec2& origin, float width, float height, bool mapping) {
       at = next;
     }
   };
-  if (desk) row({58, 76, 38, 76, 38, 54, 50, 50, 80, -9, 226, 86, -15, 80, 80, 79}, x, y);
+  if (desk) row({58, 76, 38, 76, 38, 54, 50, 50, 80, -9, 146, 86, -15, 80, 80, 80, 79}, x, y);
   else if (wide) row({48, 62, 40, 62, 40, 48, 48, 48, 70, 143, 68, 68, 74}, x, y);
   else {
     row({62, 74, 48, 76, 48, 55, 44, 44}, x, y);
@@ -1974,6 +2004,16 @@ void Ui::topBar(const ImVec2& origin, float width, float height, bool mapping) {
   }
   ImGui::EndDisabled();
 
+  const auto editCell = [&] {
+    next();
+    ImGui::BeginDisabled(mapping);
+    if (cellButton("##edit", nullptr, "EDIT", at, size, editing_)) toggleEdit();
+    editBox_ = rectOf(ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
+    tip("press a pad to change it, without playing it");
+    ImGui::EndDisabled();
+  };
+  if (desk) editCell();
+
   // CUE and MIDI: what a press on the grid is for. On ink when they are on, since everything then behaves otherwise.
   next();
   ImGui::BeginDisabled(mapping);
@@ -1985,14 +2025,7 @@ void Ui::topBar(const ImVec2& origin, float width, float height, bool mapping) {
   if (cellButton("##midi", nullptr, "MIDI", at, size, mapping_, kGreen, kInverse)) setMapping(!mapping_);
   tip("give the controls to a MIDI controller");
   midiBox_ = rectOf(ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
-  if (!desk) {
-    next();
-    ImGui::BeginDisabled(mapping);
-    if (cellButton("##edit", nullptr, "EDIT", at, size, editing_)) toggleEdit();
-    editBox_ = rectOf(ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
-    tip("press a pad to change it, without playing it");
-    ImGui::EndDisabled();
-  }
+  if (!desk) editCell();
 }
 
 void Ui::toggleEdit() {
@@ -2068,12 +2101,28 @@ void Ui::gridAndMixer(const ImVec2& origin, float width, float mixY, float mixRo
   sceneX_ = origin.x;
   sceneW_ = sceneW;
 
-  // The corner: the page of tracks, when there is more than one.
-  if (shownTracks_ < tracks) {
+  // The corner: the page of scenes and the page of tracks, when there is more than one. With both they have half each.
+  const bool scenePages = shownScenes_ < scenes, trackPages = shownTracks_ < tracks;
+  const float half = std::floor(sceneW * 0.5f);
+  if (scenePages) {
+    char page[32], brief[24];
+    std::snprintf(brief, sizeof brief, "%d-%d", firstScene_ + 1, firstScene_ + shownScenes_);
+    std::snprintf(page, sizeof page, "SCENE %s", brief);
+    if (pageCell("##scenes", page, brief, true, origin, ImVec2(trackPages ? half : sceneW, headerH)))
+      firstScene_ = firstScene_ + shownScenes_ >= scenes ? 0 : std::min(firstScene_ + shownScenes_, scenes - shownScenes_);
+    scenePageBox_ = rectOf(ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
+    tip("the next scenes");
+    if (io.MouseWheel != 0.0f && rectOf(ImVec2(origin.x, gridY_), ImVec2(origin.x + width, stopY_)).contains(io.MousePos))
+      firstScene_ -= io.MouseWheel > 0.0f ? 1 : -1;   // the wheel's way: down shows what is further down
+    firstScene_ = std::min(std::max(0, firstScene_), scenes - shownScenes_);
+  }
+  if (trackPages) {
     char page[24];
-    std::snprintf(page, sizeof page, "%d-%d >", firstTrack_ + 1, firstTrack_ + shownTracks_);
-    if (cellButton("##tracks", nullptr, page, origin, ImVec2(sceneW, headerH)))
+    std::snprintf(page, sizeof page, "%d-%d", firstTrack_ + 1, firstTrack_ + shownTracks_);
+    const float x = scenePages ? half - S(1) : 0.0f;
+    if (pageCell("##tracks", page, page, false, ImVec2(origin.x + x, origin.y), ImVec2(sceneW - x, headerH)))
       firstTrack_ = firstTrack_ + shownTracks_ >= tracks ? 0 : std::min(firstTrack_ + shownTracks_, tracks - shownTracks_);
+    trackPageBox_ = rectOf(ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
     tip("the next tracks");
   }
   // Track heads: the name on ink. A muted one is struck off it, a soloed one is green: what is heard shows from afar.
@@ -2284,24 +2333,22 @@ void Ui::gridAndMixer(const ImVec2& origin, float width, float mixY, float mixRo
     }
   }
 
-  // The corner under the scenes: the page of scenes, when there is more than one. On a desk EDIT is here too: it turns the
-  // pads into a way to choose one, without launching it. A phone has it in the bar.
-  const bool pages = shownScenes_ < scenes, desk = width > S(1060);
-  const float editW = !desk ? 0.0f : pages ? (sceneW - gap) * 0.6f : sceneW;
-  const float pageX = desk ? editW + gap : 0.0f;
-  if (desk) {
-    if (cellButton("##edit", nullptr, "EDIT", ImVec2(origin.x, stopY_), ImVec2(editW, stopH), editing_)) toggleEdit();
-    editBox_ = rectOf(ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
-    tip("press a pad to change it, without playing it");
-  }
-  if (pages) {
-    if (cellButton("##scenes", nullptr, "", ImVec2(origin.x + pageX, stopY_), ImVec2(sceneW - pageX, stopH)))
-      firstScene_ = lastScene >= scenes ? 0 : std::min(lastScene, scenes - shownScenes_);
-    tip("the next scenes");
-    const ImVec2 c((ImGui::GetItemRectMin().x + ImGui::GetItemRectMax().x) * 0.5f, stopY_ + stopH * 0.5f);
-    dl->AddTriangleFilled(ImVec2(c.x - S(5), c.y - S(3)), ImVec2(c.x + S(5), c.y - S(3)), ImVec2(c.x, c.y + S(4)), kInk);
-    if (io.MouseWheel != 0.0f && rectOf(ImVec2(origin.x, gridY_), ImVec2(origin.x + width, stopY_)).contains(io.MousePos))
-      firstScene_ -= io.MouseWheel > 0.0f ? 1 : -1;   // the wheel's way: down shows what is further down
+  // STOP ALL, under the scenes in the stop row: "ALL" where the column has no room for both words.
+  {
+    const ImVec2 p(origin.x, stopY_), q(p.x + sceneW, p.y + stopH);
+    ImGui::SetCursorScreenPos(p);
+    if (ImGui::InvisibleButton("##stopall", ImVec2(sceneW, stopH))) stopAll();
+    stopAllBox_ = rectOf(p, q);
+    dl->AddRectFilled(p, q, ImGui::IsItemActive() ? kDim : ImGui::IsItemHovered() && !gDisplay.touch ? kPanel : kPanel2);
+    dl->AddRect(p, q, kInk, 0.0f, 0, S(1));
+    tip("stop every track at its line; the clock runs on");
+    const float side = S(8), space = S(6);
+    const char* words = "STOP ALL";
+    float w = gBold->CalcTextSizeA(smallSize, FLT_MAX, 0.0f, words).x;
+    if (side + space + w > sceneW - S(4)) w = gBold->CalcTextSizeA(smallSize, FLT_MAX, 0.0f, words = "ALL").x;
+    const float x = p.x + (sceneW - side - space - w) * 0.5f, cy = p.y + (stopH - side) * 0.5f;
+    dl->AddRectFilled(ImVec2(x, cy), ImVec2(x + side, cy + side), kInk);
+    dl->AddText(gBold, smallSize, ImVec2(x + side + space, p.y + (stopH - smallSize) * 0.5f), kInk, words);
   }
 
   // The stop row: one per track, under its column.
@@ -3232,6 +3279,7 @@ void Ui::finger(int id, Touch what, float x, float y) {
     f->from = (float)std::min(perform_.mixer().masterVolume(), session::MixerState::kUnityVolume);
     return;
   }
+  if (stopAllBox_.contains(at)) return stopAll();   // with EDIT on too, as the mouse does
   if (editing_) return;
   const session::Set& set = perform_.set();
   f->id = id;   // held even over nothing, so its Up finds it
@@ -3576,6 +3624,9 @@ void Ui::actButton(const MidiBinding& b, bool down) {
       applyRepeats();
       return;
     }
+    case MidiTarget::StopAll:
+      if (down) stopAll();
+      return;
     case MidiTarget::Play:
       if (!down) return;
       if (perform_.playing()) stopGrid();
@@ -3602,6 +3653,7 @@ Ui::Box Ui::targetBox(MidiTarget target, int track, int index) const {
       return rectOf(ImVec2(sceneX_, top), ImVec2(sceneX_ + sceneW_, top + padH_));
     }
     case MidiTarget::Stop: return stopBox(track);
+    case MidiTarget::StopAll: return stopAllBox_;
     case MidiTarget::Repeat: {
       const Box all = mixBox(track, MixControl::Repeat);
       if (!all.valid || index < 0 || index > 3) return Box();
@@ -3795,7 +3847,7 @@ void Ui::controlMenu() {
 std::string Ui::targetText(const MidiBinding& b) const {
   static const char* const kNames[(int)MidiTarget::Count] = {
       "PAD", "SCENE", "STOP", "VOLUME", "PAN", "MUTE", "SOLO", "LOW", "MID", "HIGH", "FILTER", "DELAY", "REVERB", "REPEAT",
-      "CROSSFADER", "PLAY / STOP", "TAP", "SLOWER", "FASTER", "CUE", "STEM LEVEL", "STEM LOW CUT", "STEM HIGH CUT", "MASTER"};
+      "CROSSFADER", "PLAY / STOP", "TAP", "SLOWER", "FASTER", "CUE", "STEM LEVEL", "STEM LOW CUT", "STEM HIGH CUT", "MASTER", "STOP ALL"};
   const session::Set& set = perform_.set();
   std::string text = kNames[(int)b.target];
   if (b.target == MidiTarget::Repeat) text += std::string(" ") + kRepeatNames[b.index];

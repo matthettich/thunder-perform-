@@ -252,9 +252,13 @@ class Ui {
   void setCueing(bool on);
   Box cueBox() const { return cueBox_; }
   Box cueOutBox(int which) const { return which >= 0 && which < 3 ? cueOutBox_[which] : Box(); }   // off, split, 3 / 4
-  Box editBox() const { return editBox_; }   // EDIT: in the bar, on a desk in the grid's corner
+  Box editBox() const { return editBox_; }   // EDIT, in the bar
+  Box stopAllBox() const { return stopAllBox_; }   // STOP ALL, under the scenes (decision 66)
+  // The grid's corner: the next scenes, the next tracks. Each is there only with more than one page.
+  Box scenePageBox() const { return scenePageBox_; }
+  Box trackPageBox() const { return trackPageBox_; }
   // The bar's cells as they were drawn, left to right and top to bottom: play, BAR, BPM -, BPM, BPM +, TAP, the nudges,
-  // LAUNCH, OUT; then MASTER, SET, CUE, MIDI on a desk and CUE, MIDI, EDIT on a phone (decision 64).
+  // LAUNCH, OUT; then MASTER, SET, EDIT, CUE, MIDI on a desk and CUE, MIDI, EDIT on a phone (decisions 64, 66).
   const std::vector<Box>& barCells() const { return barCells_; }
   Box outBox() const { return outBox_; }         // the bar's OUT meter
   Box masterBox() const { return masterBox_; }   // MASTER: in the bar on a desk, else in the SET panel
@@ -354,6 +358,8 @@ class Ui {
   int askedScene_ = -1, runScene_ = -1, markedScene_ = -1;
   int64_t askedDead_ = -1;   // since when nothing of the asked row is queued or playing
   void launchScene(int scene);
+  void stopAll();
+  Box stopAllBox_, scenePageBox_, trackPageBox_;
   void noteScene();
   Box mixBox_[(int)MixControl::Page + 1][session::kMaxTracks];
 

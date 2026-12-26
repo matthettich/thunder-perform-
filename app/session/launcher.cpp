@@ -354,9 +354,9 @@ void Launcher::release(int track, const TimePoint& now, int clip) {
 void Launcher::drain(uint32_t tail, const TimePoint& blockStart, double ahead) {
   uint32_t head = head_.load(std::memory_order_relaxed);
   while (head != tail) {
-    // Copied out first, then the slot is handed back: the UI may reuse it as soon as head moves past it.
+    // The slots are handed back by advance(), once what became of them is published: the UI must find a press in the one
+    // place or the other, never in neither.
     Press p = press_[head & (uint32_t)(kQueueCapacity - 1)];
-    head_.store(head + 1, std::memory_order_release);
     head++;
     // A press measured against a grid that is gone (the transport restarted, or seeked back, after it) is not carried into
     // the new one. A press may honestly be AHEAD of the block, though: the audio callback reads the clock, moves it on by
@@ -556,6 +556,7 @@ int Launcher::advance(const TimePoint& blockStart, int frames) {
     for (Playing& p : playing_) p = Playing();
     for (Roll& r : roll_) r = Roll();
     publish();
+    head_.store(tail, std::memory_order_release);
     return eventCount_;
   }
 
@@ -785,6 +786,7 @@ int Launcher::advance(const TimePoint& blockStart, int frames) {
     return eventOrder(a.kind) < eventOrder(b.kind);
   });
   publish();
+  head_.store(tail, std::memory_order_release);
   return eventCount_;
 }
 

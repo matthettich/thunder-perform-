@@ -48,3 +48,93 @@ because neither changes a slot's kind. This app avoids it by handing the filler 
 
 **I recommend 2a and 2b together,** since 2a alone fixes nothing anyone hears. It needs one test: a 20-slot kit with slot 09 set
 to One-shot and slot 02 to Held, with the setting on and off.
+
+# 3. A level per track: the engine already has it
+
+25 Dec 2026, engine `6e4c0ec`. Read, not built or run. Line numbers may move (the app is being edited). `live` = `native/core/src/live/live_host.cpp`; `live.h` = `native/core/include/thunder/live.h`.
+
+## 3.1 What is missing
+
+**What is heard / seen.** One OUT meter for everything. No way to see which track is playing.
+
+**Cause.** Not the engine. The live host reports levels with or without a song (`live:1978`, `2731`, `2386`: no song test).
+The launcher never asks: it creates the engine without `THUNDER_LIVE_F_METERS` (`app/perform/live_pads.cpp:134`) and never
+calls `thunder_live_poll`.
+
+Two reports exist, and they measure different things:
+
+| | `FXLVL` (`live.h:909`) | `METERS` (`thunder_live_meters_want`) |
+|---|---|---|
+| Point | out of each effect slot: after EQ, filter, delay, reverb; **before** fader, mute, crossfader, pan | after all of them and pan (`mix.cpp:420-424`, `310`) |
+| Channels | stereo, the larger of L and R, capped at 8 | mono (L+R)/2: a hard-panned sound reads 6 dB low |
+| Coverage | every sample; about 31 records a second per track at 48 kHz | the last 512 samples, at most 30 a second: about 1/3 of the audio |
+
+(`mix.h:175` says the `METERS` point is "before its fader". The code at `mix.cpp:424` applies the fader first.)
+
+## 3.2 Proposal: no engine change, use `FXLVL` slot 7
+
+**Measure the peak before the fader, after the EQ.** A performer can then see a track playing while its fader is down, muted
+or crossfaded away, and bring it in. Every launcher track already has eight slots, the last being `lverb` (`live_pads.cpp:166`),
+so `lvl[7]` is the track's chain output. Short drum hits are not missed.
+
+- **In `open()`** (`live_pads.cpp:134-177`): add the `F_METERS` flag; before `setPadRender`, call `thunder_live_meters_set` once
+  with `kinds = THUNDER_LIVE_MK_FXLVL`, `fx_tracks = 0xffffffff`, `rate_hz = 0`. It must be here: it uses the command ring,
+  whose one producer is the audio thread once rendering starts. If it fails, there are no track meters and nothing else changes.
+- **On the UI thread** (`EnginePads::collect`, `live_pads.cpp:569`): `thunder_live_poll` until it returns 0; for each `FXLVL`
+  record keep the largest `lvl[7]` per track. Expose `float takeTrackPeak(int track)`, like `HostCore::takePeak`.
+- **No lock, nothing new on the audio side of the app.** The engine's own single-producer event ring crosses the threads.
+- **Poll every UI turn.** At 32 sounding tracks it is about 1,000 records a second into a ring of 1,024. After a gap over
+  0.25 s (app in the background), drain and throw away: a full ring keeps the oldest and drops the newest.
+
+**Cost per block (128 frames), estimated, not measured.** The engine takes a peak after each of 8 slots: at most
+32 x 8 x 256 = 65,536 float compares, about 25 million a second at 48 kHz. A track whose effects are asleep does no work and
+posts nothing. The records are 56 bytes. Measure on the phone before merging.
+
+## 3.3 Why Thunder Plus and its apps cannot change
+
+- No engine file changes, so no golden can move. The submodule pin stays.
+- In the launcher the watch only reads samples: `lvl_` is used to take peaks and time the post (`fx/fxhost.cpp:507, 525, 599`).
+- The engine's `tests/test_live_meters2.cpp` states that audio is bit-equal with and without watching (its header; not run here).
+
+## 3.4 Alternatives
+
+- **`METERS`, no engine change.** One record for all tracks, so less traffic. But it is after the fader, mono and gappy.
+- **No engine meters at all.** The launcher cannot measure it: it gets only the stereo sum. The most it could do is read the
+  file's waveform at the playhead times the fader, which ignores EQ, filter, delay and reverb tails. Not recommended.
+- **A new engine call, only if 3.2 costs too much on the phone:** `int thunder_live_track_peaks(thunder_live*, float out[32])`
+  plus a switch `thunder_live_track_peaks_want(thunder_live*, int on)`, off by default. One stereo peak per track taken just
+  before the fader in `Mixer::track` (a new tap, in the render path, read only), kept as relaxed atomics (max; the reader
+  exchanges with 0). About 32 x 256 = 8,192 compares a block, no ring. It needs an engine PR, goldens and Matt's yes.
+
+A fader-following level needs neither: the UI can multiply the pre-fader peak by `MixerState::trackGain(t)` (pan aside).
+
+## 3.5 The launcher's side
+
+- **Hold and decay**, as OUT does (`ui.cpp:1516-1519`): level = max(new, level x exp(-5 dt)); hold falls 0.35 a second.
+  A track that posts nothing decays to zero by itself.
+- **Drawing:** a bar about 3 points high inside the bottom of the VOL trough, after `drawFader` (`ui.cpp:2257`), on OUT's -48 dB
+  scale, pink above the same hot point. Dimmed when the track is not heard (`!audible(t)` or gain 0). No number.
+- **Phone:** draining a few dozen records a frame and drawing 2 small rectangles per visible strip should be negligible
+  (not measured). The only cost worth measuring is the engine's peak scan above.
+
+## 3.6 Tests
+
+- `test_engine_pads`: a clip on track 3 with its fader at 0: peak 3 above zero, others zero; OUT silent.
+- Same, muted and crossfaded out: still above zero. Stop the clip, wait past the tails: no new peaks.
+- Same render with and without the watch: output bit-equal.
+- 32 tracks playing, polled 60 times a second for 10 s: `evt_dropped` does not grow.
+- `test_ui` / `render_ui`: the bar at silence, mid, hot and muted.
+- On Matt's phone: CPU and underruns with 32 tracks, watch on and off (a debug switch, not a user control).
+
+## 3.7 Size and what needs Matt's yes
+
+- **PR 1, the launcher, about 80 lines:** subscribe, drain, `takeTrackPeak`, engine tests.
+- **PR 2, the launcher, about 40 lines:** hold, decay, the bar, UI tests, a line in `DECISIONS.md`.
+- **For Matt to decide:** pre-fader (recommended) or following the fader. Nothing here changes Thunder Plus, so nothing needs
+  his OK for the engine. The new call in 3.4, or fixing the `mix.h:175` comment, would be an engine change to ask about.
+
+## 3.8 Not verified
+
+Nothing was built or run. Unverified: that slot 7 reads the level as described in a real launcher run (from reading
+`runSlot`; slots start "on" and slot switches unset); the CPU figures; that `thunder_live_meters_set` fits in the command ring
+after `open()`'s commits (ring is 256, commits are 32); what the unpolled ring does today beyond reading `LiveHost::post`.

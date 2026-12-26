@@ -23,7 +23,7 @@ constexpr double kKeep = 0.035;     // a fader this near to where its knob left 
 const char* const kTargetNames[(int)MidiTarget::Count] = {
     "pad", "scene", "stop", "volume", "pan", "mute", "solo", "low", "mid", "high", "filter", "delay", "reverb", "repeat",
     "crossfader", "play", "tap", "nudgeDown", "nudgeUp", "cue",
-    "stemLevel", "stemLowCut", "stemHighCut", "master"};
+    "stemLevel", "stemLowCut", "stemHighCut", "master", "stopAll"};
 const char* const kSourceNames[3] = {"note", "cc", "bend"};
 const char* const kModeNames[7] = {"pickup", "jump", "rel1", "rel2", "rel3", "hold", "toggle"};
 
@@ -122,7 +122,8 @@ bool midiTargetIsFader(MidiTarget t) {
 bool midiTargetHasTrack(MidiTarget t) {
   switch (t) {
     case MidiTarget::Scene: case MidiTarget::Crossfader: case MidiTarget::Play: case MidiTarget::Tap:
-    case MidiTarget::NudgeDown: case MidiTarget::NudgeUp: case MidiTarget::Cue: case MidiTarget::Master: return false;
+    case MidiTarget::NudgeDown: case MidiTarget::NudgeUp: case MidiTarget::Cue: case MidiTarget::Master:
+    case MidiTarget::StopAll: return false;
     default: return true;
   }
 }
