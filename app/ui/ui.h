@@ -222,6 +222,15 @@ class Ui {
   Box stemBox(StemSpot which, int index = 0) const;
 
   CellBox cellBox(int track, int scene) const;
+  // What the last frame put on a pad (decision 65). Playing is the pink look, so a clip with no sound never has it. Queued
+  // waits to start, ending plays with a change due; either has a block with the beats left, 0 when no number is known.
+  struct PadMarks {
+    bool playing = false, queued = false, ending = false;
+    int beats = 0;
+    Box block, name, about, tag;   // tag: the controller's, over the pad while controls are mapped
+  };
+  PadMarks padMarks(int track, int scene) const;
+  int runningScene() const { return markedScene_; }   // the row whose button is marked, -1 none
 
   // The mixer band's controls (decision 32). One per track, except the crossfader and its curve, which are the band's
   // own; ask for those with any track. Where each was drawn, so a test can press it with real mouse input.
@@ -332,6 +341,20 @@ class Ui {
   double repeatAt(int track, float x, float y) const;   // the step of the repeat pad under a point (held to its edges)
   void applyRepeats();
   float stopY_ = 0.0f, stopH_ = 0.0f, sceneX_ = 0.0f, sceneW_ = 0.0f;   // the stop row and the scene column
+  std::vector<PadMarks> padMarks_;   // the pads on the page, a row after another
+  PadMarks* marksOf(int track, int scene);
+  // Beats left for each track's queued change, with the frame and the tempo they were counted from.
+  struct Count {
+    int64_t at = -1;
+    double perBeat = 0.0;
+    int beats = 0;
+  } count_[session::kMaxTracks];
+  void noteCounts();
+  // The running scene: the button used last, once it has started.
+  int askedScene_ = -1, runScene_ = -1, markedScene_ = -1;
+  int64_t askedDead_ = -1;   // since when nothing of the asked row is queued or playing
+  void launchScene(int scene);
+  void noteScene();
   Box mixBox_[(int)MixControl::Page + 1][session::kMaxTracks];
 
   // The STEMS page.

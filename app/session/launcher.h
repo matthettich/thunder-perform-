@@ -139,7 +139,8 @@ class Launcher {
   // position is `now - playingOrigin()`. -1 when the track is silent.
   int64_t playingOrigin(int track) const;
   // True when the track has a change waiting: in the queue (a press the audio thread has not drained) or in the
-  // scheduler (queued for a boundary). A release answers "not queued" at once: it cannot be undone.
+  // scheduler (queued for a boundary). The release of a queued gate or repeat answers "not queued" at once: it cannot be
+  // undone. A release that calls nothing off is not counted.
   bool queued(int track) const;
   int queuedClip(int track) const;    // -1 for a queued stop
   int64_t queuedFrame(int track) const;

@@ -21,7 +21,7 @@ frame it was launched on, and the mixer band changes what is heard. **Start from
 
 **The window** was redrawn in Thunder Plus's own cells (decision 48, `GUI-AUDIT.md`), and the set the app opens with has sounds.
 
-**The design plan** (25 Dec) is being built: step 1, the bar, is done (decision 64).
+**The design plan** (25 Dec) is being built: step 1, the bar (decision 64), and step 2, pads and marks (decision 65), are done.
 
 ## What comes next, in order
 

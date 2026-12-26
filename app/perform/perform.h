@@ -349,6 +349,8 @@ class Perform final : private BlockSink {
   int playingClip(int track) const { return launcher_.playingClip(track); }
   bool trackQueued(int track) const { return launcher_.queued(track); }
   int queuedClip(int track) const { return launcher_.queuedClip(track); }
+  // The frame the queued change lands on, as the audio thread last retimed it; -1 when none is known.
+  int64_t queuedFrame(int track) const { return launcher_.queuedFrame(track); }
   // Where the playing clip is, 0 .. 1 of its length, or -1 when the track is silent or the clip has no length.
   double clipProgress(int track) const;
 

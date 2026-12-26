@@ -1130,3 +1130,20 @@ there is no copy in this repository.
   A phone has it in the SET panel.
 - **A controller moves it** as `master`. An older build leaves that binding out of a map. On a phone, while controls are mapped, the OUT meter stands for it,
   since the mapping panel is where the SET panel would be.
+
+## 65. Pads say what is due, and the running row is marked
+
+**Decision.** Step 2 of the design plan.
+
+- **A playing pad keeps its colour band.** A queued one has a thick pink frame and a pink block with the beats until it
+  starts; an ending one (a stop or another clip due on its track) an ink block with the beats left. A held repeat's next
+  turn, or the same clip pressed again, is just playing. A one-shot near its own end is not marked: that frame is not
+  published.
+- **Beats are whole, rounded up, at least 1,** from the frame the audio thread published. After a tempo change the old
+  number stays until the frame is retimed. No number when no frame is known or the transport is stopped; over 99 is 99.
+- **A clip with no sound is hatched, never pink,** also while its track has it.
+- **The running row** is the scene launched last (finger, mouse or controller), from when one of its clips starts until
+  none plays. Without one, a row whose clips all play. One row at most.
+- **Pink is playing and queued.** A stem that is off and an EQ band at zero are hatched; MUTE and MAKE are on ink; the
+  picked control while mapping has a thick green frame.
+- **A pad's controller tag is in its top right corner,** with the name below it.
