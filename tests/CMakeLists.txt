@@ -31,6 +31,11 @@ target_link_libraries(test_ui PRIVATE tp_ui)   # only the UI tests need Dear ImG
 if(WIN32)
   target_link_libraries(test_ui PRIVATE dbghelp)   # where a crash was
 endif()
+if(MSVC)
+  # MSVC's optimised step6() reads a wild address at a check of constants. The address and undefined-behaviour sanitizers
+  # find nothing there on Linux, so it is taken for the optimiser's; the app and its library are built optimised as ever.
+  target_compile_options(test_ui PRIVATE /Od)
+endif()
 tp_test(test_song_ui)     # a Thunder Plus song on a pad, through the window, with a stand-in for the render
 target_link_libraries(test_song_ui PRIVATE tp_ui)
 

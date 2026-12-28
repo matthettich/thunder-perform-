@@ -2158,6 +2158,8 @@ static LONG WINAPI sayCrash(EXCEPTION_POINTERS* info) {
   SymSetOptions(SYMOPT_LOAD_LINES | SYMOPT_UNDNAME);
   SymInitialize(process, nullptr, TRUE);
   std::printf("CRASH %08lx at %p\n", info->ExceptionRecord->ExceptionCode, info->ExceptionRecord->ExceptionAddress);
+  if (info->ExceptionRecord->NumberParameters >= 2)
+    std::printf("CRASH   %s %p\n", info->ExceptionRecord->ExceptionInformation[0] ? "writing" : "reading", (void*)info->ExceptionRecord->ExceptionInformation[1]);
   CONTEXT context = *info->ContextRecord;
   STACKFRAME64 at = {};
   at.AddrPC.Offset = context.Rip, at.AddrFrame.Offset = context.Rbp, at.AddrStack.Offset = context.Rsp;
