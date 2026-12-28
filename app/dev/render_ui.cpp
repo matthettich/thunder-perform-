@@ -205,7 +205,7 @@ int main(int argc, char** argv) {
   std::string stems;     // a song put on the first pad with eight groups, on the STEMS page; nothing is rendered
   bool groups = false;   // ... and its group editor
   bool groupList = false;   // ... with the list of groups open on its first track
-  bool levels = false;   // with --grid and --playing: the tracks' levels, one muted, one faded down and one hot
+  bool levels = false;   // with --grid and --playing: the tracks' levels: hot at +6 dB and at 0 dB, one muted, one faded down
   int speed = 0;         // with --playing, --set-panel and --android: 1 a speed test run to its result, 2 one under way
   bool queue = false;    // the pads' states: with --playing, a queued, two ending and a silent one; a band gone and a mute
   double seconds = 0.6;
@@ -364,9 +364,11 @@ int main(int argc, char** argv) {
   if (levels) {
     ui.edit([](tp::session::Set* s, std::string*) {
       for (int r = 0; r < s->sceneCount(); r++)
-        if (tp::session::Clip* clip = s->inGrid(3, r) ? s->clip(s->clipAt(3, r)) : nullptr) clip->gainDb = 14.0;
+        for (int t : {0, 3})
+          if (tp::session::Clip* clip = s->inGrid(t, r) ? s->clip(s->clipAt(t, r)) : nullptr) clip->gainDb = 24.0;
       return true;
     }, "shot");
+    ui.perform().mixer().setVolume(0, 255);   // +6 dB
     ui.perform().mixer().setMute(1, true);
     ui.perform().mixer().setVolume(2, 120);
   }

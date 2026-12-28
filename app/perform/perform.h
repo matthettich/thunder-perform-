@@ -172,7 +172,8 @@ class EnginePads final : public PadOutput, public PadRender {
   float takeTrackPeak(int track) {
     return track >= 0 && track < session::kMaxTracks ? std::exchange(peaks_[track], 0.0f) : 0.0f;
   }
-  // Throws away what is waiting: it belongs to a set that is gone.
+  // Throws away what is waiting, and what the engine has not posted yet: it belongs to a set that is gone. The audio
+  // thread starts the watch over at its next block, and with it the engine's window of peaks.
   void dropTrackPeaks();
   // Control thread, with the audio running: waits (at most kAdoptWaitMs) until the audio side has adopted the pads a
   // loadPads() published. The engine applies a quantum's commands BEFORE it adopts that quantum's pads, so a pad start
@@ -238,7 +239,7 @@ class EnginePads final : public PadOutput, public PadRender {
   void drainEvents();   // control thread: the engine's one event consumer
   bool sendWatch(thunder_live* L, bool on);   // the ring's producer: open(), then the audio thread
   bool wantLevels_ = true, levels_ = false;
-  std::atomic<bool> watchWanted_{true}, watching_{false};
+  std::atomic<bool> watchWanted_{true}, watching_{false}, rewatch_{false};
   float peaks_[session::kMaxTracks] = {};   // control thread
   std::atomic<bool> snapMixer_{true};   // the next values are set at once and not faded to (a new engine, a new set)
   std::atomic<int64_t> padFrames_[kEnginePads] = {};   // each pad's length in the device's frames: a legato start's end

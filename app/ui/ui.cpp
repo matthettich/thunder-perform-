@@ -404,8 +404,8 @@ void drawLevel(ImDrawList* dl, const Level& v, const ImVec2& a, const ImVec2& b)
   if (hold <= 0.0f) return;   // nothing when nothing sounds
   const float left = a.x + S(1), w = b.x - S(1) - left, bottom = b.y - S(1), top = bottom - S(3), hot = meterPlace(kHot);
   const ImU32 ink = fade(kInk), pink = fade(kPink);
-  if (level > 0.0f) dl->AddRectFilled(ImVec2(left, top), ImVec2(left + w * std::min(hot, level), bottom), ink);
-  if (level > hot) dl->AddRectFilled(ImVec2(left + w * hot, top), ImVec2(left + w * level, bottom), pink);
+  // Over the hot point the whole bar turns: its far end is where the cap of a fader near the top stands.
+  if (level > 0.0f) dl->AddRectFilled(ImVec2(left, top), ImVec2(left + w * level, bottom), level > hot ? pink : ink);
   const float tick = left + std::min(w - S(1), w * hold);
   dl->AddLine(ImVec2(tick, top), ImVec2(tick, bottom), pink, S(2));
   v.drawn->bar.valid = true;
@@ -2424,20 +2424,33 @@ void Ui::tickSpeed(double now) {
 
 // Each track's level (decision 73), kept as it left the effects (the gain is applied where it is drawn): as OUT's, fast up, a slow decay and a slower tick. A track that posts nothing (its
 // effects asleep, the audio stopped) falls to nothing by itself.
+void Ui::followPeak(float peak, float dt, float* level, float* hold, float* still) {
+  // The engine posts about every 32 ms and this runs every frame: a level that fell between two records of a steady sound
+  // would flicker. So it falls only when none has reached it for kHang.
+  constexpr float kHang = 0.045f;
+  if (peak > 0.0f && peak >= *level * 0.97f) {
+    *level = peak;
+    *still = 0.0f;
+  } else {
+    *still += dt;
+    if (*still > kHang) *level *= std::exp(-std::min(dt, *still - kHang) * 5.0f);
+    *level = std::max(*level, peak);
+  }
+  if (*level < 0.001f) *level = 0.0f;
+  *hold = std::max(*level, *hold - dt * 0.35f);
+}
+
 void Ui::meterTracks(double gap, float dt) {
   // After a pause the engine's ring held only the oldest records; out of sight nothing is drawn. Both are taken and
   // thrown away.
   const bool drop = away_ || gap > 0.25;
-  const float decay = std::exp(-dt * 5.0f);
   const int tracks = perform_.set().trackCount();
   for (int t = 0; t < session::kMaxTracks; t++) {
     float peak = perform_.takeTrackPeak(t);
     if (drop) peak = 0.0f;
     float& level = trackLevel_[t];
     float& hold = trackHold_[t];
-    level = std::max(peak, level * decay);
-    if (level < 0.001f) level = 0.0f;
-    hold = std::max(level, hold - dt * 0.35f);
+    followPeak(peak, dt, &level, &hold, &trackStill_[t]);
     if (t >= tracks) level = hold = 0.0f;   // a track that was taken away
   }
 }

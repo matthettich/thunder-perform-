@@ -1367,10 +1367,13 @@ fader.** (The proposal had recommended before it.)
   fall at the meter's own slow rate after the sound had gone.
 - **Threads:** the subscription is sent in `EnginePads::open()`, before the audio thread is the command ring's producer, and
   after that only by the audio thread. The UI thread empties the engine's event ring in `collect()`, also with no window.
-- **The meter:** as OUT: -48 to 0 dB, pink over -3 dB, fast up, a slow decay, a pink tick held a little. 3 points high
-  inside the bottom of VOL, under the value and the cap. No number. None when silent.
+- **The meter:** as OUT: -48 to 0 dB, fast up, a slow decay, a pink tick held a little. Over -3 dB the **whole** bar is
+  pink, not only its end: with VOL near the top the cap stands on the end. The decay waits 45 ms after the last peak that
+  reached the level, or a steady sound would flicker (the engine posts about every 32 ms). 3 points high inside the bottom
+  of VOL, under the value and the cap. No number. None when silent.
 - **After a gap** of over 0.25 s, and with the app out of sight, what was waiting is thrown away. A set swapped in starts
-  with none.
+  with none: the peaks waiting are dropped and the audio thread starts the engine's watch over, so that its unfinished
+  window of the old set is not posted later.
 - **Cost, measured on a Linux build machine (2 cores), not on a phone:** 32 sounding tracks, blocks of 128 at 48 kHz:
   about 0.86 ms a block without the watch and 0.92 ms with it, +62 to +72 us, 7 to 8% of the engine's render and 2.5% of
   the block's 2.67 ms. The test signal was noise, which is hard on a peak scan. If the phone cannot spare it, part 3.4 of

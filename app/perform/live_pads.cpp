@@ -604,6 +604,7 @@ void EnginePads::collect() {
 void EnginePads::dropTrackPeaks() {
   if (live_) drainEvents();
   std::fill(std::begin(peaks_), std::end(peaks_), 0.0f);
+  rewatch_.store(true, std::memory_order_release);
 }
 
 void EnginePads::drainEvents() {
@@ -729,6 +730,11 @@ void EnginePads::renderPads(int64_t blockStart, int frames, float* left, float* 
   if (!L || frames <= 0) return;
   if (stopAll_.exchange(false, std::memory_order_acq_rel)) thunder_live_stop(L, THUNDER_LIVE_NOW);
   sendMixer(L);
+  // Off, and on again below: the engine then forgets the peaks of the window it was in.
+  if (rewatch_.exchange(false, std::memory_order_acq_rel) && watching_.load(std::memory_order_relaxed)) {
+    if (sendWatch(L, false)) watching_.store(false, std::memory_order_release);
+    else rewatch_.store(true, std::memory_order_release);
+  }
   const bool watch = watchWanted_.load(std::memory_order_acquire);
   if (wantLevels_ && watch != watching_.load(std::memory_order_relaxed) && sendWatch(L, watch))
     watching_.store(watch, std::memory_order_release);

@@ -351,6 +351,9 @@ class Ui {
     bool pink = false;
   };
   LevelBar levelBar(int track) const { return track >= 0 && track < session::kMaxTracks ? levelBars_[track] : LevelBar(); }
+  // One frame of a track's level: `peak` is what has come in since the last (0: nothing), `still` the time since one
+  // reached the level. Public so that a test can give it a steady peak at any frame rate.
+  static void followPeak(float peak, float dt, float* level, float* hold, float* still);
   // SPEED TEST in SET (on Android): what the audio costs with the levels on and off, in turn, while the set plays. A
   // second press stops it.
   void toggleSpeedTest();
@@ -858,6 +861,7 @@ class Ui {
   // The same pair for each track (decision 73), and what the last frame drew of them.
   float trackLevel_[session::kMaxTracks] = {};
   float trackHold_[session::kMaxTracks] = {};
+  float trackStill_[session::kMaxTracks] = {};
   LevelBar levelBars_[session::kMaxTracks];
   void meterTracks(double gap, float dt);
   struct Speed {

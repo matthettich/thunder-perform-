@@ -1127,6 +1127,28 @@ void trackLevelsAreHeard() {
               std::memcmp(with.r.data(), without.r.data(), with.r.size() * sizeof(float)) == 0 && with.out(0) > 0.1f && seen > 0.1f && unwatched == 0.0f,
           "levels: the output is bit-equal with and without the watch");
   }
+  // A set swapped in: the peaks the engine has not posted yet go too. `drop` false is what only emptying the ring did.
+  for (const bool drop : {false, true}) {
+    Run a(set, folder);
+    a.launch(3);
+    a.run(9600);
+    tp::perform::PadEvent stop;
+    stop.kind = tp::session::Launcher::EventKind::Stop;
+    stop.track = 3;
+    stop.frame = a.frame;
+    a.pads.padEvent(stop);
+    a.run(1024);
+    a.pads.collect();
+    a.pads.takeTrackPeak(3);
+    if (drop) a.pads.dropTrackPeaks();
+    a.run(9600);
+    check(drop ? a.peak[3] < 0.01f : a.peak[3] > 0.1f,
+          std::string("levels: ") + (drop ? "dropped, no old peak comes after" : "the engine's window still holds an old peak") + " (" + std::to_string(a.peak[3]) + ")");
+    if (!drop) continue;
+    a.launch(3);
+    a.run(9600);
+    check(a.pads.watchingLevels() && std::fabs(a.peak[3] - unity) < 0.01f * unity, "levels: and the watch is on as before");
+  }
   // Switched while it plays (the speed test): the audio side tells the engine at its next block.
   {
     Run a(set, folder), steady(set, folder);

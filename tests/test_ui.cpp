@@ -23,6 +23,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -2961,8 +2962,72 @@ using Mix = tp::ui::Ui::MixControl;
 using phone_tests::click;
 using phone_tests::make;
 
+// What the last frame left on top at a point: the colour of the last triangle drawn over it.
+ImU32 colorAt(float x, float y) {
+  ImU32 seen = 0;
+  const ImDrawData* all = ImGui::GetDrawData();
+  for (int n = 0; n < all->CmdListsCount; n++) {
+    const ImDrawList* dl = all->CmdLists[n];
+    for (const ImDrawCmd& cmd : dl->CmdBuffer) {
+      if (x < cmd.ClipRect.x || y < cmd.ClipRect.y || x >= cmd.ClipRect.z || y >= cmd.ClipRect.w) continue;
+      for (unsigned i = 0; i + 2 < cmd.ElemCount; i += 3) {
+        const ImDrawVert* v[3];
+        for (int k = 0; k < 3; k++) v[k] = &dl->VtxBuffer[(int)(cmd.VtxOffset + dl->IdxBuffer[(int)(cmd.IdxOffset + i) + k])];
+        float side[3];
+        for (int k = 0; k < 3; k++) {
+          const ImVec2 a = v[k]->pos, b = v[(k + 1) % 3]->pos;
+          side[k] = (b.x - a.x) * (y - a.y) - (b.y - a.y) * (x - a.x);
+        }
+        const bool in = (side[0] > 0 && side[1] > 0 && side[2] > 0) || (side[0] < 0 && side[1] < 0 && side[2] < 0);
+        if (in && (v[0]->col >> IM_COL32_A_SHIFT) > 0x80) seen = v[0]->col;
+      }
+    }
+  }
+  return seen;
+}
+
+// The share of the trough's width along the bar's row where pink is what is seen: not under the cap.
+float pinkSeen(const Ui& ui, int t) {
+  const Box b = ui.levelBar(t).bar, v = ui.mixBox(t, Mix::Volume);
+  if (!b.valid) return 0.0f;
+  const float y = std::floor((b.min.y + b.max.y) * 0.5f) + 0.37f;
+  int pink = 0, all = 0;
+  for (float x = v.min.x + 0.43f; x < v.max.x; x += 1.0f, all++) pink += colorAt(x, y) == IM_COL32(0xFF, 0x2D, 0x8A, 0xFF);
+  return (float)pink / (float)all;
+}
+
+// The envelope, given a steady peak every 32 ms at a window's frame rates.
+void envelope() {
+  for (const int fps : {60, 120}) {
+    const float dt = 1.0f / (float)fps;
+    float level = 0.0f, hold = 0.0f, still = 0.0f, low = 1.0f;
+    double now = 0.0, next = 0.0;
+    for (; now < 2.0; now += dt) {
+      const bool record = now >= next;
+      if (record) next += 0.032;
+      Ui::followPeak(record ? 0.8f : 0.0f, dt, &level, &hold, &still);
+      low = std::min(low, level);
+    }
+    const std::string at = "levels, " + std::to_string(fps) + " fps: ";
+    check(low == 0.8f && level == 0.8f, at + "a steady peak does not sag (" + std::to_string(low) + ")");
+    Ui::followPeak(0.8f, dt, &level, &hold, &still);
+    for (float t = 0.0f; t < 0.03f; t += dt) Ui::followPeak(0.0f, dt, &level, &hold, &still);
+    check(level == 0.8f, at + "it stands a moment after the last");
+    for (float t = 0.0f; t < 0.3f; t += dt) Ui::followPeak(0.0f, dt, &level, &hold, &still);
+    check(level < 0.3f && level > 0.1f && hold > level, at + "then falls, the tick behind it (" + std::to_string(level) + ")");
+    for (float t = 0.0f; t < 0.5f; t += dt) {
+      next -= dt;
+      const bool record = next <= now;
+      if (record) next += 0.032;
+      Ui::followPeak(record ? 0.1f : 0.0f, dt, &level, &hold, &still);
+    }
+    check(level > 0.095f && level < 0.105f, at + "a quieter steady sound is come down to (" + std::to_string(level) + ")");
+  }
+}
+
 // A level a track in the VOL trough (decision 73): a loud, a middling and a silent clip, on the null device.
 void levels(tp::HostCore& host, const std::filesystem::path& root) {
+  envelope();
   const std::filesystem::path dir = root / "levels";
   std::filesystem::create_directories(dir / "media");
   const char* const kFiles[4] = {"mid", "hot", "silent", "mid"};
@@ -3058,6 +3123,42 @@ void levels(tp::HostCore& host, const std::filesystem::path& root) {
     frame(ui);
     check(!ui.levelBar(0).bar.valid && ui.levelBar(3).bar.valid, "levels: and so is soloed out");
     ui.perform().mixer().setSolo(3, false);
+
+    // The level is the peak times the track's gain: on the meter's scale, 48 dB to the trough.
+    ui.perform().mixer().setCrossfader(0.0f);
+    ui.perform().mixer().setCrossfaderAssign(0, tp::session::CrossfaderAssign::Off);
+    check(until([&] { return width(0) > 0.65f; }), "levels: up again");
+    const float full = width(0);
+    const auto follows = [&](const std::string& what) {
+      const double gain = ui.perform().mixer().trackGain(0);
+      const float want = full + (float)(20.0 * std::log10(gain) / 48.0);
+      check(gain > 0.05 && gain < 0.95 && until([&] { return std::fabs(width(0) - want) < 0.02f; }),
+            "levels: " + what + " is the peak times the gain (" + std::to_string(width(0)) + " for " + std::to_string(want) + ")");
+    };
+    ui.perform().mixer().setVolume(0, tp::session::MixerState::kUnityVolume / 2);
+    follows("a fader half way");
+    ui.perform().mixer().setVolume(0, tp::session::MixerState::kUnityVolume);
+    ui.perform().mixer().setCrossfaderAssign(0, tp::session::CrossfaderAssign::A);
+    ui.perform().mixer().setCrossfader(0.8f);
+    follows("part way across the crossfader");
+    ui.perform().mixer().setCrossfader(1.0f);
+    check(until([&] { return !ui.levelBar(0).bar.valid; }), "levels: all the way across is nothing");
+    ui.perform().mixer().setCrossfader(0.0f);
+
+    // Hot under the cap: the whole bar is pink, and most of it is in sight.
+    for (const ImVec2 size : {ImVec2(1280, 800), ImVec2(475, 694)}) {
+      in.DisplaySize = size;
+      for (const int volume : {tp::session::MixerState::kUnityVolume, 255}) {
+        ui.perform().mixer().setVolume(1, volume);
+        frame(ui, 3);
+        const std::string at = "levels, hot, " + std::to_string((int)size.x) + ", fader " + std::to_string(volume) + ": ";
+        check(until([&] { return ui.levelBar(1).pink && pinkSeen(ui, 1) > 0.6f; }), at + "pink is seen (" + std::to_string(pinkSeen(ui, 1)) + ")");
+      }
+      check(until([&] { return ui.levelBar(0).bar.valid; }) && !ui.levelBar(0).pink && pinkSeen(ui, 0) < 0.1f,
+            "levels, " + std::to_string((int)size.x) + ": a track under the hot point is in ink (" + std::to_string(pinkSeen(ui, 0)) + ")");
+    }
+    in.DisplaySize = ImVec2(1280, 800);
+    frame(ui, 3);
     ui.setMixPage(1);
     frame(ui, 2);
     ui.perform().stop();
@@ -3191,6 +3292,16 @@ int main() {
   std::setvbuf(stdout, nullptr, _IONBF, 0);
   std::printf("Ui is %zu bytes here and %zu in its library\n", sizeof(tp::ui::Ui), tp::ui::Ui::sizeInLibrary());
   SetUnhandledExceptionFilter(&sayCrash);
+#endif
+  // A temporary folder of this run's own: the tests name their folders by what they test, and a second run on the same
+  // machine (another build) removed them from under the first.
+  const std::filesystem::path own = std::filesystem::temp_directory_path() /
+                                    ("tp-ui-run-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+  std::filesystem::create_directories(own);
+#if defined(_WIN32)
+  _putenv_s("TMP", own.string().c_str());
+#else
+  setenv("TMPDIR", own.c_str(), 1);
 #endif
   tp::HostOptions options;
   options.nullAudio = true;
@@ -5408,6 +5519,8 @@ int main() {
   phone_tests::step6Touch(host, std::filesystem::temp_directory_path() / "tp-ui-step6-test");
 
   tp::ui::shutdown();
+  std::error_code gone;
+  std::filesystem::remove_all(own, gone);
 
   std::printf("%s\n", failures == 0 ? "PASS" : "FAIL");
   return failures == 0 ? 0 : 1;
