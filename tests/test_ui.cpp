@@ -15,11 +15,13 @@
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <memory>
 #include <string>
 #include <thread>
 #include <vector>
 
 #include "host.h"
+#include "session.h"
 #include "imgui.h"
 #include "transport.h"   // the session's tempo range: what the UI has to clamp to
 #include "ui.h"
@@ -102,6 +104,701 @@ void writeWav(const std::string& path, int frames48k) {
 }
 
 }  // namespace
+
+// ---- UNDO and unsaved work (decision 67) --------------------------------------------------------------------------------
+namespace undo_tests {
+
+using tp::ui::Ui;
+using Box = tp::ui::Ui::Box;
+
+// A loop of clicks, `bpm` exactly: a sound whose tempo is heard.
+void writeClicks(const std::string& path, int beats, double bpm) {
+  const int beat = (int)(48000.0 * 60.0 / bpm);
+  writeWav(path, beats * beat);
+  std::fstream f(path, std::ios::binary | std::ios::in | std::ios::out);
+  f.seekp(44);
+  for (int b = 0; b < beats; b++)
+    for (int i = 0; i < beat; i++) {
+      const float v = i < 2000 ? 0.8f * std::exp(-(float)i / 300.0f) * std::sin((float)i * (b % 4 ? 0.13f : 0.2f)) : 0.0f;
+      const unsigned u = (unsigned)(int)std::lround(v * 32767.0f) & 0xffffu;
+      f.put((char)(u & 255));
+      f.put((char)(u >> 8));
+    }
+}
+
+// The transport by hand (Perform::anchorClock): `seconds` of blocks.
+void run(Ui& ui, double seconds) {
+  for (int done = 0; done < (int)(seconds * 48000.0); done += 480) ui.perform().advanceBlock(ui.perform().frame(), 480);
+  ui.pump();
+}
+
+bool heard(Ui& ui) {
+  for (int i = 0; i < 2000 && ui.detecting(); i++) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    ui.pump();
+  }
+  return !ui.detecting();
+}
+
+const tp::session::Clip* at(Ui& ui, int t, int s) { return ui.perform().set().clip(ui.perform().set().clipAt(t, s)); }
+std::string name(Ui& ui, int t, int s) { return at(ui, t, s) ? at(ui, t, s)->name : std::string(); }
+std::string sounding(Ui& ui, int t) {
+  const tp::session::Clip* c = ui.perform().set().clip(ui.perform().playingClip(t));
+  return c ? c->name : std::string();
+}
+
+bool change(Ui& ui, const char* what, const std::function<void(tp::session::Set*)>& f) {
+  return ui.edit([&](tp::session::Set* s, std::string*) { f(s); return true; }, what);
+}
+
+void clickAt(Ui& ui, const Box& box) {
+  ImGuiIO& io = ImGui::GetIO();
+  io.AddMousePosEvent((box.min.x + box.max.x) * 0.5f, (box.min.y + box.max.y) * 0.5f);
+  frame(ui);
+  io.AddMouseButtonEvent(0, true);
+  frame(ui);
+  io.AddMouseButtonEvent(0, false);
+  frame(ui, 2);
+}
+
+void touch(Ui& ui, const Box& box) {
+  ui.finger(5, Ui::Touch::Down, (box.min.x + box.max.x) * 0.5f, (box.min.y + box.max.y) * 0.5f);
+  ui.finger(5, Ui::Touch::Up, 0.0f, 0.0f);
+  frame(ui, 2);
+}
+
+void key(Ui& ui, ImGuiKey k, bool shift) {
+  ImGuiIO& io = ImGui::GetIO();
+  io.AddKeyEvent(ImGuiMod_Ctrl, true);
+  io.AddKeyEvent(ImGuiMod_Shift, shift);
+  io.AddKeyEvent(k, true);
+  frame(ui, 2);
+  io.AddKeyEvent(k, false);
+  io.AddKeyEvent(ImGuiMod_Ctrl, false);
+  io.AddKeyEvent(ImGuiMod_Shift, false);
+  frame(ui, 2);
+}
+
+// A dialog that answers on a later frame, as the phone's does.
+int asked = 0;
+tp::ui::FilePurpose askedFor = tp::ui::FilePurpose::OpenAudio;
+bool laterDialog(void*, const tp::ui::FileRequest& request, std::string*, std::string*) {
+  asked++;
+  askedFor = request.purpose;
+  return false;
+}
+
+void all(const std::filesystem::path& root) {
+  namespace fs = std::filesystem;
+  using Answer = Ui::Answer;
+  using Ask = Ui::Ask;
+  const fs::path dir = root / "undo";
+  fs::remove_all(dir);
+  fs::create_directories(dir / "media");
+  writeWav((dir / "media" / "a.wav").string(), 96000);
+  writeWav((dir / "media" / "b.wav").string(), 48000);
+  writeClicks((dir / "media" / "clicks.wav").string(), 8, 100.0);
+  const std::string wavB = (dir / "media" / "b.wav").string(), clicks = (dir / "media" / "clicks.wav").string();
+
+  // A 3 x 3 set with "one" on the first pad and "two" below it, launched at once.
+  tp::session::Set start;
+  start.reset(3, 3);
+  start.name = "First Set";
+  start.quantize = tp::session::Quantize::None;
+  tp::session::Clip clip;
+  clip.name = "one";
+  clip.audio = "media/a.wav";
+  clip.frames = 96000;
+  start.addClip(0, 0, clip);
+  clip.name = "two";
+  start.addClip(0, 1, clip);
+  const std::string setFile = (dir / "first.tpset").string();
+  std::string why;
+  check(tp::session::saveSet(start, setFile, &why), "undo: a set to work on " + why);
+
+  tp::HostOptions quiet;
+  quiet.nullAudio = true;
+  tp::HostCore host(quiet);
+  const auto open = [&](const std::string& file) {
+    auto ui = std::make_unique<Ui>(host);
+    check(ui->loadSet(file, &why), "undo: it opens " + why);
+    ui->perform().anchorClock(48000, 120.0);
+    return ui;
+  };
+  ImGui::GetIO().DisplaySize = ImVec2(1280, 800);
+
+  // ---- every kind of edit, back and forth
+  {
+    auto p = open(setFile);
+    Ui& ui = *p;
+    check(!ui.unsaved() && ui.undoDepth() == 0 && !ui.undo() && !ui.redo(), "undo: a set just opened is saved and has nothing to take back");
+    ui.select(1, 0);
+    check(ui.importSelected(wavB, &why) && name(ui, 1, 0) == "b" && ui.undoDepth() == 1 && ui.unsaved(), "undo: an import is a step");
+    heard(ui);
+    check(ui.undo() && !at(ui, 1, 0) && !ui.unsaved(), "undo: and is taken back, to the saved set");
+    check(ui.redo() && name(ui, 1, 0) == "b" && ui.unsaved(), "undo: and redone");
+    ui.select(0, 0);
+    check(ui.clearSelected() && !at(ui, 0, 0), "undo: clear");
+    bool said = false;
+    for (const std::string& line : ui.log()) said |= line == "cleared one: UNDO brings it back";
+    check(said && ui.undo() && name(ui, 0, 0) == "one" && ui.log().back() == "undid: cleared one", "undo: clear is taken back, and both are said");
+    check(ui.redo() && !at(ui, 0, 0) && ui.undo(), "undo: clear redone and undone");
+    change(ui, "colour", [](tp::session::Set* s) { s->clips[0].color = "#123456"; });
+    change(ui, "loop", [](tp::session::Set* s) { s->clips[0].loop = false; });
+    check(ui.undo() && at(ui, 0, 0)->loop && at(ui, 0, 0)->color == "#123456" && ui.undo() && at(ui, 0, 0)->color != "#123456" && ui.redo() && ui.redo() &&
+              !at(ui, 0, 0)->loop && at(ui, 0, 0)->color == "#123456",
+          "undo: colour and loop, one at a time");
+    check(ui.resizeGrid(4, 4) && ui.undo() && ui.perform().set().trackCount() == 3 && ui.perform().set().sceneCount() == 3 && ui.redo() &&
+              ui.perform().set().trackCount() == 4,
+          "undo: the grid's size");
+    change(ui, "song", [](tp::session::Set* s) { s->clips[0].song = "media/x.thunder"; });
+    tp::session::StemGroup group;
+    group.tracks = 1;
+    check(ui.setClipStems(0, {group}, &why) && ui.undo() && at(ui, 0, 0)->stemGroups.empty() && ui.redo() && at(ui, 0, 0)->stemGroups.size() == 1,
+          "undo: stem groups " + why);
+    const int depth = ui.undoDepth();
+    change(ui, "nothing", [](tp::session::Set*) {});
+    check(ui.undoDepth() == depth, "undo: an edit that changes nothing is no step");
+    for (int i = 0; i < 3; i++) change(ui, "drag", [i](tp::session::Set* s) { s->clips[0].gainDb = -1.0 - i; });
+    check(ui.undoDepth() == depth + 1 && ui.undo() && at(ui, 0, 0)->gainDb == 0.0, "undo: one control in quick succession is one step");
+    check(ui.redoDepth() == 1 && change(ui, "other", [](tp::session::Set* s) { s->clips[0].gainDb = 2.0; }) && ui.redoDepth() == 0, "undo: a new edit ends REDO");
+    for (int i = 0; i < 60; i++) change(ui, i % 2 ? "odd" : "even", [i](tp::session::Set* s) { s->clips[0].gainDb = -0.1 * i; });
+    check(ui.undoDepth() == (int)Ui::kMaxUndo, "undo: fifty steps are kept");
+    check(ui.loadSet(setFile, &why) && ui.undoDepth() == 0 && ui.redoDepth() == 0 && !ui.unsaved(), "undo: another set, another history");
+  }
+
+  // ---- while it plays
+  {
+    auto p = open(setFile);
+    Ui& ui = *p;
+    change(ui, "bar", [](tp::session::Set* s) { s->quantize = tp::session::Quantize::Bar1; s->clips[0].quantize = tp::session::Quantize::None; });
+    ui.perform().press(0, 0);
+    run(ui, 0.1);
+    change(ui, "loop", [](tp::session::Set* s) { s->clips[0].loop = false; });
+    check(ui.undo() && sounding(ui, 0) == "one" && at(ui, 0, 0)->loop, "undo: the playing clip goes on");
+    // CLEAR, and UNDO before the stop's line: it was never gone
+    ui.select(0, 0);
+    ui.clearSelected();
+    run(ui, 0.1);
+    check(ui.undo() && name(ui, 0, 0) == "one", "undo: a cleared clip comes back");
+    run(ui, 3.0);
+    check(sounding(ui, 0) == "one", "undo: and does not stop at the line CLEAR gave it");
+    ui.clearSelected();
+    check(ui.undo(), "undo: taken back with no audio block between");
+    run(ui, 3.0);
+    check(sounding(ui, 0) == "one", "undo: it plays on then too");
+
+    // ---- the index of a cleared clip in other hands: "one" is cleared, "b" gets its number and plays
+    ui.clearSelected();
+    run(ui, 3.0);
+    check(!ui.perform().trackPlaying(0), "undo: the cleared clip has stopped");
+    ui.select(1, 1);
+    check(ui.importSelected(wavB, &why) && ui.perform().set().clipAt(1, 1) == 0, "undo: a new clip takes the free number");
+    heard(ui);
+    ui.perform().press(1, 1);
+    run(ui, 3.0);
+    check(sounding(ui, 1) == "b", "undo: and plays");
+    check(ui.undo() && !at(ui, 1, 1) && sounding(ui, 1) == "b" && !at(ui, 0, 0), "undo: the import undone, its track holds its own clip until the line");
+    check(ui.undo() && name(ui, 0, 0) == "one", "undo: the cleared clip comes back");
+    check(ui.perform().set().clipAt(0, 0) != ui.perform().playingClip(1) && sounding(ui, 1) == "b", "undo: on another number: nothing else sounds or shows as playing");
+    frame(ui, 2);
+    check(!ui.padMarks(0, 0).playing && !ui.padMarks(1, 1).playing, "undo: no pad is marked playing");
+    run(ui, 3.0);
+    check(!ui.perform().trackPlaying(1), "undo: the track of the clip that is gone stops at its line");
+    check(ui.redo() && !at(ui, 0, 0) && ui.redo() && name(ui, 1, 1) == "b" && at(ui, 1, 1)->audio.find("b.wav") != std::string::npos &&
+              ui.redoDepth() == 0,
+          "undo: REDO is right after the numbers moved");
+    check(ui.undo() && ui.undo() && name(ui, 0, 0) == "one" && ui.undo() && ui.redo(), "undo: and more UNDO");
+
+    // the same, the new clip still playing when both are redone and undone
+    ui.redo();
+    ui.redo();
+    ui.redo();
+    while (ui.redo()) {}
+    ui.perform().press(1, 1);
+    run(ui, 3.0);
+    check(sounding(ui, 1) == "b", "undo: playing again");
+    ui.undo();
+    ui.undo();
+    ui.redo();
+    ui.redo();
+    run(ui, 3.0);
+    check(sounding(ui, 1) == "b" && name(ui, 1, 1) == "b" && ui.perform().playingClip(1) == ui.perform().set().clipAt(1, 1),
+          "undo: there and back with no audio block between, it goes on");
+  }
+
+  // ---- queued
+  {
+    auto p = open(setFile);
+    Ui& ui = *p;
+    change(ui, "bar", [](tp::session::Set* s) { s->quantize = tp::session::Quantize::Bar1; });
+    ui.perform().press(0, 0);
+    run(ui, 3.0);
+    ui.select(1, 1);
+    check(ui.importSelected(wavB, &why), "undo: an import");
+    heard(ui);
+    ui.perform().press(1, 1);
+    run(ui, 0.05);
+    check(ui.perform().trackQueued(1), "undo: its pad is queued");
+    check(ui.undo(), "undo: taken back while it waits");
+    run(ui, 3.0);
+    check(!ui.perform().trackPlaying(1) && !ui.perform().trackQueued(1) && sounding(ui, 0) == "one", "undo: it never starts, and the rest plays on");
+    ui.redo();
+    ui.perform().press(1, 1);
+    ui.undo();
+    run(ui, 3.0);
+    check(!ui.perform().trackPlaying(1) && !ui.perform().trackQueued(1), "undo: nor with no audio block after the press");
+    // A queued pad whose number another clip wants
+    ui.select(0, 0);
+    ui.clearSelected();
+    run(ui, 3.0);
+    ui.select(2, 2);
+    ui.importSelected(wavB, &why);
+    heard(ui);
+    ui.perform().press(2, 2);
+    ui.undo();
+    ui.undo();
+    run(ui, 3.0);
+    check(name(ui, 0, 0) == "one" && !ui.perform().trackPlaying(2) && !ui.perform().trackPlaying(0), "undo: a queued clip's number is not taken over");
+  }
+
+  // ---- the faders stay, and count as unsaved work
+  {
+    auto p = open(setFile);
+    Ui& ui = *p;
+    tp::session::MixerState& mix = ui.perform().mixer();
+    change(ui, "loop", [](tp::session::Set* s) { s->clips[0].loop = false; });
+    mix.setVolume(1, 90);
+    mix.setCrossfader(0.8);
+    ui.setBpm(133.0);
+    check(ui.undo() && mix.volume(1) == 90 && std::fabs(mix.crossfader() - 0.8) < 0.002 && ui.bpm() == 133.0 && ui.perform().bpm() == 133.0,
+          "undo: the faders, the crossfader and the tempo do not jump");
+    check(ui.unsaved(), "unsaved: moved faders are changes");
+    mix.setVolume(1, 224);
+    mix.setCrossfader(0.0);
+    ui.setBpm(120.0);
+    check(!ui.unsaved(), "unsaved: moved back, the set is as saved");
+    mix.setVolume(1, 90);
+    check(ui.resizeGrid(1, 3) == false || ui.undo(), "undo: a track that cannot go stays");
+    check(ui.resizeGrid(3, 4) && ui.undo(), "undo: a scene");
+    mix.setVolume(2, 70);
+    check(ui.resizeGrid(2, 3) && ui.undo() && ui.perform().set().trackCount() == 3 && mix.volume(2) == 70, "undo: a track that comes back has its fader");
+    check(ui.save(&why) && !ui.unsaved(), "unsaved: not after SAVE " + why);
+    ui.setMapping(true);
+    ui.setMapping(false);
+    change(ui, "midi", [](tp::session::Set* s) { s->name = "Renamed"; });
+    check(ui.unsaved() && ui.undo() && !ui.unsaved() && ui.redo() && ui.unsaved(), "unsaved: UNDO back to the saved point is saved");
+    check(tp::session::saveSet(start, setFile, &why), "undo: the set as it was");
+  }
+  {
+    Ui ui(host);
+    check(!ui.unsaved() && ui.askQuit() && ui.quitting(), "unsaved: the starter set untouched is not, and may close");
+  }
+
+  // ---- the tempo that is heard later is part of the import
+  {
+    auto p = open(setFile);
+    Ui& ui = *p;
+    ui.select(1, 0);
+    check(ui.importSelected(clicks, &why), "undo: clicks " + why);
+    check(ui.undo() && !at(ui, 1, 0), "undo: taken back before its tempo is heard");
+    heard(ui);
+    check(!at(ui, 1, 0) && ui.undoDepth() == 0, "undo: the answer adds no clip and no step");
+    check(ui.redo() && at(ui, 1, 0) && std::fabs(at(ui, 1, 0)->bpm - 100.0) < 0.05 && at(ui, 1, 0)->sync, "undo: REDO brings it back with its tempo");
+    ui.undo();
+    ui.select(2, 0);
+    ui.importSelected(clicks, &why);
+    change(ui, "gain", [](tp::session::Set* s) { s->clips[(size_t)s->clipAt(2, 0)].gainDb = -3.0; });
+    heard(ui);
+    check(ui.undoDepth() == 2 && ui.undo() && at(ui, 2, 0)->gainDb == 0.0 && std::fabs(at(ui, 2, 0)->bpm - 100.0) < 0.05,
+          "undo: an edit made while it listened does not take the tempo with it");
+    check(ui.undo() && !at(ui, 2, 0) && ui.undoDepth() == 0, "undo: one UNDO takes back the import");
+  }
+
+  // ---- the buttons and the keys, by mouse, finger and keyboard
+  for (const ImVec2 size : {ImVec2(1280, 800), ImVec2(843, 543), ImVec2(475, 694), ImVec2(694, 475)}) {
+    ImGui::GetIO().DisplaySize = size;
+    const std::string where = "undo " + std::to_string((int)size.x) + ": ";
+    auto p = open(setFile);
+    Ui& ui = *p;
+    ui.setEditing(true);
+    frame(ui, 2);
+    const Box undo = ui.undoRedoBox(false), redo = ui.undoRedoBox(true), tab = ui.panelTab(0);
+    check(undo.valid && redo.valid && undo.max.x <= redo.min.x && redo.max.x <= tab.min.x && ui.panelTab(1).max.x <= size.x && !ui.unsavedBox().valid,
+          where + "UNDO and REDO in the title line, before the tabs");
+    change(ui, "loop", [](tp::session::Set* s) { s->clips[0].loop = false; });
+    frame(ui, 2);
+    clickAt(ui, ui.undoRedoBox(false));
+    check(at(ui, 0, 0)->loop, where + "UNDO by the mouse");
+    clickAt(ui, ui.undoRedoBox(true));
+    check(!at(ui, 0, 0)->loop, where + "REDO by the mouse");
+    touch(ui, ui.undoRedoBox(false));
+    check(at(ui, 0, 0)->loop, where + "UNDO by a second finger, with EDIT on");
+    touch(ui, ui.undoRedoBox(true));
+    check(!at(ui, 0, 0)->loop, where + "REDO by a second finger");
+    key(ui, ImGuiKey_Z, false);
+    check(at(ui, 0, 0)->loop, where + "Ctrl+Z");
+    key(ui, ImGuiKey_Z, true);
+    check(!at(ui, 0, 0)->loop, where + "Ctrl+Shift+Z");
+    key(ui, ImGuiKey_Z, false);
+    key(ui, ImGuiKey_Y, false);
+    check(!at(ui, 0, 0)->loop, where + "Ctrl+Y");
+
+    // ---- the mark and the OPEN question
+    ui.setEditing(size.y < 480);   // a phone on its side has the panel only while it is used
+    ui.showSet(true);
+    frame(ui, 3);
+    const Box mark = ui.unsavedBox();
+    check(mark.valid && mark.min.x >= 0 && mark.max.x <= ui.undoRedoBox(false).min.x, where + "UNSAVED beside the name");
+    FakeDialog dialog;
+    dialog.next = (dir / "other.tpset").string();
+    tp::session::Set other = start;
+    other.name = "Other";
+    check(tp::session::saveSet(other, dialog.next, &why), where + "another set");
+    ui.setFileChooser(&fakeDialog, &dialog);
+    frame(ui, 2);
+    clickAt(ui, ui.openBox());
+    const Box yes = ui.askBox(Answer::Save), no = ui.askBox(Answer::Without), cancel = ui.askBox(Answer::Cancel);
+    const auto inside = [&](const Box& b) { return b.valid && b.min.x >= 0 && b.min.y >= 0 && b.max.x <= size.x && b.max.y <= size.y - 20.0f; };
+    check(ui.asking() == Ask::Open && dialog.calls == 0 && inside(yes) && inside(no) && inside(cancel) && !ui.openBox().valid,
+          where + "OPEN asks first, inside the window");
+    clickAt(ui, ui.askBox(Answer::Cancel));
+    check(ui.asking() == Ask::None && dialog.calls == 0 && ui.unsaved() && ui.openBox().valid, where + "CANCEL");
+    clickAt(ui, ui.openBox());
+    clickAt(ui, ui.askBox(Answer::Without));
+    check(ui.asking() == Ask::None && ui.perform().set().name == "Other" && !ui.unsaved() && ui.undoDepth() == 0, where + "OPEN WITHOUT SAVING");
+    tp::session::Set back;
+    check(tp::session::loadSet(setFile, &back, &why) && back.clips[0].loop, where + "and nothing was written");
+    change(ui, "loop", [](tp::session::Set* s) { s->clips[0].loop = false; });
+    ui.setEditing(size.y < 480);
+    ui.showSet(true);
+    frame(ui, 2);
+    dialog.next = setFile;
+    const std::string otherFile = (dir / "other.tpset").string();
+    clickAt(ui, ui.openBox());
+    touch(ui, ui.askBox(Answer::Save));
+    check(ui.asking() == Ask::None && ui.setPath() == setFile && tp::session::loadSet(otherFile, &back, &why) && !back.clips[0].loop,
+          where + "SAVE, THEN OPEN, by a second finger");
+    check(tp::session::saveSet(start, setFile, &why), where + "the set as it was");
+  }
+  ImGui::GetIO().DisplaySize = ImVec2(1280, 800);
+
+  // ---- a set with no file: SAVE cancelled or failed does not open; a dialog that answers later
+  {
+    Ui ui(host, start, dir.string());
+    ui.perform().anchorClock(48000, 120.0);
+    FakeDialog dialog;
+    dialog.cancel = true;
+    ui.setFileChooser(&fakeDialog, &dialog);
+    change(ui, "loop", [](tp::session::Set* s) { s->clips[0].loop = false; });
+    ui.requestOpen();
+    ui.answer(Answer::Save);
+    check(ui.asking() == Ask::Open && dialog.calls == 1 && ui.unsaved(), "open: a cancelled SAVE opens nothing and still asks");
+    dialog.cancel = false;
+    dialog.failure = "no disk";
+    ui.answer(Answer::Save);
+    check(ui.asking() == Ask::Open && dialog.calls == 2 && ui.error() == "no disk", "open: nor does a failed one");
+    ui.setFileChooser(&laterDialog);
+    asked = 0;
+    ui.answer(Answer::Save);
+    check(asked == 1 && askedFor == tp::ui::FilePurpose::SaveSet && ui.asking() == Ask::Open, "open: a SAVE that answers later waits");
+    const std::string kept = (dir / "later.tpset").string();
+    check(ui.filePicked(tp::ui::FilePurpose::SaveSet, kept, "") && asked == 2 && askedFor == tp::ui::FilePurpose::OpenSet && ui.setPath() == kept &&
+              ui.asking() == Ask::None && !ui.unsaved(),
+          "open: it saves, then opens");
+    check(ui.filePicked(tp::ui::FilePurpose::OpenSet, setFile, "") && ui.setPath() == setFile, "open: and the set opens when it is picked");
+  }
+
+  // ---- quitting
+  {
+    auto p = open(setFile);
+    Ui& ui = *p;
+    change(ui, "loop", [](tp::session::Set* s) { s->clips[0].loop = false; });
+    check(!ui.askQuit() && ui.asking() == Ask::Quit && !ui.quitting(), "quit: asks with work that is not saved");
+    frame(ui, 2);
+    clickAt(ui, ui.askBox(Answer::Cancel));
+    check(ui.asking() == Ask::None && !ui.quitting(), "quit: CANCEL");
+    ui.askQuit();
+    frame(ui, 2);
+    clickAt(ui, ui.askBox(Answer::Save));
+    tp::session::Set back;
+    check(ui.quitting() && ui.askQuit() && tp::session::loadSet(setFile, &back, &why) && !back.clips[0].loop, "quit: SAVE AND QUIT");
+    check(tp::session::saveSet(start, setFile, &why), "quit: the set as it was");
+    auto q = open(setFile);
+    change(*q, "loop", [](tp::session::Set* s) { s->clips[0].loop = false; });
+    q->askQuit();
+    frame(*q, 2);
+    clickAt(*q, q->askBox(Answer::Without));
+    check(q->quitting() && tp::session::loadSet(setFile, &back, &why) && back.clips[0].loop, "quit: QUIT WITHOUT SAVING writes nothing");
+  }
+
+  // ---- the autosave
+  {
+    const fs::path profile = dir / "profile";
+    fs::create_directories(profile);
+    const std::string left = (profile / "autosave.tpset").string();
+    const auto wait = [](Ui& ui) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(30));
+      ui.pump();
+    };
+    {
+      auto p = open(setFile);
+      p->setAutosave(left, 0.01);
+      wait(*p);
+      check(!fs::exists(left), "autosave: nothing while the set is saved");
+      change(*p, "loop", [](tp::session::Set* s) { s->clips[0].loop = false; });
+      wait(*p);
+      check(fs::exists(left), "autosave: written while it is not");
+    }   // ... and the app ends without a word
+    {
+      Ui ui(host);
+      ui.setAutosave(left, 0.01);
+      check(ui.restoreAutosave(&why) && ui.setPath() == setFile && !ui.perform().set().clips[0].loop && ui.unsaved() &&
+                ui.perform().set().clips[0].audio == "media/a.wav" && ui.perform().padError().empty(),
+            "autosave: the next start brings it back, named from the set's own folder " + why + ui.perform().padError());
+      check(ui.save(&why) && !fs::exists(left), "autosave: gone after SAVE");
+      wait(ui);
+      check(!fs::exists(left), "autosave: and not written again");
+      change(ui, "loop", [](tp::session::Set* s) { s->clips[0].loop = true; });
+      wait(ui);
+      check(fs::exists(left) && !ui.askQuit(), "autosave: there again");
+      ui.answer(Answer::Without);
+      wait(ui);
+      check(!fs::exists(left), "autosave: gone after QUIT WITHOUT SAVING");
+    }
+    {
+      Ui ui(host, start, dir.string());   // a set with no file of its own
+      ui.setAutosave(left, 0.01);
+      check(!ui.restoreAutosave(), "autosave: nothing to bring back");
+      change(ui, "loop", [](tp::session::Set* s) { s->clips[0].loop = false; });
+      ui.autosaveNow();
+    }
+    {
+      Ui next(host);
+      next.setAutosave(left, 0.01);
+      check(next.restoreAutosave(&why) && next.setPath().empty() && next.unsaved() && next.perform().padError().empty() &&
+                !next.perform().set().clips[0].loop,
+            "autosave: a set that was never saved comes back with its sounds " + why + next.perform().padError());
+    }
+    check(tp::session::saveSet(start, setFile, &why), "autosave: the set as it was");
+  }
+
+  // ---- another run's autosave is never written over or removed; a second instance has its own; a restore that dies or
+  // is refused keeps the file
+  {
+    const fs::path profile = dir / "profile2";
+    fs::create_directories(profile);
+    const std::string left = (profile / "autosave.tpset").string(), old = (profile / "autosave-old.tpset").string();
+    const auto noLoop = [](Ui& ui) { change(ui, "loop", [](tp::session::Set* s) { s->clips[0].loop = false; }); };
+    const auto crash = [&] {
+      auto p = open(setFile);
+      p->setAutosave(left, 30);
+      noLoop(*p);
+      p->autosaveNow();
+    };
+    const auto text = [](const std::string& file) {
+      std::ifstream f(file, std::ios::binary);
+      return std::string(std::istreambuf_iterator<char>(f), {});
+    };
+    crash();
+    const std::string lost = text(left);
+    {
+      auto p = open(setFile);   // as with --set: nothing is restored
+      p->setAutosave(left, 30);
+      check(p->askQuit() && text(left) == lost, "autosave: a clean quit leaves another run's file");
+    }
+    {
+      auto p = open(setFile);
+      p->setAutosave(left, 30);
+      noLoop(*p);
+      check(p->save(&why) && text(left) == lost, "autosave: so does SAVE");
+      change(*p, "loop", [](tp::session::Set* s) { s->clips[0].loop = true; });
+      p->autosaveNow();
+      check(text(old) == lost && fs::exists(left), "autosave: it is moved aside before this run writes its own");
+    }
+    check(tp::session::saveSet(start, setFile, &why), "autosave: the set as it was");
+    fs::remove(left);
+    crash();
+    {
+      auto a = open(setFile);
+      a->setAutosave(left, 30);   // takes the lock; the crashed one's file is there
+      Ui b(host);
+      b.setAutosave(left, 30);
+      check(a->autosaveFile() == left && b.autosaveFile() == (profile / "autosave-2.tpset").string() && !b.restoreAutosave(&why),
+            "autosave: a second instance uses its own name and restores nothing of the first's");
+      noLoop(b);
+      b.autosaveNow();
+      b.askQuit();
+      b.answer(Ui::Answer::Without);
+      check(fs::exists(left) && !fs::exists(profile / "autosave-2.tpset"), "autosave: and removes only its own");
+    }
+    const std::string trying = (profile / "autosave.trying.tpset").string();
+    fs::rename(left, trying);   // the app died while reading it
+    {
+      Ui ui(host);
+      ui.setAutosave(left, 30);
+      check(!ui.restoreAutosave(&why), "autosave: one that did not finish opening is not tried again");
+      ui.pump();
+      check(!fs::exists(trying) && fs::exists(profile / "autosave-old2.tpset") && ui.error().find("autosave-old2.tpset") != std::string::npos,
+            "autosave: it is kept aside, and said: " + ui.error());
+    }
+    std::ofstream(left) << "{ nonsense";
+    {
+      Ui ui(host);
+      ui.setAutosave(left, 30);
+      check(!ui.restoreAutosave(&why), "autosave: a refused one");
+      ui.askQuit();
+      ui.pump();
+      check(text((profile / "autosave-old3.tpset").string()) == "{ nonsense" && !ui.error().empty(), "autosave: is kept aside, not removed");
+    }
+  }
+
+  // ---- a tempo heard after SAVE
+  {
+    check(tp::session::saveSet(start, setFile, &why), "tempo: the set as it was");
+    auto p = open(setFile);
+    Ui& ui = *p;
+    ui.select(1, 0);
+    check(ui.importSelected((dir / "media" / "clicks.wav").string(), &why) && ui.save(&why), "tempo: an import, saved at once " + why);
+    check(heard(ui) && at(ui, 1, 0)->bpm > 0.0 && ui.unsaved(), "tempo: the one found after SAVE is not saved yet");
+    check(ui.save(&why) && !ui.unsaved(), "tempo: until it is saved");
+    check(tp::session::saveSet(start, setFile, &why), "tempo: the set as it was");
+  }
+
+  // ---- CLEAR with another clip queued on the track
+  {
+    const auto begin = [&] {
+      auto p = open(setFile);
+      change(*p, "quantize", [](tp::session::Set* set) { set->quantize = tp::session::Quantize::Bar1; });
+      p->perform().press(0, 0);
+      run(*p, 3.0);
+      return p;
+    };
+    const auto clearOne = [](Ui& ui) {
+      ui.select(0, 0);
+      ui.clearSelected();
+      run(ui, 0.05);
+    };
+    {
+      auto p = begin();
+      p->perform().press(0, 1);
+      run(*p, 0.05);
+      clearOne(*p);
+      check(p->perform().trackQueued(0) && p->perform().queuedClip(0) == 1, "clear: the queued launch stays");
+      run(*p, 3.0);
+      check(sounding(*p, 0) == "two", "clear: and starts, which ends the cleared clip");
+    }
+    {
+      auto p = begin();
+      p->perform().press(0, 1);
+      run(*p, 0.05);
+      clearOne(*p);
+      p->undo();
+      run(*p, 3.0);
+      check(sounding(*p, 0) == "two", "clear, undo: the queued launch is still there");
+    }
+    for (int undone = 0; undone < 2; undone++) {
+      auto p = begin();
+      Ui& ui = *p;
+      change(ui, "gate", [](tp::session::Set* s) { s->clips[1].mode = tp::session::LaunchMode::Gate; });
+      clearOne(ui);
+      ui.perform().press(0, 1);   // a person's gate over the CLEAR's stop
+      run(ui, 0.05);
+      if (undone) ui.undo();
+      run(ui, 0.02);
+      ui.perform().release(0, 1);
+      run(ui, 3.0);
+      check(sounding(ui, 0) == (undone ? "one" : ""),
+            undone ? "owed stop: not once UNDO put the clip back" : "owed stop: a gate let go early still leaves the clear's stop");
+    }
+    {
+      auto p = begin();
+      Ui& ui = *p;
+      change(ui, "gate", [](tp::session::Set* s) { s->clips[1].mode = tp::session::LaunchMode::Gate; });
+      ui.perform().press(0, 1);   // queued first, then CLEAR: the stop is owed by the queued gate
+      run(ui, 0.05);
+      clearOne(ui);
+      ui.perform().release(0, 1);
+      run(ui, 3.0);
+      check(sounding(ui, 0).empty(), "owed stop: the cleared clip stops when the queued gate is let go");
+    }
+  }
+
+  // ---- OPEN where it replaces the one set (the phone): a copy first
+  {
+    check(tp::session::saveSet(start, setFile, &why), "keep: the set as it was");
+    struct Phone {
+      FakeDialog dialog;
+      std::string copy, source, suggested;
+      int copies = 0, opens = 0;
+    } phone;
+    phone.copy = (dir / "kept.tpset").string();
+    const tp::ui::FileChooser chooser = [](void* user, const tp::ui::FileRequest& request, std::string*, std::string* error) {
+      Phone& ph = *(Phone*)user;
+      if (request.purpose == tp::ui::FilePurpose::OpenSet) ph.opens++;
+      if (request.purpose != tp::ui::FilePurpose::KeepSet) return false;
+      ph.copies++;
+      ph.source = request.source;
+      ph.suggested = request.suggested;
+      if (!ph.dialog.failure.empty()) *error = ph.dialog.failure;
+      if (ph.dialog.cancel || !ph.dialog.failure.empty()) return false;
+      std::error_code failed;
+      fs::copy_file(request.source, ph.copy, fs::copy_options::overwrite_existing, failed);
+      return !failed;
+    };
+    for (ImVec2 size : {ImVec2(475, 694), ImVec2(843, 543)}) {
+      ImGui::GetIO().DisplaySize = size;
+      const std::string where = "keep " + std::to_string((int)size.x) + ": ";
+      auto p = open(setFile);
+      Ui& ui = *p;
+      ui.setFileChooser(chooser, &phone);
+      ui.setOpenReplaces(true);
+      phone = Phone{FakeDialog{}, phone.copy, "", "", 0, 0};
+      ui.requestOpen();
+      check(ui.asking() == Ui::Ask::Open && phone.opens == 0, where + "a saved set is asked about too");
+      frame(ui, 2);
+      phone.dialog.cancel = true;
+      clickAt(ui, ui.askBox(Ui::Answer::Save));
+      check(ui.asking() == Ui::Ask::Open && phone.copies == 1 && phone.opens == 0, where + "a cancelled copy opens nothing and still asks");
+      phone.dialog.cancel = false;
+      phone.dialog.failure = "no room";
+      clickAt(ui, ui.askBox(Ui::Answer::Save));
+      check(ui.asking() == Ui::Ask::Open && phone.opens == 0 && ui.error() == "no room", where + "nor does a failed one");
+      phone.dialog.failure.clear();
+      clickAt(ui, ui.askBox(Ui::Answer::Save));
+      tp::session::Set back;
+      check(ui.asking() == Ui::Ask::None && phone.opens == 1 && phone.source == setFile && phone.suggested == "First Set.tpset" &&
+                tp::session::loadSet(phone.copy, &back, &why),
+            where + "the copy is made, then OPEN");
+    }
+    ImGui::GetIO().DisplaySize = ImVec2(1280, 800);
+    auto p = open(setFile);
+    Ui& ui = *p;
+    ui.setOpenReplaces(true);
+    ui.setFileChooser(&laterDialog);
+    change(ui, "name", [](tp::session::Set* s) { s->name = "a/b: \xF0\x9F\x8E\xB5 c?"; });
+    asked = 0;
+    ui.requestOpen();
+    ui.answer(Ui::Answer::Save);
+    tp::session::Set back;
+    check(asked == 1 && askedFor == tp::ui::FilePurpose::KeepSet && ui.asking() == Ui::Ask::Open && !ui.unsaved(), "keep: saved, then waits for the copy");
+    check(!ui.filePicked(tp::ui::FilePurpose::KeepSet, "", "") && ui.asking() == Ui::Ask::Open && asked == 1, "keep: backed out");
+    check(!ui.filePicked(tp::ui::FilePurpose::KeepSet, "", "disk full") && ui.asking() == Ui::Ask::Open && ui.error() == "disk full", "keep: failed");
+    check(ui.filePicked(tp::ui::FilePurpose::KeepSet, "content://kept", "") && ui.asking() == Ui::Ask::None && asked == 2 &&
+              askedFor == tp::ui::FilePurpose::OpenSet,
+          "keep: copied, on to OPEN");
+    Ui fresh(host);
+    fresh.setOpenReplaces(true);
+    fresh.setFileChooser(&laterDialog);
+    asked = 0;
+    fresh.requestOpen();
+    check(fresh.asking() == Ui::Ask::None && asked == 1, "keep: the untouched starter set is not asked about");
+    check(tp::session::saveSet(start, setFile, &why), "keep: the set as it was");
+  }
+  fs::remove_all(dir);
+}
+
+}  // namespace undo_tests
 
 int main() {
   tp::HostOptions options;
@@ -2290,6 +2987,14 @@ int main() {
 
     in.DisplaySize = was;
     fs::remove_all(dir, ec);
+  }
+
+  {
+    std::error_code ec;
+    const std::filesystem::path root = std::filesystem::temp_directory_path() / ("tp_ui_undo_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    std::filesystem::create_directories(root, ec);
+    undo_tests::all(root);
+    std::filesystem::remove_all(root, ec);
   }
 
   tp::ui::shutdown();

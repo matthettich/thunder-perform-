@@ -318,7 +318,7 @@ int64_t Perform::press(int track, int scene, std::string* error) {
 
 void Perform::release(int track, int clip) { launcher_.release(track, clockNow(), clip); }
 
-int64_t Perform::stopTrack(int track) { return launcher_.requestStop(track, clockNow()); }
+int64_t Perform::stopTrack(int track, bool forEdit) { return launcher_.requestStop(track, clockNow(), forEdit); }
 
 void Perform::launchScene(int scene) { launcher_.requestScene(scene, clockNow()); }
 

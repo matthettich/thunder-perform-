@@ -2,15 +2,15 @@
 
 From the design review of 25 Dec 2026, approved by Matt. Mockups, now beside new: https://claude.ai/artifact/9qWdiGtHESiyJnpt1fHBGV
 
-**Paused after step 3, 26 Dec 2026** (Matt is on Thunder Plus for a few sessions). **Next: step 4.**
+**Steps 1 to 4 are built, 27 Dec 2026. Next: step 5.**
 
 | Step | State |
 |---|---|
 | 1 Bar | Merged, PR #26, decision 64 |
 | 2 Pads and marks | Merged, PR #27, decision 65 |
 | 3 STOP ALL | PR #28, decision 66 |
-| 4 Undo and unsaved work | **Next.** Not started. The hardest one |
-| 5 Phone, playing | Not started. **Tell Matt when its build is ready for the Fold** |
+| 4 Undo and unsaved work | PR #29, decision 67 |
+| 5 Phone, playing | **Next.** Not started. **Tell Matt when its build is ready for the Fold** |
 | 6 EDIT and STEMS keep the crossfader | Not started |
 | 7 Desktop mixer on one page | Not started |
 | 8 Stem groups by name; words and type | Not started |

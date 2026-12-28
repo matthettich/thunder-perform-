@@ -109,8 +109,9 @@ class Launcher {
   // not a clip and is refused with a reason that says so: the grid's stop slot belongs to requestStop().
   int64_t requestLaunch(int track, int scene, const TimePoint& now, std::string* error = nullptr);
 
-  // Queue a stop (the track's stop button, or a stop slot in the grid).
-  int64_t requestStop(int track, const TimePoint& now);
+  // Queue a stop (the track's stop button, or a stop slot in the grid). `forEdit`: asked because an edit took the playing
+  // clip off its track; an edit that puts it back before the stop lands (UNDO) calls that stop off.
+  int64_t requestStop(int track, const TimePoint& now, bool forEdit = false);
 
   // Launch a scene: every clip in the row, every stop slot stops its track, empty cells do nothing. A scene has no
   // finger on any cell, so a gate or repeat clip in the row plays once, to its length, held down by nobody. `frames`,
@@ -154,6 +155,8 @@ class Launcher {
     int clip = -1;
     bool overStop = false;    // it took the place of a queued stop: if it is called off, that stop is still owed
     bool retrigger = false;   // a repeat's next re-trigger, not a fresh press: the event is a Retrigger
+    bool forEdit = false;     // a stop asked for because the clip was taken off the track (see requestStop)
+    bool overEdit = false;    // ... and the stop owed by overStop is such a one
   };
   struct Playing {
     bool active = false;
@@ -192,6 +195,7 @@ class Launcher {
     int clip = -1;
     bool press = true;   // a finger is on that cell (a scene has none)
     bool stopIntent = false;
+    bool forEdit = false;
     int64_t estimate = -1;
     TimePoint now;
   };
@@ -225,7 +229,8 @@ class Launcher {
   void publish();
   void applyLaunch(int track, int scene, const TimePoint& now, bool press);
   void queueClip(int track, int index, const TimePoint& now, bool press);
-  void queueStop(int track, const TimePoint& now);
+  void queueStop(int track, const TimePoint& now, bool forEdit = false);
+  void oweStop(int track, const TimePoint& now, bool forEdit);   // the stop a launch that is called off had replaced
   void applyScene(int scene, const TimePoint& now);
   void applyRelease(int track, const TimePoint& now, int clip);
 

@@ -446,6 +446,8 @@ void shutdown() {
 Ui::Ui(HostCore& host, session::Set set, std::string setFolder)
     : host_(host), perform_(host, std::move(set)), setFolder_(std::move(setFolder)) {
   forgetStems();
+  resetHistory();
+  markSaved();   // the set the app starts with, untouched, is nothing to save
   perform_.setFolder(setFolder_);   // the set's clips resolve their files against it, and load into the engine from it
   lastMeter_ = nowSeconds();
   bpm_ = perform_.bpm();
@@ -466,6 +468,8 @@ bool Ui::loadSet(const std::string& path, std::string* error) {
     if (error) *error = error_;
     return false;
   }
+  resetHistory();
+  ask_ = Ask::None;
   mapper_ = session::MidiMapper();   // what the old set's faders were is nothing to this one
   forgetStems();
   askedScene_ = runScene_ = markedScene_ = -1;
@@ -486,21 +490,70 @@ bool Ui::loadSet(const std::string& path, std::string* error) {
   addDemo();
   if (perform_.set().midi.empty() && !profileFolder_.empty() && fileExists(midiMapPath().c_str())) recallMidi();
   askSongs();
+  markSaved();
   if (error) error->clear();
   return true;
 }
 
-bool Ui::edit(const std::function<bool(session::Set*, std::string*)>& change, const char* what, std::string* error) {
+bool Ui::apply(const std::function<bool(session::Set*, std::string*)>& change, const char* what, Change kind, std::string* error) {
   auto fail = [&](const std::string& why) {
     error_ = why;
     note(std::string(what) + ": " + why);
     if (error) *error = why;
     return false;
   };
-  session::Set copy = perform_.liveSet();
+  session::Set before = perform_.liveSet();
+  // The mixer's values go with it, read before the grid can shrink: a track that comes back takes them.
+  if (kind == Change::Step) perform_.mixer().store(&before);
+  const bool clean = kind == Change::Render && !checkUnsaved(false);
+  session::Set copy = before;
   std::string why;
   if (!change(&copy, &why)) return fail(why.empty() ? "nothing changed" : why);
   if (!perform_.editSet(copy, &why)) return fail(why.empty() ? "the edit was refused" : why);
+  syncIds(nullptr, copy);   // (an edit made past this function)
+  std::vector<uint32_t> ids = ids_;
+  syncIds(&before, copy);
+  revision_++;
+  if (clean) markSaved();
+  if (kind == Change::Step) {
+    session::Set after = copy;
+    perform_.mixer().store(&after);
+    std::string was = textOf(before);
+    const std::string is = textOf(after);
+    if (was != is) {
+      const int at = after.inGrid(selectedTrack_, selectedScene_) ? selectedTrack_ * after.sceneCount() + selectedScene_ : -1;
+      const std::string key = std::string(what) + "#" + std::to_string(at);
+      const double now = nowSeconds();
+      const bool held = ImGui::GetCurrentContext() && ImGui::IsMouseDown(0) && stepPress_ == presses_;
+      // A drag, or the same control again at once: one step, back to where it started.
+      if (!undo_.empty() && redo_.empty() && key == stepKey_ && (held || now - stepAt_ < 1.0)) {
+        Step& last = undo_.back();
+        if (last.text.empty()) last.text = textOf(last.set);
+        if (last.text == is) {   // and back again: there is nothing to take back
+          undo_.pop_back();
+          steps_--;
+          stepKey_.clear();
+        }
+      } else {
+        const session::Clip* clip = after.inGrid(selectedTrack_, selectedScene_) ? after.clip(after.clipAt(selectedTrack_, selectedScene_)) : nullptr;
+        if (!clip && before.inGrid(selectedTrack_, selectedScene_)) clip = before.clip(before.clipAt(selectedTrack_, selectedScene_));
+        const std::string name = clip ? clip->name : std::string();
+        const std::string kindOf = what;
+        std::string label = kindOf == "clear" ? "cleared " + (name.empty() ? std::string("a pad") : name)
+                            : kindOf == "grid" ? "grid size"
+                            : kindOf == "quantize" ? "launch quantize"
+                            : name.empty() ? kindOf : kindOf + " of " + name;
+        undo_.push_back({std::move(before), std::move(ids), std::move(label), std::move(was)});
+        if (undo_.size() > kMaxUndo) undo_.pop_front();
+        if (steps_ < savedSteps_) savedSteps_ = -1;   // the saved one is on a branch that is gone
+        steps_++;
+        stepKey_ = key;
+      }
+      redo_.clear();
+      stepAt_ = now;
+      stepPress_ = presses_;
+    }
+  }
   error_.clear();
   if (error) error->clear();
   return true;
@@ -638,6 +691,7 @@ bool Ui::askSong(int index, SongJob job) {
       songJobs_.erase(songJobs_.begin() + (std::ptrdiff_t)i);
     }
   job.clip = index;
+  job.of = idOf(index);
   job.song = clip->song;
   // Always at one rate, whatever the device runs at: the engine converts a pad's rate, and a render stays good everywhere.
   job.id = r->requestFile(session::resolveSetPath(setFolder_, clip->song), songOptions_);
@@ -681,7 +735,7 @@ bool Ui::setClipStems(int index, std::vector<session::StemGroup> groups, std::st
     for (int id = 0; id < session::kStemIds; id++)
       if (clear || !(kept >> id & 1u)) clip->faders[id] = session::StemFader();
     return true;
-  }, "stems", error);
+  }, clear ? "clear stems" : "make stems", error);
   if (!done) return false;
   for (int id = 0; id < session::kStemIds; id++)
     if (clear || !(kept >> id & 1u)) perform_.setStemFader(index, id, session::StemFader());
@@ -804,6 +858,7 @@ void Ui::askStems(int index) {
   SongJob job;
   job.stems = true;
   job.clip = index;
+  job.of = idOf(index);
   job.song = clip->song;
   job.id = r->requestStemsFile(session::resolveSetPath(setFolder_, clip->song), songOptions_, clip->stemGroups);
   songJobs_.push_back(std::move(job));
@@ -813,6 +868,7 @@ void Ui::takeSongs() {
   if (songJobs_.empty() || !songs_) return;
   for (size_t i = 0; i < songJobs_.size();) {
     SongJob& waiting = songJobs_[i];
+    waiting.clip = clipOf(waiting.of);   // an undo may have moved it
     const session::Clip* clip = perform_.set().clip(waiting.clip);
     const bool wanted = clip && clip->song == waiting.song && perform_.set().clipInUse(waiting.clip);
     const SongState state = wanted ? songs_->state(waiting.id) : SongState();
@@ -837,10 +893,15 @@ void Ui::takeSongs() {
         for (size_t k = 0; same && k < state.layers.size(); k++) same = clip->layers[k].file == state.layers[k].file;
         // Even the same layers are applied: their files may have just been made again, and the pad reads them then.
         const std::string said = error_;
-        const bool put = edit([&](session::Set* set, std::string*) {
+        const bool put = apply([&](session::Set* set, std::string*) {
           applyStems(set->clip(job.clip), state.stemKey, state.layers);
           return true;
-        }, "stems");
+        }, "stems", Change::Render, nullptr);
+        fold(job.of, [&](session::Set* set, int index) {
+          session::Clip* c = set->clip(index);
+          if (c->song == job.song && c->songKey == state.key && !c->stemGroups.empty() && state.stemKey == stemsKey(state.key, c->stemGroups))
+            applyStems(c, state.stemKey, state.layers);
+        });
         if (put) error_ = said;   // what arrives by itself does not take a message off the screen
         if (put && !same) note("song: '" + name + "': its stems are ready");
       } else if (state.status == SongStatus::Failed) {
@@ -851,11 +912,15 @@ void Ui::takeSongs() {
       continue;
     }
     if (state.status == SongStatus::Ready) {
+      fold(job.of, [&](session::Set* set, int index) {
+        session::Clip* c = set->clip(index);
+        if (c->song == job.song && (c->songKey != state.key || c->audio != state.song.wavPath)) applySong(c, state.key, state.song);
+      });
       if (clip->songKey != state.key || clip->audio != state.song.wavPath) {
-        const bool put = edit([&](session::Set* set, std::string*) {
+        const bool put = apply([&](session::Set* set, std::string*) {
           applySong(set->clip(job.clip), state.key, state.song);
           return true;
-        }, "song");
+        }, "song", Change::Render, nullptr);
         if (put) {
           fileCheckFor_.clear();
           const session::Clip* now = perform_.set().clip(job.clip);
@@ -869,15 +934,32 @@ void Ui::takeSongs() {
     } else {
       const std::string why = state.message.empty() ? "the song could not be rendered" : state.message;
       if (job.import) {
-        edit([&](session::Set* set, std::string*) {
+        // The pad goes back to what it was, here and in the history.
+        const auto revert = [&](session::Set* set, int index) {
           if (!job.fresh) {
-            *set->clip(job.clip) = job.before;
-            return true;
+            *set->clip(index) = job.before;
+            return;
           }
           for (session::Cell& cell : set->cells)
-            if (cell.kind == session::CellKind::Clip && cell.clip == job.clip) cell = session::Cell();
+            if (cell.kind == session::CellKind::Clip && cell.clip == index) cell = session::Cell();
+        };
+        apply([&](session::Set* set, std::string*) {
+          revert(set, job.clip);
           return true;
-        }, "song");
+        }, "song", Change::App, nullptr);
+        fold(job.of, [&](session::Set* set, int index) {
+          if (set->clip(index)->song == job.song) revert(set, index);
+        });
+        // A step whose edit is now nothing is no step.
+        const std::string now = textOf(writable());
+        while (!undo_.empty()) {
+          session::Set was = undo_.back().set;
+          was.bpm = perform_.bpm();
+          perform_.mixer().store(&was);
+          if (textOf(was) != now) break;
+          undo_.pop_back();
+          steps_--;
+        }
         error_ = "'" + name + "': " + why;
         // What it goes back to may be a song that was not ready either.
         if (!job.fresh && job.before.fromSong()) askSong(job.clip, SongJob());
@@ -890,10 +972,15 @@ void Ui::takeSongs() {
   if (!songJobs_.empty()) return;
   // All there: what this set plays stays, and of the rest only the newest few gigabytes.
   std::set<std::string> keep;
-  for (const session::Clip& clip : perform_.set().clips) {
-    if (!clip.songKey.empty()) keep.insert(clip.songKey);
-    if (!clip.stemKey.empty()) keep.insert(clip.stemKey);
-  }
+  const auto kept = [&keep](const session::Set& set) {
+    for (const session::Clip& clip : set.clips) {
+      if (!clip.songKey.empty()) keep.insert(clip.songKey);
+      if (!clip.stemKey.empty()) keep.insert(clip.stemKey);
+    }
+  };
+  kept(perform_.set());
+  for (const std::deque<Step>* list : {&undo_, &redo_})   // UNDO and REDO bring these back without rendering
+    for (const Step& step : *list) kept(step.set);
   songs_->prune(kSongCacheBytes, std::move(keep));
 }
 
@@ -902,6 +989,7 @@ void Ui::detectTempo(int index, bool follow, bool trim, bool warp) {
   if (!clip || clip->audio.empty()) return;
   Found job;
   job.clip = index;
+  job.id = idOf(index);
   job.audio = clip->audio;
   job.follow = follow;
   job.trim = trim;
@@ -942,14 +1030,12 @@ void Ui::takeTempos() {
       continue;
     }
     detecting_--;
-    const session::Clip* clip = perform_.set().clip(f.clip);
-    if (!clip || clip->audio != f.audio) continue;   // it has another file by now
-    if (f.bpm <= 0.0) {
-      note("tempo: none found in '" + clip->name + "'");
-      continue;
-    }
-    edit([&](session::Set* set, std::string*) {
-      session::Clip* c = set->clip(f.clip);
+    const int index = clipOf(f.id);
+    const session::Clip* clip = perform_.set().clip(index);
+    // An import's listening is the app's own doing: it goes wherever that clip is, in the history too. FIND, TRIM and WARP
+    // are a person's, and a step; theirs is dropped when the clip has gone.
+    const bool byItself = f.follow;
+    const auto put = [&f](session::Clip* c) {
       c->warp.clear();   // one steady tempo, or the new markers
       c->bpm = f.bpm;
       if (f.warp) {
@@ -979,7 +1065,7 @@ void Ui::takeTempos() {
           c->setRegion((int64_t)std::llround(c->frameAt(from)), (int64_t)std::llround(c->frameAt(to)));
         }
         c->sync = c->keepPitch = true;
-        return true;
+        return;
       }
       if (f.follow && f.exact) c->sync = true;
       if (f.trim && !f.exact && f.loopBeats > 0) {
@@ -988,10 +1074,25 @@ void Ui::takeTempos() {
       } else if (f.trim) {
         c->setRegion(0, 0);
       }
+    };
+    if (byItself && f.bpm > 0.0) {
+      fold(f.id, [&](session::Set* set, int at) {
+        session::Clip* c = set->clip(at);
+        if (c->audio == f.audio && c->bpm <= 0.0) put(c);   // one with a tempo has it from someone
+      });
+    }
+    if (!clip || clip->audio != f.audio) continue;   // it has another file by now
+    if (!byItself && !perform_.set().clipInUse(index)) continue;
+    if (f.bpm <= 0.0) {
+      note("tempo: none found in '" + clip->name + "'");
+      continue;
+    }
+    apply([&](session::Set* set, std::string*) {
+      put(set->clip(index));
       return true;
-    }, "tempo");
+    }, f.warp ? "warp" : f.trim ? "trim" : "tempo", byItself ? Change::App : Change::Step, nullptr);
     char b[160];
-    const session::Clip* heard = perform_.set().clip(f.clip);
+    const session::Clip* heard = perform_.set().clip(index);
     if (heard->warped())
       std::snprintf(b, sizeof b, "warp: '%s', %d beats, about %.2f BPM", heard->name.c_str(), (int)heard->warp.size(), heard->bpm);
     else
@@ -1274,12 +1375,15 @@ bool Ui::clearSelected(std::string* error) {
   const int track = selectedTrack_, scene = selectedScene_;
   const int clip = perform_.set().clipAt(track, scene);
   const bool playing = clip >= 0 && perform_.playingClip(track) == clip;
+  const session::Clip* had = perform_.set().clip(clip);
+  const std::string name = had ? had->name : std::string();
   const bool done = edit([&](session::Set* set, std::string* why) {
     if (!set->inGrid(track, scene)) { *why = "press a pad first"; return false; }
     set->setCell(track, scene, session::Cell());
     return true;
   }, "clear", error);
-  if (done && playing) perform_.stopTrack(track);   // a cleared clip does not play on with no pad to show it
+  if (done && playing) perform_.stopTrack(track, true);   // a cleared clip does not play on with no pad to show it
+  if (done && had) note("cleared " + name + ": UNDO brings it back");
   return done;
 }
 
@@ -1354,7 +1458,9 @@ bool Ui::openSet(std::string* error) {
   if (path.empty()) return fail("the dialog named no file");
   // The same call a shell's --set makes: one way in, so a picked set and a named one behave the same (its refusals say
   // why, and the set that was open stays open).
-  return loadSet(path, error);
+  if (!loadSet(path, error)) return false;
+  forgetAutosave();   // what was left unsaved has been given up
+  return true;
 }
 
 bool Ui::filePicked(FilePurpose purpose, const std::string& path, const std::string& why) {
@@ -1364,27 +1470,67 @@ bool Ui::filePicked(FilePurpose purpose, const std::string& path, const std::str
     note((purpose == FilePurpose::OpenAudio ? "import: " : "set: ") + why);
     return false;
   }
-  return purpose == FilePurpose::OpenAudio ? importSelected(path) : loadSet(path);
+  if (purpose == FilePurpose::OpenAudio) return importSelected(path);
+  if (purpose == FilePurpose::SaveSet) {   // a save dialog that could not answer at once
+    if (!saveTo(path, nullptr)) return false;
+    if (ask_ != Ask::None) answer(Answer::Save);
+    return true;
+  }
+  if (purpose == FilePurpose::KeepSet) {   // the copy is made
+    note("set: a copy is kept");
+    if (ask_ == Ask::Open) openAsked();
+    return true;
+  }
+  if (!loadSet(path)) return false;
+  forgetAutosave();
+  return true;
 }
 
 bool Ui::restore(const std::string& autosaved, const std::string& path, std::string* error) {
   if (!loadSet(autosaved, error)) return false;
   setPath_ = path;
+  // Its files are named from where the set is, not from where the autosave was.
+  const std::string folder = path.empty() ? std::string() : session::setFolderFor(path);
+  if (folder != setFolder_) {
+    dropSongs();
+    session::Set copy = perform_.liveSet();
+    for (session::Clip& clip : copy.clips) {
+      if (!clip.audio.empty()) clip.audio = session::setRelativePath(folder, session::resolveSetPath(setFolder_, clip.audio));
+      if (!clip.song.empty()) clip.song = session::setRelativePath(folder, session::resolveSetPath(setFolder_, clip.song));
+    }
+    std::string why;
+    if (!perform_.moveTo(copy, folder, &why)) return failSet(why, error);
+    setFolder_ = folder;
+    fileCheckFor_.clear();
+    askSongs();
+  }
+  // Unsaved where it differs from the file; with no file to differ from, unsaved.
+  session::Set file;
+  savedText_.clear();
+  if (!path.empty() && session::loadSet(path, &file, nullptr)) {
+    session::MixerState mix;
+    mix.load(file);
+    mix.store(&file);
+    savedText_ = textOf(file);
+  }
+  savedSteps_ = -1;
+  revision_++;
   return true;
 }
 
+bool Ui::failSet(const std::string& why, std::string* error) {
+  error_ = why;
+  note("set: " + why);
+  if (error) *error = why;
+  return false;
+}
+
 bool Ui::save(std::string* error) {
-  auto fail = [&](const std::string& why) {
-    error_ = why;
-    note("set: " + why);
-    if (error) *error = why;
-    return false;
-  };
   std::string path = setPath_;
   if (path.empty()) {
     // A set that has no file yet: the shell's save dialog names one. Without a dialog there is nowhere to put it, and
     // saying so is better than writing into whatever folder the app happens to be started in.
-    if (!chooser_) return fail("this build has no file dialog: open a set with --set first");
+    if (!chooser_) return failSet("this build has no file dialog: open a set with --set first", error);
     FileRequest request;
     request.purpose = FilePurpose::SaveSet;
     request.title = "Save the set";
@@ -1396,11 +1542,14 @@ bool Ui::save(std::string* error) {
         if (error) error->clear();
         return false;
       }
-      return fail(why);
+      return failSet(why, error);
     }
-    if (path.empty()) return fail("the dialog named no file");
+    if (path.empty()) return failSet("the dialog named no file", error);
   }
+  return saveTo(path, error);
+}
 
+bool Ui::saveTo(const std::string& path, std::string* error) {
   // A stored audio path is relative to the set's folder (decision 25), so a set saved into another folder takes its
   // files with it: each path that lived inside the old folder is written relative to the new one, and one that was
   // already absolute stays as it is (it names the same file wherever the set goes). Only a set with no file yet can
@@ -1416,6 +1565,7 @@ bool Ui::save(std::string* error) {
         clip.audio = session::setRelativePath(folder, file);
       }
     }
+    std::vector<std::pair<size_t, std::string>> songsAt;   // jobs that follow their song, once the move has worked
     // A song goes into the set's own media folder, so the set can be rendered again wherever it is opened.
     for (size_t i = 0; i < copy.clips.size(); i++) {
       session::Clip& clip = copy.clips[i];
@@ -1426,23 +1576,39 @@ bool Ui::save(std::string* error) {
         note("song: '" + clip.name + "' was not copied into the set: " + whyNot);
         stored = file;
       }
-      for (SongJob& job : songJobs_)
-        if (job.clip == (int)i && job.song == clip.song) job.song = stored;
+      for (size_t j = 0; j < songJobs_.size(); j++)
+        if (songJobs_[j].clip == (int)i && songJobs_[j].song == clip.song) songsAt.push_back({j, stored});
       clip.song = stored;
     }
     // An edit like any other: the same files under other names, so what plays goes on.
     std::string why;
-    if (!perform_.moveTo(copy, folder, &why)) return fail(why.empty() ? "the set did not reopen next to its new file" : why);
+    if (!perform_.moveTo(copy, folder, &why)) return failSet(why.empty() ? "the set did not reopen next to its new file" : why, error);
+    for (const auto& moved : songsAt) songJobs_[moved.first].song = moved.second;
+    // The history names its files from the same folder.
+    for (std::deque<Step>* list : {&undo_, &redo_})
+      for (Step& step : *list) {
+        step.text.clear();
+        for (session::Clip& clip : step.set.clips) {
+          if (!clip.audio.empty() && !setFolder_.empty())
+            clip.audio = session::setRelativePath(folder, session::resolveSetPath(setFolder_, clip.audio));
+          if (clip.song.empty()) continue;
+          const std::string file = session::resolveSetPath(setFolder_, clip.song);
+          std::string stored, whyNot;
+          clip.song = keepSong(folder, file, &stored, &whyNot) ? stored : file;
+        }
+      }
     setFolder_ = folder;
     fileCheckFor_.clear();
   }
 
   std::string why;
-  if (!perform_.saveSet(path, &why)) return fail(why.empty() ? "the set did not save" : why);
+  if (!perform_.saveSet(path, &why)) return failSet(why.empty() ? "the set did not save" : why, error);
   setPath_ = path;
   bpm_ = perform_.bpm();
   error_.clear();
   note("set: saved " + path);
+  markSaved();
+  forgetAutosave();
   if (error) error->clear();
   return true;
 }
@@ -1665,10 +1831,20 @@ void Ui::pump() {
   takeSongs();
   noteStems();
   if (const std::string why = perform_.takeStretchNote(); !why.empty()) note("pad: " + why);
+  if (!startNote_.empty()) {   // said here: what was opened after the start must not have covered it
+    error_ = std::exchange(startNote_, std::string());
+    note("set: " + error_);
+  }
+  if (autosaveEvery_ > 0.0 && !quitting_ && now - autosavedAt_ >= autosaveEvery_) {
+    autosavedAt_ = now;
+    if (checkUnsaved(false)) autosaveNow();
+    else if (autosaved_) forgetAutosave();   // undone back to the file
+  }
 }
 
 void Ui::frame() {
   pump();
+  if (ImGui::IsMouseClicked(0)) presses_++;
 
   // What the engine's pad pool refused (a clip with no file, a clip past its 256 pads): said once, in the log, where
   // the launch lines are. A launch on such a clip is refused at the press, so this is the same story, earlier.
@@ -1710,6 +1886,14 @@ void Ui::frame() {
     return;
   }
 
+  // Ctrl or Cmd with Z, with Shift or with Y: not while a field is typed in or something is held.
+  if ((io.KeyCtrl || io.KeySuper) && !io.WantTextInput && !mapping_ && !ImGui::IsAnyItemActive()) {
+    const bool z = ImGui::IsKeyPressed(ImGuiKey_Z, false);
+    if (z && !io.KeyShift) undo();
+    else if (z || ImGui::IsKeyPressed(ImGuiKey_Y, false)) redo();
+  }
+  if (ask_ != Ask::None && ImGui::IsKeyPressed(ImGuiKey_Escape, false)) answer(Answer::Cancel);
+
   // While controls are mapped they are only pictures of themselves: a press picks one (pickAt), and none of them acts.
   const bool mapping = mapping_;
   ImGui::PushStyleVar(ImGuiStyleVar_DisabledAlpha, mapping ? 1.0f : ImGui::GetStyle().DisabledAlpha);
@@ -1723,8 +1907,9 @@ void Ui::frame() {
   // Less height, or more scenes, than there is comfortable room for: everything but the grid gives some up.
   const bool low = room.y < S(640) || (room.y < S(820) && perform_.set().sceneCount() > 6);
   // A phone on its side has room for the grid and one thing more: the mixer, or the panel while it is being used.
-  const bool tight = room.y < S(480), asked = editing_ || cueing_ || mapping || (desk && setPanel_);   // the desk has SET in its bar
-  const bool stemsPage = mixPage_ == 4 && !editing_, stemsBig = stemsPage && !cueing_ && !mapping && !(desk && setPanel_);
+  const bool asking = ask_ != Ask::None;
+  const bool tight = room.y < S(480), asked = editing_ || cueing_ || mapping || asking || (desk && setPanel_);   // the desk has SET in its bar
+  const bool stemsPage = mixPage_ == 4 && !editing_, stemsBig = stemsPage && !cueing_ && !mapping && !asking && !(desk && setPanel_);
   const bool showPanel = (!tight || asked) && !stemsBig, showMixer = !tight || !asked;
   const float gap = S(4);
   const float barH = desk ? S(46) : wide ? S(44) : 2.0f * S(44) + gap;
@@ -1766,6 +1951,7 @@ void Ui::frame() {
 
   // ---- the panel: a rule, its title on ink, its tabs at the far end, and what it is about
   saveBox_ = loopBox_ = syncBox_ = songBox_ = panelTab_[0] = panelTab_[1] = Box();
+  openBox_ = unsavedBox_ = undoBox_[0] = undoBox_[1] = askBox_[0] = askBox_[1] = askBox_[2] = Box();
   if (showPanel) {
     const float titleH = S(24);
     const session::Set& set = perform_.set();
@@ -1778,9 +1964,11 @@ void Ui::frame() {
     const float tabW = S(58);
     std::string title;
     bool missing = false;
-    if (mapping) title = "MIDI";
+    const bool aboutSet = asking || (!mapping && !cueing_ && setPanel_);
+    const bool mark = aboutSet && checkUnsaved(true), tabs = asking || (!mapping && !cueing_);
+    if (aboutSet) title = "SET  ·  " + set.name;
+    else if (mapping) title = "MIDI";
     else if (cueing_) title = "CUE";
-    else if (setPanel_) title = "SET  ·  " + set.name;
     else if (!picked) title = "CLIP";
     else {
       title = set.tracks[(size_t)selectedTrack_].name + " / " + set.scenes[(size_t)selectedScene_].name + "  ·  " +
@@ -1807,21 +1995,40 @@ void Ui::frame() {
       }
     }
     const float titleSize = tiny() * 1.12f;
-    title = fit(title, gBold, titleSize, width - 2.0f * tabW - S(28));
+    const float markW = mark ? gBold->CalcTextSizeA(tiny(), FLT_MAX, 0.0f, "UNSAVED").x + S(10) : 0.0f;
+    title = fit(title, gBold, titleSize, width - (tabs ? 4.0f * tabW : 0.0f) - S(28) - (mark ? markW + S(6) : 0.0f));
     const float titleW = gBold->CalcTextSizeA(titleSize, FLT_MAX, 0.0f, title.c_str()).x + S(16);
-    const ImU32 chip = missing ? kPink : mapping || cueing_ ? kGreen : kInk;
+    const ImU32 chip = missing ? kPink : !aboutSet && (mapping || cueing_) ? kGreen : kInk;
     dl->AddRectFilled(ImVec2(origin.x, panelY + S(3)), ImVec2(origin.x + titleW, panelY + titleH - S(3)), chip);
     dl->AddText(gBold, titleSize, ImVec2(origin.x + S(8), panelY + (titleH - titleSize) * 0.5f), missing ? kInk : kInverse, title.c_str());
-    if (!mapping && !cueing_) {
+    if (mark) {
+      unsavedBox_ = rectOf(ImVec2(origin.x + titleW + S(6), panelY + S(4)), ImVec2(origin.x + titleW + S(6) + markW, panelY + titleH - S(4)));
+      dl->AddRectFilled(unsavedBox_.min, unsavedBox_.max, kPink);
+      dl->AddText(gBold, tiny(), ImVec2(unsavedBox_.min.x + S(5), panelY + (titleH - tiny()) * 0.5f), kInk, "UNSAVED");
+    }
+    if (tabs) {
+      for (int i = 0; i < 2; i++) {   // UNDO and REDO, then the tabs
+        const ImVec2 at(origin.x + width - (float)(4 - i) * tabW, panelY);
+        ImGui::BeginDisabled(i ? redo_.empty() : undo_.empty());
+        const bool hit = cellButton(i ? "##redo" : "##undo", nullptr, i ? "REDO" : "UNDO", at, ImVec2(tabW, titleH));
+        undoBox_[i] = rectOf(ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
+        tip(i ? "Ctrl+Shift+Z" : "Ctrl+Z");
+        ImGui::EndDisabled();
+        if (hit) i ? redo() : undo();
+      }
       for (int i = 0; i < 2; i++) {
         const ImVec2 at(origin.x + width - (float)(2 - i) * tabW, panelY);
-        if (cellButton(i ? "##tabset" : "##tabclip", nullptr, i ? "SET" : "CLIP", at, ImVec2(tabW, titleH), setPanel_ == (i == 1))) setPanel_ = i == 1;
+        if (cellButton(i ? "##tabset" : "##tabclip", nullptr, i ? "SET" : "CLIP", at, ImVec2(tabW, titleH), setPanel_ == (i == 1))) {
+          setPanel_ = i == 1;
+          ask_ = Ask::None;   // a tab leaves the question
+        }
         panelTab_[i] = rectOf(ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
       }
     }
     const ImVec2 at(origin.x, panelY + titleH + S(6));
     ImGui::SetCursorScreenPos(at);
-    if (mapping) midiPanel(width);
+    if (ask_ != Ask::None) askPanel(at, width, newsY - S(4) - at.y);
+    else if (mapping) midiPanel(width);
     else if (cueing_) cuePanel(width);
     else if (setPanel_) setPanel(at, width, cellRowH, newsY - S(4));
     else clipPanel(at, width, cellRowH);
@@ -3050,6 +3257,53 @@ void Ui::clipPanel(const ImVec2& at, float width, float h) {
   ImGui::GetWindowDrawList()->AddText(gFont, tiny() * 1.05f, ImVec2(at.x, at.y + std::ceil((float)n / (float)across) * (h + gap) + S(4)), kMuted, hint);
 }
 
+// ---- the question before unsaved work is left (decision 67): in the panel's place, so the grid plays on above it
+void Ui::askPanel(const ImVec2& at, float width, float height) {
+  ImDrawList* dl = ImGui::GetWindowDrawList();
+  const bool quit = ask_ == Ask::Quit, wide = width > S(560);
+  const float frame = S(3), pad = S(10), gap = S(6);
+  const float btnH = std::min(S(36), wide ? height - S(48) : (height - S(56) - gap) * 0.5f);
+  const float body = tiny() * 1.3f, small = tiny();
+  const float h = std::min(height, S(48) + (wide ? btnH : 2.0f * btnH + gap) + S(8));
+  dl->AddRectFilled(at, ImVec2(at.x + width, at.y + h), kPanel);
+  dl->AddRect(ImVec2(at.x + S(1), at.y + S(1)), ImVec2(at.x + width - S(1), at.y + h - S(1)), kPink, 0.0f, 0, frame);
+  const float inner = width - 2.0f * pad;
+  const bool copy = openReplaces_ && !quit, dirty = !copy || checkUnsaved(true);
+  const std::string head = copy ? "Keep a copy of \"" : "Save \"";
+  const std::string tail = quit ? "\" before quitting?" : "\" before opening another?";
+  const float tailW = gBold->CalcTextSizeA(body, FLT_MAX, 0.0f, (head + tail).c_str()).x;
+  const std::string title = head + fit(perform_.set().name, gBold, body, inner - tailW) + tail;
+  dl->AddText(gBold, body, ImVec2(at.x + pad, at.y + S(9)), kInk, fit(title, gBold, body, inner).c_str());
+  const int changes = savedSteps_ >= 0 ? std::abs(steps_ - savedSteps_) : 0;
+  char count[64] = "Changes are not saved.";
+  if (changes) std::snprintf(count, sizeof count, changes == 1 ? "%d change is not saved." : "%d changes are not saved.", changes);
+  const std::string about = copy ? (dirty ? std::string(count) + " " : std::string()) + "OPEN replaces the set on this phone."
+                                 : std::string(count) + (quit ? " The music stops when the app quits." : " The music stops when a set opens.");
+  dl->AddText(gFont, small, ImVec2(at.x + pad, at.y + S(29)), kMuted, fit(about, gFont, small, inner).c_str());
+
+  const char* const labels[3] = {quit ? "SAVE AND QUIT" : copy ? "KEEP A COPY, THEN OPEN" : "SAVE, THEN OPEN",
+                                 quit ? "QUIT WITHOUT SAVING" : dirty ? "OPEN WITHOUT SAVING" : "OPEN", "CANCEL"};
+  const float y = at.y + S(48);
+  ImVec2 where[3], size[3];
+  if (wide) {
+    const float w = std::min(S(220), (inner - 2.0f * gap) / 3.0f);
+    for (int i = 0; i < 3; i++) where[i] = ImVec2(at.x + pad + (float)i * (w + gap), y), size[i] = ImVec2(w, btnH);
+  } else {
+    const float w = std::floor(inner * 0.6f);
+    where[0] = ImVec2(at.x + pad, y), size[0] = ImVec2(inner, btnH);
+    where[1] = ImVec2(at.x + pad, y + btnH + gap), size[1] = ImVec2(w, btnH);
+    where[2] = ImVec2(at.x + pad + w + gap, y + btnH + gap), size[2] = ImVec2(inner - w - gap, btnH);
+  }
+  int chosen = -1;
+  for (int i = 0; i < 3; i++) {
+    ImGui::PushID(i);
+    if (cellButton("##ask", nullptr, labels[i], where[i], size[i], i == 0)) chosen = i;
+    askBox_[i] = rectOf(ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
+    ImGui::PopID();
+  }
+  if (chosen >= 0) answer((Answer)chosen);
+}
+
 // ---- the set's own panel: its file, its size, and what is only needed when something is wrong
 void Ui::setPanel(const ImVec2& at, float width, float h, float bottom) {
   const session::Set& set = perform_.set();
@@ -3065,7 +3319,8 @@ void Ui::setPanel(const ImVec2& at, float width, float h, float bottom) {
   const ImVec2 size(w, h);
   std::string why;   // a refusal lands in error_; a cancelled dialog says nothing
   ImGui::BeginDisabled(!chooser_);
-  if (cellButton("##open", nullptr, "OPEN", next(), size)) openSet(&why);
+  if (cellButton("##open", nullptr, "OPEN", next(), size)) requestOpen();
+  openBox_ = rectOf(ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
   tip("open a .tpset");
   ImGui::EndDisabled();
   ImGui::BeginDisabled(setPath_.empty() && !chooser_);
@@ -3280,6 +3535,11 @@ void Ui::finger(int id, Touch what, float x, float y) {
     return;
   }
   if (stopAllBox_.contains(at)) return stopAll();   // with EDIT on too, as the mouse does
+  // The panel's undo and the question, with EDIT on too.
+  if (undoBox_[0].contains(at)) return (void)undo();
+  if (undoBox_[1].contains(at)) return (void)redo();
+  for (int i = 0; i < 3; i++)
+    if (askBox_[i].contains(at)) return answer((Answer)i);
   if (editing_) return;
   const session::Set& set = perform_.set();
   f->id = id;   // held even over nothing, so its Up finds it
@@ -3399,8 +3659,10 @@ void Ui::setProfileFolder(const std::string& folder) {
 // The set the app opens with gets its sounds as soon as there is a folder to keep them in.
 void Ui::addDemo() {
   if (profileFolder_.empty() || !session::isSilentStarter(perform_.set())) return;
-  edit([this](session::Set* s, std::string* why) { return session::addDemoSounds(s, profileFolder_ + "/demo", why); }, "demo");
+  const bool clean = !checkUnsaved(false);
+  apply([this](session::Set* s, std::string* why) { return session::addDemoSounds(s, profileFolder_ + "/demo", why); }, "demo", Change::App, nullptr);
   perform_.mixer().setCrossfader(0.5);   // half its tracks are on either side: both are heard from the first press
+  if (clean) markSaved();
 }
 
 bool Ui::storeMidi(std::string* error) {
@@ -3423,7 +3685,7 @@ bool Ui::recallMidi(std::string* error) {
 
 bool Ui::changeMap(const std::function<void(std::vector<MidiBinding>*)>& change) {
   letGoMidi();
-  return edit([&](session::Set* s, std::string*) { change(&s->midi); return true; }, "midi");
+  return apply([&](session::Set* s, std::string*) { change(&s->midi); return true; }, "midi", Change::Aside, nullptr);
 }
 
 const MidiBinding* Ui::bindingFor(const MidiBinding& target) const {
@@ -3434,6 +3696,7 @@ const MidiBinding* Ui::bindingFor(const MidiBinding& target) const {
 
 void Ui::setMapping(bool on) {
   if (mapping_ == on) return;
+  if (on) ask_ = Ask::None;
   letGoMidi();
   mapper_.forgetKnobs();
   if (on) {

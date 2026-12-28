@@ -340,7 +340,7 @@ class Perform final : private BlockSink {
   // The finger came up: a gate or a repeat stops at its next line.
   void release(int track, int clip = -1);   // `clip`: the one the finger was on
   // The track's stop button (or a stop cell's own press, which press() forwards here).
-  int64_t stopTrack(int track);
+  int64_t stopTrack(int track, bool forEdit = false);   // forEdit: see Launcher::requestStop
   // The row's play button: every clip in the scene, every stop cell stops its track.
   void launchScene(int scene);
 

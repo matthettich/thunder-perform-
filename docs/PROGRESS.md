@@ -2,7 +2,7 @@
 
 Where the clip launcher stands and what comes next. Updated with every PR. The older log is `PROGRESS-ARCHIVE.md`.
 
-## Now (26 Dec 2026)
+## Now (27 Dec 2026)
 
 **One branch again.** The files, mixer and sound branches are merged into `dev`. A clip plays its own WAV from the exact
 frame it was launched on, and the mixer band changes what is heard. **Start from `dev`.**
@@ -22,12 +22,13 @@ frame it was launched on, and the mixer band changes what is heard. **Start from
 **The window** was redrawn in Thunder Plus's own cells (decision 48, `GUI-AUDIT.md`), and the set the app opens with has sounds.
 
 **The design plan** (25 Dec) is being built: step 1, the bar (decision 64), step 2, pads and marks (decision 65), and step 3,
-STOP ALL (decision 66), are done. **Paused there; go on with step 4 from `DESIGN-PLAN.md`,** which has the plan, the notes for
-steps 4 to 8, what the reviews found, and the state of the parked branch `phase5/stem-groups`.
+STOP ALL (decision 66), and step 4, UNDO and unsaved work (decision 67, PR #29), are done. **Go on with step 5 from
+`DESIGN-PLAN.md`,** which has the plan, the notes for steps 5 to 8, what the reviews found, and the state of the parked branch
+`phase5/stem-groups`. The Windows, Mac and Android shell changes of step 4 are only compiled by CI, and none has been tried by hand.
 
 ## What comes next, in order
 
-0. **The design plan, steps 4 to 8** (`DESIGN-PLAN.md`), before the device tests below: step 5 is the one to try on the Fold.
+0. **The design plan, steps 5 to 8** (`DESIGN-PLAN.md`), before the device tests below: step 5 is the one to try on the Fold.
 1. **Phase 1, last step:** the grid under real fingers on the Fold (two pads at once: only possible since decision 41, untested on a device), IMPORT and OPEN included.
 2. **Phase 2, tempo on real loops:** detection has only heard synthesized ones. Import a dozen real loops, note what it
    gets wrong, and correct `tempo.cpp` from that.
