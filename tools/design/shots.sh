@@ -42,6 +42,7 @@ shot repeat --grid 8 8 --playing --seconds 3 --repeat
 for z in "1280 560" "1280 600" "1280 720" "1100 700" "1440 900" "1920 1080"; do set -- $z
   for s in "marks --grid 8 8 --playing --seconds 3 --marks" "set --grid 8 8 --set-panel" "midi --grid 8 8 --midi"; do
     n=${s%% *}; $S --home $O/home --out $O/$1x$2-$n.ppm --size $1 $2 ${s#* } >/dev/null || echo "FAILED $1x$2-$n"; done; done
+shot levels --grid 8 8 --playing --seconds 3 --levels
 shot queue --grid 8 8 --playing --seconds 3 --queue
 shot queue4 --playing --seconds 3 --queue
 shot miditags --grid 8 8 --midi --playing --seconds 3 --queue

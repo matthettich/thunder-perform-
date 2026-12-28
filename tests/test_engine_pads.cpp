@@ -968,8 +968,239 @@ void sendsAreHeard() {
         "the reverb is added after it and dies away (" + std::to_string(peak(room, 6000, 12000)) + ", " + std::to_string(peak(room, 90000, 100000)) + ")");
 }
 
+// A level a track (ENGINE-PROPOSALS.md part 3, decision 73): the engine's own records, read as the window reads them.
+void trackLevelsAreHeard() {
+  const std::filesystem::path dir = std::filesystem::temp_directory_path() / "tp_engine_levels";
+  std::filesystem::create_directories(dir / "media");
+  std::vector<float> sig(96000);
+  for (size_t i = 0; i < sig.size(); i++) sig[i] = 0.25f * (float)std::sin(2.0 * 3.14159265358979323846 * 441.0 * (double)i / 48000.0);
+  writeWav((dir / "media" / "stereo.wav").string(), sig, &sig, true, 32);
+  tp::session::Set set;
+  set.reset(32, 1);
+  tp::session::Clip c;
+  c.name = "a sine";
+  c.audio = "media/stereo.wav";
+  c.frames = (int64_t)sig.size();
+  c.rate = 48000;
+  set.addClip(0, 0, c);
+
+  struct Run {
+    tp::HostCore host{hostOptions()};
+    tp::session::MixerState mix;
+    tp::perform::EnginePads pads{host};
+    std::vector<float> l, r;
+    int64_t frame = 0;
+    float peak[32] = {};
+    Run(const tp::session::Set& set, const std::string& folder, bool watch = true, int rate = 48000) {
+      mix.load(set);
+      pads.setMixer(&mix);
+      pads.setTrackLevels(watch);
+      std::string why;
+      check(pads.open(rate, &why) && pads.loadPads(set, folder, &why), "levels: the engine opens " + why);
+    }
+    void launch(int track) {
+      tp::perform::PadEvent e;
+      e.track = track;
+      e.clip = 0;
+      e.frame = frame + 256;
+      pads.padEvent(e);
+    }
+    // `frames` of audio, polled 60 times a second; `peak` is the most each track posted meanwhile.
+    void run(int64_t frames) {
+      std::fill(std::begin(peak), std::end(peak), 0.0f);
+      for (const int64_t end = frame + frames; frame < end; frame += 128) {
+        l.resize((size_t)frame + 128, 0.0f);
+        r.resize((size_t)frame + 128, 0.0f);
+        pads.renderPads(frame, 128, l.data() + frame, r.data() + frame);
+        if (frame % 800 >= 128) continue;
+        pads.collect();
+        for (int t = 0; t < 32; t++) peak[t] = std::max(peak[t], pads.takeTrackPeak(t));
+      }
+    }
+    float out(int64_t from) const {
+      float most = 0.0f;
+      for (size_t i = (size_t)from; i < l.size(); i++) most = std::max(most, std::fabs(l[i]));
+      return most;
+    }
+    float others(int track) const {
+      float most = 0.0f;
+      for (int t = 0; t < 32; t++)
+        if (t != track) most = std::max(most, peak[t]);
+      return most;
+    }
+  };
+  const std::string folder = dir.string();
+
+  float unity = 0.0f;
+  {
+    Run a(set, folder);
+    check(a.pads.trackLevels(), "levels: the subscription fits in the command ring after open()");
+    a.launch(3);
+    a.run(9600);
+    unity = a.peak[3];
+    check(std::fabs(unity - a.out(0)) < 0.01f * unity && unity > 0.1f,
+          "levels: with the fader at 0 dB, track 4's level is what is heard (" + std::to_string(unity) + " for " + std::to_string(a.out(0)) + ")");
+    check(a.others(3) < 1e-6f, "levels: and no other track has one");
+  }
+  for (int how = 0; how < 3; how++) {
+    static const char* const kHow[3] = {"with its fader at 0", "muted", "crossfaded out"};
+    Run a(set, folder);
+    if (how == 0) a.mix.setVolume(3, 0);
+    if (how == 1) a.mix.setMute(3, true);
+    if (how == 2) {
+      a.mix.setCrossfaderAssign(3, tp::session::CrossfaderAssign::A);
+      a.mix.setCrossfader(1.0f);
+    }
+    a.launch(3);
+    a.run(9600);
+    check(a.out(0) < 1e-6f && std::fabs(a.peak[3] - unity) < 0.01f * unity,
+          std::string("levels: ") + kHow[how] + " the track is silent and its level is there (" + std::to_string(a.peak[3]) + ")");
+  }
+  {
+    Run a(set, folder);
+    for (int band = 0; band < 3; band++) a.mix.setEq(3, band, 0);
+    a.pads.followEq();
+    a.launch(3);
+    for (int i = 0; i < 40; i++) {
+      a.pads.followEq();
+      a.run(800);
+    }
+    const float heard = a.out(a.frame - 800);
+    check(a.peak[3] < 0.8f * unity && std::fabs(a.peak[3] - heard) < 0.02f * unity,
+          "levels: the level is after the EQ: with every band gone it falls, to what is heard (" + std::to_string(a.peak[3]) + " for " + std::to_string(heard) + ")");
+  }
+  {
+    Run a(set, folder);
+    a.mix.setSend(3, 1, 255);   // the reverb: its tail is part of the track
+    a.pads.followEq();
+    a.launch(3);
+    a.run(9600);
+    tp::perform::PadEvent stop;
+    stop.kind = tp::session::Launcher::EventKind::Stop;
+    stop.track = 3;
+    stop.frame = a.frame;
+    a.pads.padEvent(stop);
+    a.run(4800);
+    a.run(4800);
+    check(a.peak[3] > 0.001f, "levels: a stopped clip's reverb still shows (" + std::to_string(a.peak[3]) + ")");
+    a.run(48000 * 8);
+    a.run(4800);
+    check(a.peak[3] < 1e-4f, "levels: and past the tail there is nothing new (" + std::to_string(a.peak[3]) + ")");
+    a.launch(3);
+    a.run(4800);
+    a.pads.allPadsStopped();
+    a.run(48000 * 9);
+    a.run(4800);
+    check(a.peak[3] < 1e-4f, "levels: an engine that was stopped decays to nothing (" + std::to_string(a.peak[3]) + ")");
+    a.launch(3);
+    for (const int64_t end = a.frame + 4800; a.frame < end; a.frame += 128) {
+      a.l.resize((size_t)a.frame + 128, 0.0f), a.r.resize((size_t)a.frame + 128, 0.0f);
+      a.pads.renderPads(a.frame, 128, a.l.data() + a.frame, a.r.data() + a.frame);
+    }
+    a.pads.dropTrackPeaks();
+    float left = 0.0f;
+    for (int t = 0; t < 32; t++) left = std::max(left, a.pads.takeTrackPeak(t));
+    check(left == 0.0f, "levels: what waits for a set that is gone is thrown away");
+    // Another rate is another engine: it is watched again.
+    a.pads.close();
+    std::string why;
+    check(a.pads.open(44100, &why) && a.pads.trackLevels() && a.pads.loadPads(set, folder, &why), "levels: an engine at another rate is watched " + why);
+    a.frame = 0;
+    a.launch(5);
+    a.run(9600);
+    check(a.peak[5] > 0.1f, "levels: and posts");
+  }
+  {
+    Run with(set, folder), without(set, folder, false);
+    check(!without.pads.trackLevels(), "levels: not asked for, the engine is not watched");
+    float seen = 0.0f, unwatched = 0.0f;
+    for (Run* a : {&with, &without}) {
+      a->mix.setSend(1, 0, 180);
+      a->mix.setSend(2, 1, 180);
+      a->mix.setFilter(3, -400);
+      a->pads.followEq();
+      for (int t = 0; t < 8; t++) a->launch(t);
+      a->run(48000);
+      (a == &with ? seen : unwatched) = a->peak[1];
+    }
+    check(with.l.size() == without.l.size() && std::memcmp(with.l.data(), without.l.data(), with.l.size() * sizeof(float)) == 0 &&
+              std::memcmp(with.r.data(), without.r.data(), with.r.size() * sizeof(float)) == 0 && with.out(0) > 0.1f && seen > 0.1f && unwatched == 0.0f,
+          "levels: the output is bit-equal with and without the watch");
+  }
+  // A set swapped in: the peaks the engine has not posted yet go too. `drop` false is what only emptying the ring did.
+  for (const bool drop : {false, true}) {
+    Run a(set, folder);
+    a.launch(3);
+    a.run(9600);
+    tp::perform::PadEvent stop;
+    stop.kind = tp::session::Launcher::EventKind::Stop;
+    stop.track = 3;
+    stop.frame = a.frame;
+    a.pads.padEvent(stop);
+    a.run(1024);
+    a.pads.collect();
+    a.pads.takeTrackPeak(3);
+    if (drop) a.pads.dropTrackPeaks();
+    a.run(9600);
+    check(drop ? a.peak[3] < 0.01f : a.peak[3] > 0.1f,
+          std::string("levels: ") + (drop ? "dropped, no old peak comes after" : "the engine's window still holds an old peak") + " (" + std::to_string(a.peak[3]) + ")");
+    if (!drop) continue;
+    a.launch(3);
+    a.run(9600);
+    check(a.pads.watchingLevels() && std::fabs(a.peak[3] - unity) < 0.01f * unity, "levels: and the watch is on as before");
+  }
+  // Switched while it plays (the speed test): the audio side tells the engine at its next block.
+  {
+    Run a(set, folder), steady(set, folder);
+    a.launch(3);
+    steady.launch(3);
+    a.run(9600);
+    a.pads.watchLevels(false);
+    check(a.pads.watchingLevels(), "levels: the switch waits for the audio thread");
+    a.run(128);
+    check(!a.pads.watchingLevels(), "levels: and is in from the next block");
+    a.run(800);   // what was already in the ring
+    a.run(9600);
+    check(a.peak[3] == 0.0f && a.out(a.frame - 800) > 0.1f, "levels: off, no record comes and the track plays on");
+    a.pads.watchLevels(true);
+    a.run(9600);
+    check(a.pads.watchingLevels() && std::fabs(a.peak[3] - unity) < 0.01f * unity, "levels: on again, they come again");
+    steady.run(a.frame);
+    check(a.l.size() == steady.l.size() && std::memcmp(a.l.data(), steady.l.data(), a.l.size() * sizeof(float)) == 0 &&
+              std::memcmp(a.r.data(), steady.r.data(), a.r.size() * sizeof(float)) == 0,
+          "levels: the output is bit-equal through the switching");
+    // A full command ring refuses it: it is tried again with the next block.
+    int filled = 0;
+    while (filled < 5000 && thunder_live_mix_set(a.pads.engine(), 9, THUNDER_LIVE_MIX_VOL, 100.0, -1.0, THUNDER_LIVE_NOW) == THUNDER_LIVE_OK) filled++;
+    a.pads.watchLevels(false);
+    a.run(128);
+    const bool waiting = a.pads.watchingLevels();
+    a.run(128);
+    check(filled < 5000 && waiting && !a.pads.watchingLevels(), "levels: refused by a full ring, the switch goes with a later block");
+  }
+  {
+    Run a(set, folder, false);
+    a.pads.watchLevels(false);
+    a.pads.watchLevels(true);
+    a.launch(3);
+    a.run(4800);
+    check(!a.pads.watchingLevels() && a.peak[3] == 0.0f, "levels: an engine opened unwatched stays so");
+  }
+  {
+    Run a(set, folder);
+    for (int t = 0; t < 32; t++) a.launch(t);
+    a.run(48000);
+    float least = 1.0f;
+    for (int t = 0; t < 32; t++) least = std::min(least, a.peak[t]);
+    a.run(48000 * 9);
+    check(least > 0.1f && stats(a.pads.engine()).evt_dropped == 0,
+          "levels: 32 tracks polled 60 times a second for 10 s drop no record (" + std::to_string(stats(a.pads.engine()).evt_dropped) + ")");
+  }
+}
+
 int main() {
   offline();
+  trackLevelsAreHeard();
   sendsAreHeard();
   cueIsHeard();
   repeatIsHeard();

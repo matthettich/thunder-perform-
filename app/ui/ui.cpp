@@ -16,6 +16,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <iterator>
 #include <cstdlib>
 #include <cctype>
 
@@ -388,8 +389,34 @@ bool quantizeCell(const char* id, const char* label, const ImVec2& at, const ImV
   return changed;
 }
 
+// Where a peak sits on a meter: -48 dB at the near end, 0 dB at the far one. kHot is where it turns pink.
+float meterPlace(float v) { return v <= 0.001f ? 0.0f : std::max(0.0f, 1.0f + 20.0f * std::log10(v) / 48.0f); }
+constexpr float kHot = 0.7f;
+
+// A track's level along the bottom of its fader (decision 73), and what was drawn of it.
+struct Level {
+  float level, hold;
+  Ui::LevelBar* drawn;
+};
+
+void drawLevel(ImDrawList* dl, const Level& v, const ImVec2& a, const ImVec2& b) {
+  const float level = meterPlace(std::min(1.0f, v.level)), hold = meterPlace(std::min(1.0f, v.hold));
+  if (hold <= 0.0f) return;   // nothing when nothing sounds
+  const float left = a.x + S(1), w = b.x - S(1) - left, bottom = b.y - S(1), top = bottom - S(3), hot = meterPlace(kHot);
+  const ImU32 ink = fade(kInk), pink = fade(kPink);
+  // Over the hot point the whole bar turns: its far end is where the cap of a fader near the top stands.
+  if (level > 0.0f) dl->AddRectFilled(ImVec2(left, top), ImVec2(left + w * level, bottom), level > hot ? pink : ink);
+  const float tick = left + std::min(w - S(1), w * hold);
+  dl->AddLine(ImVec2(tick, top), ImVec2(tick, bottom), pink, S(2));
+  v.drawn->bar.valid = true;
+  v.drawn->bar.min = ImVec2(left, top);
+  v.drawn->bar.max = ImVec2(std::max(left + w * level, tick + S(1)), bottom);
+  v.drawn->pink = level > hot;
+}
+
 // The last widget as a fader: a trough, filled from `from` to where it is, and a cap of ink. Its name and value are in it.
-void drawFader(ImDrawList* dl, float at, float from, const char* label, const char* value, bool named, float capW = 0.0f) {
+void drawFader(ImDrawList* dl, float at, float from, const char* label, const char* value, bool named, float capW = 0.0f,
+               const Level* level = nullptr) {
   const ImVec2 a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax();
   const float cap = capW > 0.0f ? capW : S(6), h = b.y - a.y, inset = cap * 0.5f + S(2);
   const float x = a.x + inset + (b.x - a.x - 2.0f * inset) * std::min(1.0f, std::max(0.0f, at));
@@ -397,6 +424,8 @@ void drawFader(ImDrawList* dl, float at, float from, const char* label, const ch
   dl->AddRectFilled(a, b, fade(kPanel));
   dl->AddRectFilled(ImVec2(std::min(x0, x), a.y), ImVec2(std::max(x0, x), b.y), fade(kPanel2));
   if (from > 0.0f) dl->AddLine(ImVec2(x0, a.y), ImVec2(x0, b.y), fade(kDim), S(1));
+  // Before the value and the cap, so it is never over them.
+  if (level) drawLevel(dl, *level, a, b);
   dl->AddRect(a, b, fade(kInk), 0.0f, 0, S(1));
   const float size = tiny();
   const float y = a.y + (h - size) * 0.5f;
@@ -624,11 +653,14 @@ bool Ui::loadSet(const std::string& path, std::string* error) {
     return false;
   }
   resetHistory();
+  endSpeed("speed test stopped: another set opened");
   ask_ = Ask::None;
   mapper_ = session::MidiMapper();   // what the old set's faders were is nothing to this one
   forgetStems();
   askedScene_ = runScene_ = markedScene_ = -1;
   for (Count& c : count_) c = Count();
+  std::fill(std::begin(trackLevel_), std::end(trackLevel_), 0.0f);
+  std::fill(std::begin(trackHold_), std::end(trackHold_), 0.0f);
   closeGroups();
   dropSongs();
   // The set's own folder is what its stored audio paths are relative to; only a set that loaded may name it.
@@ -1999,6 +2031,9 @@ void Ui::onHostStopped() {
   tonePlaying_ = false;
   level_ = 0.0f;
   hold_ = 0.0f;
+  std::fill(std::begin(trackLevel_), std::end(trackLevel_), 0.0f);
+  std::fill(std::begin(trackHold_), std::end(trackHold_), 0.0f);
+  endSpeed("speed test stopped: the audio stopped");
   letGoMidi();
   perform_.hostStopped();
 }
@@ -2021,6 +2056,7 @@ void Ui::saveAway() {
 }
 
 bool Ui::leave() {
+  endSpeed("speed test stopped: the app was left");
   saveAway();
   if (away_) return true;
   if (audible()) {
@@ -2278,13 +2314,16 @@ void Ui::pump() {
   perform_.collect();
   const double now = nowSeconds();
   watchOutput(now);
-  const double dt = std::min(0.25, std::max(0.0, now - lastMeter_));
+  tickSpeed(now);
+  const double gap = now - lastMeter_;
+  const double dt = std::min(0.25, std::max(0.0, gap));
   lastMeter_ = now;
 
   const float peak = host_.takePeak();
   const float decay = (float)std::exp(-dt * 5.0);
   level_ = std::max(peak, level_ * decay);
   hold_ = std::max(level_, hold_ - (float)dt * 0.35f);
+  meterTracks(gap, (float)dt);
 
   const std::string lines = host_.drain();
   size_t from = 0;
@@ -2311,6 +2350,108 @@ void Ui::pump() {
     autosavedAt_ = now;
     if (checkUnsaved(false)) autosaveNow();
     else if (autosaved_) forgetAutosave();   // undone back to the file
+  }
+}
+
+// ---- the speed test: the levels on against off, on the phone itself ---------------------------------------------------
+
+namespace {
+// On and off in turn, mirrored, so that a phone that warms up or clocks down counts against both alike.
+constexpr bool kSpeedOn[8] = {true, false, false, true, true, false, false, true};
+}  // namespace
+
+bool Ui::clipsOn(bool queuedToo) const {
+  if (!host_.running() || !perform_.playing()) return false;
+  for (int t = 0; t < perform_.set().trackCount(); t++)
+    if (perform_.playingClip(t) >= 0 || (queuedToo && perform_.queuedClip(t) >= 0)) return true;
+  return false;
+}
+
+void Ui::toggleSpeedTest() {
+  if (speedTesting()) return endSpeed("speed test stopped");
+  if (!clipsOn(false)) return refuse("speed test: start some clips first");
+  if (!perform_.enginePads() || !perform_.enginePads()->trackLevels()) return refuse("speed test: there are no levels to switch");
+  speed_.window = 0;
+  speed_.measuring = false;
+  speed_.from = speed_.heardAt = nowSeconds();
+  speed_.sum[0] = speed_.sum[1] = HostCore::Load();
+  perform_.watchLevels(kSpeedOn[0]);
+}
+
+void Ui::endSpeed(const char* why) {
+  if (!speedTesting()) return;
+  speed_.window = -1;
+  perform_.watchLevels(true);
+  if (why) say(why);
+}
+
+void Ui::tickSpeed(double now) {
+  if (!speedTesting()) return;
+  if (!host_.running() || away_ || soundLost_) return endSpeed("speed test stopped: the audio stopped");
+  if (clipsOn(true)) speed_.heardAt = now;
+  else if (now - speed_.heardAt > 1.0) return endSpeed("speed test stopped: the music stopped");
+  const double t = now - speed_.from;
+  if (!speed_.measuring) {   // the switch is not in yet, and what it left behind
+    if (t >= speed_.skip) host_.takeLoad(), speed_.measuring = true;
+    return;
+  }
+  if (t < speed_.seconds) return;
+  const HostCore::Load w = host_.takeLoad();
+  if (w.frames <= 0) return endSpeed("speed test stopped: the audio stopped");
+  HostCore::Load& sum = speed_.sum[kSpeedOn[speed_.window] ? 1 : 0];
+  sum.ns += w.ns;
+  sum.frames += w.frames;
+  sum.late += w.late;
+  sum.worst = std::max(sum.worst, w.worst);
+  if (++speed_.window < 8) {
+    perform_.watchLevels(kSpeedOn[speed_.window]);
+    speed_.from = now;
+    speed_.measuring = false;
+    return;
+  }
+  const double rate = (double)std::max(1, host_.sampleRate());
+  const auto share = [rate](const HostCore::Load& l) { return 100.0 * (double)l.ns * rate / ((double)l.frames * 1e9); };
+  const HostCore::Load &off = speed_.sum[0], &on = speed_.sum[1];
+  char b[96];
+  std::snprintf(b, sizeof b, "speed: levels on %.1f%%, off %.1f%% of a block", share(on), share(off));
+  speed_.line[0] = b;
+  std::snprintf(b, sizeof b, "worst block on %.0f%%, off %.0f%%, late %lld / %lld", 100.0 * on.worst, 100.0 * off.worst, (long long)on.late, (long long)off.late);
+  speed_.line[1] = b;
+  endSpeed(nullptr);
+  note(speed_.line[0]);
+  say("speed test done: see SET");
+}
+
+// Each track's level (decision 73), kept as it left the effects (the gain is applied where it is drawn): as OUT's, fast up, a slow decay and a slower tick. A track that posts nothing (its
+// effects asleep, the audio stopped) falls to nothing by itself.
+void Ui::followPeak(float peak, float dt, float* level, float* hold, float* still) {
+  // The engine posts about every 32 ms and this runs every frame: a level that fell between two records of a steady sound
+  // would flicker. So it falls only when none has reached it for kHang.
+  constexpr float kHang = 0.045f;
+  if (peak > 0.0f && peak >= *level * 0.97f) {
+    *level = peak;
+    *still = 0.0f;
+  } else {
+    *still += dt;
+    if (*still > kHang) *level *= std::exp(-std::min(dt, *still - kHang) * 5.0f);
+    *level = std::max(*level, peak);
+  }
+  if (*level < 0.001f) *level = 0.0f;
+  *hold = std::max(*level, *hold - dt * 0.35f);
+}
+
+void Ui::meterTracks(double gap, float dt) {
+  // After a pause the engine's ring held only the oldest records; out of sight nothing is drawn. Both are taken and
+  // thrown away.
+  const bool drop = away_ || gap > 0.25;
+  const int tracks = perform_.set().trackCount();
+  for (int t = 0; t < session::kMaxTracks; t++) {
+    float peak = perform_.takeTrackPeak(t);
+    if (drop) peak = 0.0f;
+    float& level = trackLevel_[t];
+    float& hold = trackHold_[t];
+    followPeak(peak, dt, &level, &hold, &trackStill_[t]);
+    if (t >= tracks) level = hold = 0.0f;   // a track that was taken away
   }
 }
 
@@ -2364,7 +2505,8 @@ void Ui::frame() {
   stripShown_ = false;
   barCells_.clear();
   padMarks_.clear();
-  editBox_ = outBox_ = masterBox_ = setBox_ = Box();
+  editBox_ = outBox_ = masterBox_ = setBox_ = speedBox_ = Box();
+  for (LevelBar& b : levelBars_) b = LevelBar();
   stopAllBox_ = trackPageBox_ = scenePageBox_ = headsBox_ = Box();
   viewBox_[0] = viewBox_[1] = Box();
   headMarks_.clear();
@@ -2924,13 +3066,12 @@ void Ui::topBar(const ImVec2& origin, float width, float height, bool mapping) {
     const ImVec2 end(at.x + size.x, at.y + size.y);
     drawCell(dl, at, end, nullptr, "", kPanel, kInk);
     const float level = std::min(1.0f, std::max(0.0f, level_)), hold = std::min(1.0f, std::max(0.0f, hold_));
-    const auto place = [](float v) { return v <= 0.001f ? 0.0f : std::max(0.0f, 1.0f + 20.0f * std::log10(v) / 48.0f); };
     const ImVec2 a(at.x + S(7), end.y - S(18)), b(end.x - S(7), end.y - S(8));
     dl->AddRectFilled(a, b, fade(kPanel2));
-    const float w = b.x - a.x, hot = place(0.7f);
-    dl->AddRectFilled(a, ImVec2(a.x + w * std::min(hot, place(level)), b.y), fade(kInk));
-    if (place(level) > hot) dl->AddRectFilled(ImVec2(a.x + w * hot, a.y), ImVec2(a.x + w * place(level), b.y), fade(kPink));
-    const float peak = a.x + std::min(w - S(1), w * place(hold));   // a full one stays inside the meter
+    const float w = b.x - a.x, hot = meterPlace(kHot);
+    dl->AddRectFilled(a, ImVec2(a.x + w * std::min(hot, meterPlace(level)), b.y), fade(kInk));
+    if (meterPlace(level) > hot) dl->AddRectFilled(ImVec2(a.x + w * hot, a.y), ImVec2(a.x + w * meterPlace(level), b.y), fade(kPink));
+    const float peak = a.x + std::min(w - S(1), w * meterPlace(hold));   // a full one stays inside the meter
     if (hold > 0.001f) dl->AddLine(ImVec2(peak, a.y), ImVec2(peak, b.y), fade(kPink), S(2));
     char db[24] = "-inf dB";
     if (hold > 0.001f) std::snprintf(db, sizeof db, "%.1f dB", 20.0 * std::log10((double)hold));
@@ -3778,7 +3919,11 @@ void Ui::gridAndMixer(const ImVec2& origin, float width, const Bands& bands) {
     const double gain = session::MixerState::faderGain(mix.volume(t));
     if (gain > 0.0005) std::snprintf(number, sizeof number, mix.volume(t) == session::MixerState::kUnityVolume ? "0 dB" : roomy ? "%+.1f dB" : "%+.1f", 20.0 * std::log10(gain));
     else std::snprintf(number, sizeof number, "OFF");
-    drawFader(dl, (float)mix.volume(t) / 255.0f, 0.0f, "VOL", number, named && !phone_, phone_ ? S(8) : 0.0f);
+    // After the fader, by the gain as it is now and not as it was when the peak came: a fader pulled down, a mute or the
+    // crossfader takes the level and its tick along at once. A track that is not heard has a gain of 0 and shows nothing.
+    const float after = (float)mix.trackGain(t);
+    const Level level{trackLevel_[t] * after, trackHold_[t] * after, &levelBars_[t]};
+    drawFader(dl, (float)mix.volume(t) / 255.0f, 0.0f, "VOL", number, named && !phone_, phone_ ? S(8) : 0.0f, &level);
   };
   // Mute is on ink when it is on (pink is for playing and queued); solo is the green bus block decision 27 kept for the
   // mixer. Both are latching: a press is the whole gesture, unlike the grid's gate pads.
@@ -4766,6 +4911,16 @@ void Ui::setPanel(const ImVec2& at, float width, float h, float bottom) {
   // The engine's test tone: it proves the audio path with no clip and no grid.
   if (cellButton("##tone", "TEST TONE", tonePlaying_ ? "ON" : "OFF", next(), size, tonePlaying_, kPink, kInk)) toggleTone();
   if (width <= S(1060)) masterCell(next(), size);   // a phone's bar has no room for it
+  if (gDisplay.platform == "android" || speed_.offered) {   // levels on against off, on the phone itself (decision 73)
+    char how[24] = "START";
+    if (speedTesting()) {
+      const double in = std::min(speed_.seconds, std::max(0.0, nowSeconds() - speed_.from));
+      std::snprintf(how, sizeof how, "%d%% STOP", std::min(99, (int)(100.0 * ((double)speed_.window * speed_.seconds + in) / (8.0 * speed_.seconds))));
+    }
+    if (cellButton("##speed", "SPEED TEST", how, next(), size, speedTesting())) toggleSpeedTest();
+    speedBox_ = rectOf(ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
+    tip("what the audio costs with the track levels on and off: about 20 seconds");
+  }
 
   ImDrawList* dl = ImGui::GetWindowDrawList();
   const float line = tiny() * 1.05f, step = line + S(oneDesk_ ? 1 : 3);
@@ -4780,6 +4935,9 @@ void Ui::setPanel(const ImVec2& at, float width, float h, float bottom) {
   char about[160];
   std::snprintf(about, sizeof about, "%d tracks x %d scenes  ·  engine %s", set.trackCount(), set.sceneCount(), host_.options().enginePin.c_str());
   const std::string file = setPath_.empty() ? std::string("not saved yet") : setPath_;
+  // The last speed test's result comes first, so that a short panel does not cut it off.
+  for (int i = 0; i < 2; i++)
+    if (!speed_.line[i].empty()) say(speed_.line[i], kInk);
   if (oneDesk_) {   // one line for both: the two under it are the log's
     say(file + "  ·  " + about, kInk);
     const std::string news = errorShown() ? error_ : news_;

@@ -23,6 +23,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -2953,11 +2954,354 @@ static LONG WINAPI sayCrash(EXCEPTION_POINTERS* info) {
 }
 #endif
 
+namespace level_tests {
+
+using tp::ui::Ui;
+using Box = tp::ui::Ui::Box;
+using Mix = tp::ui::Ui::MixControl;
+using phone_tests::click;
+using phone_tests::make;
+
+// What the last frame left on top at a point: the colour of the last triangle drawn over it.
+ImU32 colorAt(float x, float y) {
+  ImU32 seen = 0;
+  const ImDrawData* all = ImGui::GetDrawData();
+  for (int n = 0; n < all->CmdListsCount; n++) {
+    const ImDrawList* dl = all->CmdLists[n];
+    for (const ImDrawCmd& cmd : dl->CmdBuffer) {
+      if (x < cmd.ClipRect.x || y < cmd.ClipRect.y || x >= cmd.ClipRect.z || y >= cmd.ClipRect.w) continue;
+      for (unsigned i = 0; i + 2 < cmd.ElemCount; i += 3) {
+        const ImDrawVert* v[3];
+        for (int k = 0; k < 3; k++) v[k] = &dl->VtxBuffer[(int)(cmd.VtxOffset + dl->IdxBuffer[(int)(cmd.IdxOffset + i) + k])];
+        float side[3];
+        for (int k = 0; k < 3; k++) {
+          const ImVec2 a = v[k]->pos, b = v[(k + 1) % 3]->pos;
+          side[k] = (b.x - a.x) * (y - a.y) - (b.y - a.y) * (x - a.x);
+        }
+        const bool in = (side[0] > 0 && side[1] > 0 && side[2] > 0) || (side[0] < 0 && side[1] < 0 && side[2] < 0);
+        if (in && (v[0]->col >> IM_COL32_A_SHIFT) > 0x80) seen = v[0]->col;
+      }
+    }
+  }
+  return seen;
+}
+
+// The share of the trough's width along the bar's row where pink is what is seen: not under the cap.
+float pinkSeen(const Ui& ui, int t) {
+  const Box b = ui.levelBar(t).bar, v = ui.mixBox(t, Mix::Volume);
+  if (!b.valid) return 0.0f;
+  const float y = std::floor((b.min.y + b.max.y) * 0.5f) + 0.37f;
+  int pink = 0, all = 0;
+  for (float x = v.min.x + 0.43f; x < v.max.x; x += 1.0f, all++) pink += colorAt(x, y) == IM_COL32(0xFF, 0x2D, 0x8A, 0xFF);
+  return (float)pink / (float)all;
+}
+
+// The envelope, given a steady peak every 32 ms at a window's frame rates.
+void envelope() {
+  for (const int fps : {60, 120}) {
+    const float dt = 1.0f / (float)fps;
+    float level = 0.0f, hold = 0.0f, still = 0.0f, low = 1.0f;
+    double now = 0.0, next = 0.0;
+    for (; now < 2.0; now += dt) {
+      const bool record = now >= next;
+      if (record) next += 0.032;
+      Ui::followPeak(record ? 0.8f : 0.0f, dt, &level, &hold, &still);
+      low = std::min(low, level);
+    }
+    const std::string at = "levels, " + std::to_string(fps) + " fps: ";
+    check(low == 0.8f && level == 0.8f, at + "a steady peak does not sag (" + std::to_string(low) + ")");
+    Ui::followPeak(0.8f, dt, &level, &hold, &still);
+    for (float t = 0.0f; t < 0.03f; t += dt) Ui::followPeak(0.0f, dt, &level, &hold, &still);
+    check(level == 0.8f, at + "it stands a moment after the last");
+    for (float t = 0.0f; t < 0.3f; t += dt) Ui::followPeak(0.0f, dt, &level, &hold, &still);
+    check(level < 0.3f && level > 0.1f && hold > level, at + "then falls, the tick behind it (" + std::to_string(level) + ")");
+    for (float t = 0.0f; t < 0.5f; t += dt) {
+      next -= dt;
+      const bool record = next <= now;
+      if (record) next += 0.032;
+      Ui::followPeak(record ? 0.1f : 0.0f, dt, &level, &hold, &still);
+    }
+    check(level > 0.095f && level < 0.105f, at + "a quieter steady sound is come down to (" + std::to_string(level) + ")");
+  }
+}
+
+// A level a track in the VOL trough (decision 73): a loud, a middling and a silent clip, on the null device.
+void levels(tp::HostCore& host, const std::filesystem::path& root) {
+  envelope();
+  const std::filesystem::path dir = root / "levels";
+  std::filesystem::create_directories(dir / "media");
+  const char* const kFiles[4] = {"mid", "hot", "silent", "mid"};
+  const float kPeaks[3] = {0.25f, 0.95f, 0.0f};
+  for (int i = 0; i < 3; i++) {
+    const std::string file = (dir / "media" / (std::string(kFiles[i]) + ".wav")).string();
+    writeWav(file, 96000);
+    std::fstream f(file, std::ios::binary | std::ios::in | std::ios::out);
+    f.seekp(44);
+    for (int k = 0; k < 96000; k++) {
+      const unsigned v = (unsigned)(int)std::lround(kPeaks[i] * 32767.0f * std::sin((float)k * 0.0575f)) & 0xffffu;
+      f.put((char)(v & 255));
+      f.put((char)(v >> 8));
+    }
+  }
+  tp::session::Set set;
+  set.reset(8, 4);
+  set.name = "levels";
+  set.quantize = tp::session::Quantize::None;
+  for (int t = 0; t < 4; t++) {
+    tp::session::Clip c;
+    c.name = kFiles[t];
+    c.audio = std::string("media/") + kFiles[t] + ".wav";
+    c.frames = 96000;
+    c.rate = 48000;
+    c.loop = true;
+    set.addClip(t, 0, c);
+  }
+  const std::string path = (dir / "levels.tpset").string();
+  std::string why;
+  check(tp::session::saveSet(set, path, &why), "levels: a set " + why);
+
+  ImGuiIO& in = ImGui::GetIO();
+  const ImVec2 was = in.DisplaySize;
+  in.DisplaySize = ImVec2(1280, 800);
+  in.AddMousePosEvent(-1.0f, -1.0f);
+  {
+    Ui ui(host, make(8, 4));
+    check(ui.loadSet(path, &why), "levels: it opens " + why);
+    frame(ui, 3);
+    check(!ui.levelBar(0).bar.valid && !ui.levelBar(1).bar.valid, "levels: nothing before anything sounds");
+    for (int t = 0; t < 4; t++) ui.perform().press(t, 0);
+    const auto until = [&](const std::function<bool()>& done) {
+      const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(15);
+      while (!done() && std::chrono::steady_clock::now() < end) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        frame(ui);
+      }
+      return done();
+    };
+    const auto width = [&](int t) {
+      const Box b = ui.levelBar(t).bar, v = ui.mixBox(t, Mix::Volume);
+      return b.valid ? (b.max.x - b.min.x) / (v.max.x - v.min.x) : 0.0f;
+    };
+    check(until([&] { return width(0) > 0.65f && ui.levelBar(1).pink && ui.levelBar(3).bar.valid; }), "levels: the clips that sound have a bar");
+    check(width(0) > 0.65f && width(0) < 0.8f && !ui.levelBar(0).pink, "levels: -12 dB is three quarters of the way, in ink (" + std::to_string(width(0)) + ")");
+    check(ui.levelBar(1).pink && width(1) > 0.93f, "levels: over -3 dB it turns pink (" + std::to_string(width(1)) + ")");
+    check(!ui.levelBar(2).bar.valid && !ui.levelBar(4).bar.valid, "levels: a silent clip and a silent track have none");
+
+    // Inside the bottom of the trough on every layout, under the value's line.
+    for (const ImVec2 size : {ImVec2(1280, 800), ImVec2(1280, 560), ImVec2(843, 543), ImVec2(475, 694), ImVec2(694, 475)}) {
+      in.DisplaySize = size;
+      frame(ui, 3);
+      const std::string at = "levels, " + std::to_string((int)size.x) + "x" + std::to_string((int)size.y) + ": ";
+      const bool shown = until([&] { return ui.levelBar(0).bar.valid; });
+      const Box b = ui.levelBar(0).bar, v = ui.mixBox(0, Mix::Volume);
+      check(shown && v.valid && b.min.x >= v.min.x && b.max.x <= v.max.x && b.max.y <= v.max.y && b.min.y > (v.min.y + v.max.y) * 0.5f + 5.0f &&
+                b.max.y - b.min.y < 5.0f,
+            at + "the bar is inside the bottom of VOL (" + std::to_string(b.min.y) + " in " + std::to_string(v.min.y) + " .. " + std::to_string(v.max.y) + ")");
+    }
+    in.DisplaySize = ImVec2(1280, 800);
+    frame(ui, 3);
+
+    // After the fader, and at once: one frame, not a decay.
+    check(until([&] { return width(0) > 0.65f && width(1) > 0.93f; }), "levels: both are up");
+    ui.perform().mixer().setVolume(0, tp::session::MixerState::kUnityVolume / 2);   // a quarter of the gain: -12 dB
+    frame(ui);
+    check(ui.levelBar(0).bar.valid && width(0) > 0.4f && width(0) < 0.55f, "levels: a fader pulled down takes the level with it (" + std::to_string(width(0)) + ")");
+    ui.perform().mixer().setVolume(0, tp::session::MixerState::kUnityVolume);
+    frame(ui);
+    check(width(0) > 0.65f, "levels: and back up, it is there again");
+    ui.perform().mixer().setMute(0, true);
+    ui.perform().mixer().setVolume(1, 0);
+    frame(ui);
+    check(!ui.levelBar(0).bar.valid && !ui.levelBar(1).bar.valid, "levels: muted or with its fader down, a track shows nothing, tick and all");
+    ui.perform().mixer().setMute(0, false);
+    ui.perform().mixer().setCrossfaderAssign(0, tp::session::CrossfaderAssign::A);
+    ui.perform().mixer().setCrossfader(1.0f);
+    frame(ui);
+    check(!ui.levelBar(0).bar.valid && ui.levelBar(3).bar.valid, "levels: crossfaded away is nothing too");
+    ui.perform().mixer().setCrossfader(0.0f);
+    ui.perform().mixer().setSolo(3, true);
+    frame(ui);
+    check(!ui.levelBar(0).bar.valid && ui.levelBar(3).bar.valid, "levels: and so is soloed out");
+    ui.perform().mixer().setSolo(3, false);
+
+    // The level is the peak times the track's gain: on the meter's scale, 48 dB to the trough.
+    ui.perform().mixer().setCrossfader(0.0f);
+    ui.perform().mixer().setCrossfaderAssign(0, tp::session::CrossfaderAssign::Off);
+    check(until([&] { return width(0) > 0.65f; }), "levels: up again");
+    const float full = width(0);
+    const auto follows = [&](const std::string& what) {
+      const double gain = ui.perform().mixer().trackGain(0);
+      const float want = full + (float)(20.0 * std::log10(gain) / 48.0);
+      check(gain > 0.05 && gain < 0.95 && until([&] { return std::fabs(width(0) - want) < 0.02f; }),
+            "levels: " + what + " is the peak times the gain (" + std::to_string(width(0)) + " for " + std::to_string(want) + ")");
+    };
+    ui.perform().mixer().setVolume(0, tp::session::MixerState::kUnityVolume / 2);
+    follows("a fader half way");
+    ui.perform().mixer().setVolume(0, tp::session::MixerState::kUnityVolume);
+    ui.perform().mixer().setCrossfaderAssign(0, tp::session::CrossfaderAssign::A);
+    ui.perform().mixer().setCrossfader(0.8f);
+    follows("part way across the crossfader");
+    ui.perform().mixer().setCrossfader(1.0f);
+    check(until([&] { return !ui.levelBar(0).bar.valid; }), "levels: all the way across is nothing");
+    ui.perform().mixer().setCrossfader(0.0f);
+
+    // Hot under the cap: the whole bar is pink, and most of it is in sight.
+    for (const ImVec2 size : {ImVec2(1280, 800), ImVec2(475, 694)}) {
+      in.DisplaySize = size;
+      for (const int volume : {tp::session::MixerState::kUnityVolume, 255}) {
+        ui.perform().mixer().setVolume(1, volume);
+        frame(ui, 3);
+        const std::string at = "levels, hot, " + std::to_string((int)size.x) + ", fader " + std::to_string(volume) + ": ";
+        check(until([&] { return ui.levelBar(1).pink && pinkSeen(ui, 1) > 0.6f; }), at + "pink is seen (" + std::to_string(pinkSeen(ui, 1)) + ")");
+      }
+      check(until([&] { return ui.levelBar(0).bar.valid; }) && !ui.levelBar(0).pink && pinkSeen(ui, 0) < 0.1f,
+            "levels, " + std::to_string((int)size.x) + ": a track under the hot point is in ink (" + std::to_string(pinkSeen(ui, 0)) + ")");
+    }
+    in.DisplaySize = ImVec2(1280, 800);
+    frame(ui, 3);
+    ui.setMixPage(1);
+    frame(ui, 2);
+    ui.perform().stop();
+    check(until([&] { return !ui.levelBar(0).bar.valid && !ui.levelBar(1).bar.valid && !ui.levelBar(3).bar.valid; }), "levels: stopped, they fall to nothing");
+    ui.perform().press(3, 0);
+    check(until([&] { return ui.levelBar(3).bar.valid; }), "levels: and come back");
+    host.stop();
+    ui.onHostStopped();
+    frame(ui, 2);
+    check(!ui.levelBar(3).bar.valid, "levels: a host that stopped leaves none");
+  }
+  in.DisplaySize = was;
+}
+
+// The speed test: the accounting, then the button on the set the levels used.
+void speed(tp::HostCore& host, const std::filesystem::path& root) {
+  {
+    tp::HostOptions quiet;
+    quiet.nullAudio = true;
+    quiet.platform = "test";
+    quiet.sampleRate = 48000;
+    tp::HostCore one(quiet);
+    std::string why;
+    check(one.start(&why), "speed: a host " + why);
+    std::this_thread::sleep_for(std::chrono::milliseconds(60));
+    one.closeOutputForTest(true);   // no callback from here on
+    const tp::HostCore::Load ran = one.takeLoad();
+    check(ran.frames > 0 && ran.ns > 0 && ran.worst > 0.0, "speed: the callback is timed");
+    check(one.takeLoad().frames == 0, "speed: and reading takes it");
+    one.noteLoad(1000000, 480);    // 1 ms of 10
+    one.noteLoad(15000000, 480);   // 15 ms of 10: late
+    one.noteLoad(2000000, 480);
+    const tp::HostCore::Load l = one.takeLoad();
+    check(l.ns == 18000000 && l.frames == 1440 && l.late == 1 && std::fabs(l.worst - 1.5) < 1e-4,
+          "speed: the sums, the worst block's share and the late ones (" + std::to_string(l.worst) + ", " + std::to_string(l.late) + ")");
+    one.stop();
+  }
+
+  const std::string path = (root / "levels" / "levels.tpset").string();
+  ImGuiIO& in = ImGui::GetIO();
+  const ImVec2 was = in.DisplaySize;
+  in.AddMousePosEvent(-1.0f, -1.0f);
+  for (const ImVec2 size : {ImVec2(843, 543), ImVec2(475, 694)}) {
+    in.DisplaySize = size;
+    const std::string at = "speed, " + std::to_string((int)size.x) + "x" + std::to_string((int)size.y) + ": ";
+    Ui ui(host, make(8, 4));
+    std::string why;
+    check(ui.loadSet(path, &why), at + "a set " + why);
+    ui.setEditing(true);   // a phone has its panel with EDIT on
+    ui.showSet(true);
+    frame(ui, 3);
+    check(!ui.speedBox().valid, at + "no button off Android");
+    ui.setSpeedTest(0.15, 0.03);
+    frame(ui, 3);
+    const Box b = ui.speedBox();
+    check(b.valid && b.min.x >= 0 && b.min.y >= 0 && b.max.x <= size.x && b.max.y <= size.y, at + "the button is in the window");
+
+    click(ui, ui.speedBox());
+    check(!ui.speedTesting() && ui.speedLine(0).empty(), at + "with nothing playing it does not run");
+
+    const auto pumpFor = [&](const std::function<bool()>& done) {
+      const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(15);
+      while (!done() && std::chrono::steady_clock::now() < end) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        frame(ui);
+      }
+      return done();
+    };
+    const auto play = [&] {
+      ui.perform().press(0, 0);
+      ui.perform().press(1, 0);
+      return pumpFor([&] { return ui.perform().playingClip(0) >= 0 && ui.perform().playingClip(1) >= 0; });
+    };
+    const tp::perform::EnginePads* pads = ui.perform().enginePads();
+    check(play(), at + "clips play");
+
+    const int64_t before = host.frames();
+    click(ui, ui.speedBox());
+    check(ui.speedTesting(), at + "it starts");
+    bool offSeen = false, onAfter = false;
+    check(pumpFor([&] {
+            const bool on = pads->watchingLevels();
+            offSeen = offSeen || !on;
+            onAfter = onAfter || (offSeen && on);
+            return !ui.speedTesting();
+          }),
+          at + "and ends");
+    check(offSeen && onAfter && pumpFor([&] { return pads->watchingLevels(); }) && ui.perform().playingClip(0) >= 0 && host.frames() > before,
+          at + "the levels went off and on, are on again, and the set played on");
+    check(ui.speedLine(0).rfind("speed: levels on ", 0) == 0 && ui.speedLine(0).find("of a block") != std::string::npos &&
+              ui.speedLine(1).rfind("worst block on ", 0) == 0 && ui.speedLine(1).find("late ") != std::string::npos,
+          at + "two lines of result: " + ui.speedLine(0) + " / " + ui.speedLine(1));
+    const std::string kept = ui.speedLine(0);
+
+    click(ui, ui.speedBox());
+    check(ui.speedTesting() && pumpFor([&] { return !pads->watchingLevels(); }), at + "again, into an off window");
+    click(ui, ui.speedBox());
+    check(!ui.speedTesting() && pumpFor([&] { return pads->watchingLevels(); }) && ui.speedLine(0) == kept,
+          at + "a second press stops it: levels on, the last result kept");
+
+    // It runs with SET closed, and another set opening ends it.
+    ui.toggleSpeedTest();
+    ui.showSet(false);
+    check(pumpFor([&] { return !pads->watchingLevels(); }), at + "with SET closed it runs");
+    check(ui.loadSet(path, &why) && !ui.speedTesting(), at + "another set opening ends it");
+    check(play() && pads->watchingLevels(), at + "with the levels on");
+
+    ui.toggleSpeedTest();
+    ui.perform().stop();
+    check(pumpFor([&] { return !ui.speedTesting(); }), at + "the music stopping ends it");
+    check(play(), at + "clips again");
+    ui.toggleSpeedTest();
+    ui.leave();
+    check(!ui.speedTesting(), at + "leaving the app ends it");
+    ui.comeBack(nullptr);
+    check(pumpFor([&] { return pads->watchingLevels(); }), at + "with the levels on again");
+    ui.toggleSpeedTest();
+    check(ui.speedTesting(), at + "it starts after a return");
+    host.stop();
+    frame(ui);
+    check(!ui.speedTesting(), at + "the audio stopping ends it");
+    ui.onHostStopped();
+  }
+  in.DisplaySize = was;
+}
+
+}  // namespace level_tests
+
 int main() {
 #if defined(_WIN32)
   std::setvbuf(stdout, nullptr, _IONBF, 0);
   std::printf("Ui is %zu bytes here and %zu in its library\n", sizeof(tp::ui::Ui), tp::ui::Ui::sizeInLibrary());
   SetUnhandledExceptionFilter(&sayCrash);
+#endif
+  // A temporary folder of this run's own: the tests name their folders by what they test, and a second run on the same
+  // machine (another build) removed them from under the first.
+  const std::filesystem::path own = std::filesystem::temp_directory_path() /
+                                    ("tp-ui-run-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+  std::filesystem::create_directories(own);
+#if defined(_WIN32)
+  _putenv_s("TMP", own.string().c_str());
+#else
+  setenv("TMPDIR", own.c_str(), 1);
 #endif
   tp::HostOptions options;
   options.nullAudio = true;
@@ -5170,9 +5514,13 @@ int main() {
   words_tests::news(host);
   words_tests::wrong(host);
   words_tests::type(host);
+  level_tests::levels(host, std::filesystem::temp_directory_path() / "tp-ui-levels-test");
+  level_tests::speed(host, std::filesystem::temp_directory_path() / "tp-ui-levels-test");
   phone_tests::step6Touch(host, std::filesystem::temp_directory_path() / "tp-ui-step6-test");
 
   tp::ui::shutdown();
+  std::error_code gone;
+  std::filesystem::remove_all(own, gone);
 
   std::printf("%s\n", failures == 0 ? "PASS" : "FAIL");
   return failures == 0 ? 0 : 1;

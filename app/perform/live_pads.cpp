@@ -10,6 +10,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstring>
+#include <iterator>
 #include <filesystem>
 #include <utility>
 #include <thread>
@@ -132,6 +133,7 @@ bool EnginePads::open(int sampleRate, std::string* error) {
   // Room for a whole set's samples (32-bit float in memory): the engine's own default is a phone song's.
   o.max_pad_bytes = padBudget_ ? padBudget_ : kPadBytes;
   o.flags = THUNDER_LIVE_F_EFFECTS;   // the track effects (the EQ and the filter); no MIDI, no master chain
+  if (wantLevels_) o.flags |= THUNDER_LIVE_F_METERS;   // ... and their levels can be watched
   char why[256];
   why[0] = 0;
   thunder_live* made = thunder_live_create(&o, why, sizeof why);
@@ -174,6 +176,12 @@ bool EnginePads::open(int sampleRate, std::string* error) {
       eqSent_[t][k] = true;   // flat is what the plan says already
     }
   }
+  // The level out of every track's effects (decision 73). A command too, so it is sent here, before the audio thread is
+  // the ring's producer. Refused: there are no track levels, and nothing else changes.
+  levels_ = false;
+  std::fill(std::begin(peaks_), std::end(peaks_), 0.0f);
+  if (wantLevels_ && watchWanted_.load(std::memory_order_acquire)) levels_ = sendWatch(made, true);
+  watching_.store(levels_, std::memory_order_release);
   host_.setPadRender(this);   // the callback renders it from its next block on
   return true;
 }
@@ -191,6 +199,18 @@ void EnginePads::close() {
   for (std::string& path : failedPath_) path.clear();
   for (auto& ids : layerIds_) ids.clear();
   loaded_ = 0;
+  levels_ = false;
+  watching_.store(false, std::memory_order_release);
+  std::fill(std::begin(peaks_), std::end(peaks_), 0.0f);
+}
+
+bool EnginePads::sendWatch(thunder_live* L, bool on) {
+  thunder_live_meters_spec watch;
+  std::memset(&watch, 0, sizeof watch);
+  watch.size = (uint32_t)sizeof watch;
+  watch.kinds = on ? THUNDER_LIVE_MK_FXLVL : 0u;   // a replacement state: what is left out is switched off
+  watch.fx_tracks = 0xffffffffull;
+  return thunder_live_meters_set(L, &watch) == THUNDER_LIVE_OK;
 }
 
 void EnginePads::setStemFader(int clip, int id, const session::StemFader& f) {
@@ -576,7 +596,37 @@ void EnginePads::followEq(double bpm) {
 }
 
 void EnginePads::collect() {
-  if (live_) thunder_live_collect(live_);
+  if (!live_) return;
+  thunder_live_collect(live_);
+  drainEvents();
+}
+
+void EnginePads::dropTrackPeaks() {
+  if (live_) drainEvents();
+  std::fill(std::begin(peaks_), std::end(peaks_), 0.0f);
+  rewatch_.store(true, std::memory_order_release);
+}
+
+void EnginePads::drainEvents() {
+  // Everything in the ring, of every kind: nothing but the levels is read, and a ring left full loses the newest. The
+  // passes are bounded: the ring's 1024 records are under 16 buffers, and the audio thread adds while this reads.
+  alignas(8) uint8_t buf[4096];
+  for (int pass = 0; pass < 32; pass++) {
+    const int bytes = thunder_live_poll(live_, buf, (int)sizeof buf);
+    if (bytes <= 0) return;
+    for (int at = 0; at + (int)sizeof(thunder_live_ev_head) <= bytes;) {
+      thunder_live_ev_head head;
+      std::memcpy(&head, buf + at, sizeof head);
+      if (head.bytes == 0) break;
+      if (head.type == THUNDER_LIVE_EV_FXLVL) {
+        thunder_live_ev_fxlvl e;
+        std::memcpy(&e, buf + at, sizeof e);
+        // The last of the eight slots is the end of the track's chain (see the plan in open()).
+        if (e.track >= 0 && e.track < session::kMaxTracks && (e.slots & 0x80u) && e.lvl[7] > peaks_[e.track]) peaks_[e.track] = e.lvl[7];
+      }
+      at += head.bytes;
+    }
+  }
 }
 
 void EnginePads::waitPadsAdopted() {
@@ -680,6 +730,14 @@ void EnginePads::renderPads(int64_t blockStart, int frames, float* left, float* 
   if (!L || frames <= 0) return;
   if (stopAll_.exchange(false, std::memory_order_acq_rel)) thunder_live_stop(L, THUNDER_LIVE_NOW);
   sendMixer(L);
+  // Off, and on again below: the engine then forgets the peaks of the window it was in.
+  if (rewatch_.exchange(false, std::memory_order_acq_rel) && watching_.load(std::memory_order_relaxed)) {
+    if (sendWatch(L, false)) watching_.store(false, std::memory_order_release);
+    else rewatch_.store(true, std::memory_order_release);
+  }
+  const bool watch = watchWanted_.load(std::memory_order_acquire);
+  if (wantLevels_ && watch != watching_.load(std::memory_order_relaxed) && sendWatch(L, watch))
+    watching_.store(watch, std::memory_order_release);
   for (int done = 0; done < frames;) {
     const int n = std::min(frames - done, kMaxBlock);
     thunder_live_process(L, left_.data(), right_.data(), n, blockStart + done, 0);

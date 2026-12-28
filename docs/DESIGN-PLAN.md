@@ -2,7 +2,7 @@
 
 From the design review of 25 Dec 2026, approved by Matt. Mockups, now beside new: https://claude.ai/artifact/9qWdiGtHESiyJnpt1fHBGV
 
-**Steps 1 to 8 are built, 28 Dec 2026: the plan is built.** Left: step 9, which waits for Matt.
+**Steps 1 to 9 are built, 28 Dec 2026.** Matt's answer for step 9: the level is after the fader.
 
 | Step | State |
 |---|---|
@@ -14,11 +14,11 @@ From the design review of 25 Dec 2026, approved by Matt. Mockups, now beside new
 | 6 EDIT and STEMS keep the crossfader | PR #31, decision 69, with the Fold's fixes (decision 70) |
 | 7 Desktop mixer on one page | PR #32, decision 71 |
 | 8 Stem groups by name; words and type | PR #33, decision 72 |
-| 9 Level per track | The proposal is written (`ENGINE-PROPOSALS.md`, part 3): no engine change is needed. Waits for Matt's answer |
+| 9 Level per track | PR #34, decision 73: after the fader, no engine change, with SPEED TEST in SET to measure it on the phone |
 
 ## Before going on
 
-- **Left:** step 9 (Matt's answer), `phase5/stem-groups` (Matt's "go on STEM"; merge it into step 8's `groupsEditor`), and
+- **Left:** `phase5/stem-groups` (merge it into step 8's `groupsEditor`), step 9's speed on the Fold, and
   the cut CUE button on the cover, whose cause is not known (decision 70).
 
 - **`phase5/stem-groups`** is parked, not dead: it has about 90 lines in `ui.cpp` (a song's own STEM groups) and waits for Matt's
@@ -71,7 +71,7 @@ mockups' html is in the artifact above; its boxes have exact positions and colou
 
 ## Needs Matt
 - After step 5 and again at the end: play it on the real Fold, folded and unfolded.
-- Yes or no to the engine proposal in step 9.
+- SPEED TEST on the Fold (step 9), in SET with a set playing: the two lines it leaves.
 
 ## The findings the steps refer to
 
