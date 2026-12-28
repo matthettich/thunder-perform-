@@ -35,6 +35,9 @@
 #ifndef TP_ENGINE_PIN
 #define TP_ENGINE_PIN "unknown"
 #endif
+#ifndef TP_APP_BUILD
+#define TP_APP_BUILD ""
+#endif
 #ifndef TP_APP_PLATFORM
 #define TP_APP_PLATFORM "unknown"
 #endif
@@ -59,10 +62,13 @@ std::unique_ptr<tp::midi::Input> gMidi;   // lives with the Ui, which is detache
 
 // The display's density, so the UI is finger-sized on a phone and not tiny on a tablet.
 float windowDensity(android_app* app) {
-  AConfiguration* config = AConfiguration_new();
-  AConfiguration_fromAssetManager(config, app->activity->assetManager);
-  const int dpi = AConfiguration_getDensity(config);
-  AConfiguration_delete(config);
+  int dpi = tp::android::densityDpi(app);   // the asset manager's can keep what it had at the start
+  if (dpi <= 0) {
+    AConfiguration* config = AConfiguration_new();
+    AConfiguration_fromAssetManager(config, app->activity->assetManager);
+    dpi = AConfiguration_getDensity(config);
+    AConfiguration_delete(config);
+  }
   if (dpi <= 0) return 2.0f;
   return std::min(3.5f, std::max(1.0f, (float)dpi / 160.0f));
 }
@@ -192,6 +198,7 @@ void initGraphics(android_app* app) {
   display.unitsArePixels = true;
   display.platform = TP_APP_PLATFORM;
   display.touch = true;
+  display.build = TP_APP_BUILD;
   tp::ui::init(display);
 
   ImGui_ImplAndroid_Init(app->window);
@@ -288,6 +295,9 @@ void handleCommand(android_app* app, int32_t command) {
       break;
     case APP_CMD_STOP:
       gHidden = true;
+      // Looked at again: a pause can come before the first window has started the grid (the permission's dialog).
+      if (gUi) gUi->leave();
+      keepPlaying();
       break;
     default:
       break;

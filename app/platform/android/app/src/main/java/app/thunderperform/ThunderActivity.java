@@ -39,9 +39,15 @@ import java.nio.charset.StandardCharsets;
 public class ThunderActivity extends NativeActivity {
     /** Left, top, right, bottom, in pixels. Written whole on the UI thread, read by the native thread. */
     private volatile int[] insets = new int[4];
+    /** The configuration's, as it is now. Written on the UI thread, read by the native thread. */
+    private volatile int densityDpi;
+    /** Destroyed: what the native thread asked for before that is not to be done after it. UI thread. */
+    private boolean gone;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
+        densityDpi = getResources().getConfiguration().densityDpi;   // before super, which starts the native side
+        PlayService.alive = true;
         super.onCreate(savedInstanceState);
         Window window = getWindow();
         WindowManager.LayoutParams params = window.getAttributes();
@@ -87,11 +93,14 @@ public class ThunderActivity extends NativeActivity {
     @Override
     public void onConfigurationChanged(Configuration newConfig) {
         super.onConfigurationChanged(newConfig);
+        densityDpi = getResources().getConfiguration().densityDpi;
         askInsets();
     }
 
     @Override
     protected void onDestroy() {
+        gone = true;
+        PlayService.alive = false;
         PlayService.end(this);   // before super, which ends the native side
         super.onDestroy();
     }
@@ -221,12 +230,17 @@ public class ThunderActivity extends NativeActivity {
         return insets;
     }
 
+    /** For saf.cpp, from the native thread. */
+    int densityDpi() {
+        return densityDpi;
+    }
+
     /** For saf.cpp, from the native thread: the set plays (its name, UTF-8) or, with null, nothing does. */
     void showPlaying(final byte[] set) {
         runOnUiThread(new Runnable() {
             @Override
             public void run() {
-                if (set == null) {
+                if (set == null || gone) {
                     PlayService.end(ThunderActivity.this);
                 } else {
                     PlayService.show(ThunderActivity.this, new String(set, StandardCharsets.UTF_8));

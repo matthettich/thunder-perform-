@@ -7,6 +7,18 @@
 // save it, and read the file back, which is the import surviving a restart. Two more press the
 // mixer band (Ui::mixBox) and SAVE (Ui::saveBox) with the mouse and read the faders back from the file (decision 32).
 // No display, no GPU, no window on CI.
+#if defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#include <dbghelp.h>
+#undef near
+#undef far
+#endif
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -1997,6 +2009,29 @@ void away(tp::HostCore& host, const std::filesystem::path& root) {
     check(awayUntil(ui, [&] { return host.frames() > reopened + 4800; }) && ui.perform().playingClip(0) == now && !host.revive(),
           "away: ... and the clock and the clip go on");
 
+    // A second leave (APP_CMD_STOP after the pause) changes nothing, and silence is not kept up. (With a controller there it
+    // is, for some minutes: it may launch the next clip.)
+    ui.setMidiInput(nullptr);
+    check(ui.leave() && ui.leave() && ui.away(), "away: leaving twice");
+    for (int track = 0; track < 4; track++) ui.perform().stopTrack(track);
+    check(awayUntil(ui, [&] { return !ui.audible(); }) && host.running(), "away: silent, and still up for a moment");
+    bool down = false;
+    for (int i = 0; i < 5 && !down; i++) down = awayUntil(ui, [&] { return !host.running(); });
+    check(down && !ui.away() && !ui.playingOn(), "away: after some seconds of nothing the audio stops");
+    check(!ui.leave() && !host.running(), "away: a leave after that leaves it stopped");
+    ui.comeBack(&keys);
+    check(host.running() && ui.perform().playing(), "away: and coming back starts the grid");
+
+    // An output that asks for nothing is opened again.
+    const int64_t had = host.frames();
+    check(awayUntil(ui, [&] { return host.frames() > had + 4800; }), "away: it runs");
+    host.closeOutputForTest();
+    const int64_t stuck = host.frames();
+    bool again = false;
+    for (int i = 0; i < 4 && !again; i++) again = awayUntil(ui, [&] { return host.frames() > stuck + 4800; });
+    check(again, "away: a silent output is opened again, and the clock goes on");
+    ui.perform().press(0, 0);
+
     // STOP from the notification.
     check(ui.leave(), "away: left again");
     ui.stopFromOutside();
@@ -2089,6 +2124,26 @@ void panels(tp::HostCore& host) {
       ui.setMapping(false);
       frame(ui, 3);
       check(scenesShown(ui, scenes) == shown, at + "and the grid is whole again");
+
+      // Closing CUE puts the first scene back, unless a page was turned under it.
+      if (shown < scenes) {
+        const auto first = [&] { int s = 0; while (s < scenes && !ui.cellBox(0, s).valid) s++; return s; };
+        phone_tests::click(ui, ui.scenePageBox());
+        const int was = first();
+        ui.setCueing(true);
+        frame(ui, 3);
+        const bool kept = first() == was;
+        ui.setCueing(false);
+        frame(ui, 3);
+        check(kept && first() == was, at + "CUE and back keeps the page");
+        ui.setCueing(true);
+        frame(ui, 3);
+        phone_tests::click(ui, ui.scenePageBox());
+        const int turned = first();
+        ui.setCueing(false);
+        frame(ui, 3);
+        check(turned != was && first() == std::min(turned, scenes - shown), at + "a page turned under CUE stays: " + std::to_string(first()));
+      }
     }
   }
   in.DisplaySize = was;
@@ -2096,7 +2151,40 @@ void panels(tp::HostCore& host) {
 
 }  // namespace away_tests
 
+#if defined(_WIN32)
+// A crash on the CI's Windows says where: there is no debugger to look with afterwards.
+static LONG WINAPI sayCrash(EXCEPTION_POINTERS* info) {
+  HANDLE process = GetCurrentProcess();
+  SymSetOptions(SYMOPT_LOAD_LINES | SYMOPT_UNDNAME);
+  SymInitialize(process, nullptr, TRUE);
+  std::printf("CRASH %08lx at %p\n", info->ExceptionRecord->ExceptionCode, info->ExceptionRecord->ExceptionAddress);
+  CONTEXT context = *info->ContextRecord;
+  STACKFRAME64 at = {};
+  at.AddrPC.Offset = context.Rip, at.AddrFrame.Offset = context.Rbp, at.AddrStack.Offset = context.Rsp;
+  at.AddrPC.Mode = at.AddrFrame.Mode = at.AddrStack.Mode = AddrModeFlat;
+  for (int i = 0; i < 24 && StackWalk64(IMAGE_FILE_MACHINE_AMD64, process, GetCurrentThread(), &at, &context, nullptr,
+                                        SymFunctionTableAccess64, SymGetModuleBase64, nullptr) && at.AddrPC.Offset; i++) {
+    alignas(SYMBOL_INFO) char room[sizeof(SYMBOL_INFO) + 256] = {};
+    SYMBOL_INFO* symbol = reinterpret_cast<SYMBOL_INFO*>(room);
+    symbol->SizeOfStruct = sizeof(SYMBOL_INFO), symbol->MaxNameLen = 255;
+    IMAGEHLP_LINE64 line = {};
+    line.SizeOfStruct = sizeof line;
+    DWORD64 off = 0;
+    DWORD column = 0;
+    const bool named = SymFromAddr(process, at.AddrPC.Offset, &off, symbol) != FALSE;
+    const bool lined = SymGetLineFromAddr64(process, at.AddrPC.Offset, &column, &line) != FALSE;
+    std::printf("CRASH   %s  %s:%lu\n", named ? symbol->Name : "?", lined ? line.FileName : "?", lined ? line.LineNumber : 0ul);
+  }
+  std::fflush(stdout);
+  return EXCEPTION_EXECUTE_HANDLER;
+}
+#endif
+
 int main() {
+#if defined(_WIN32)
+  std::setvbuf(stdout, nullptr, _IONBF, 0);
+  SetUnhandledExceptionFilter(&sayCrash);
+#endif
   tp::HostOptions options;
   options.nullAudio = true;
   options.platform = "test";

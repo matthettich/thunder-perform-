@@ -165,6 +165,11 @@ bool HostCore::reopenOutput() {
   return out_->open(sampleRate_.load(), block_, &HostCore::audioCallback, this, &rate, &why);
 }
 
+void HostCore::closeOutputForTest() {
+  std::lock_guard<std::mutex> lock(mu_);
+  if (out_) out_->close();
+}
+
 bool HostCore::revive() {
   {
     std::lock_guard<std::mutex> lock(mu_);

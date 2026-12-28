@@ -1877,8 +1877,11 @@ void Ui::saveAway() {
 bool Ui::leave() {
   saveAway();
   if (away_) return true;
-  if (audible()) return away_ = true;
-  restart_ = perform_.playing();
+  if (audible()) {
+    silentSince_ = -1.0;
+    return away_ = true;
+  }
+  if (host_.running()) restart_ = perform_.playing();   // (a second leave finds the audio stopped by the first)
   setMidiInput(nullptr);   // a pad pressed on a controller must not start the audio of an app that is away
   host_.stop();
   onHostStopped();
@@ -1888,9 +1891,16 @@ bool Ui::leave() {
 void Ui::pumpAway() {
   pump();
   applyRepeats();
-  if (!away_ || perform_.playing() || tonePlaying_) return;
+  if (!away_) return;
+  const double now = nowSeconds();
+  if (audible()) silentSince_ = -1.0;
+  else if (silentSince_ < 0.0) silentSince_ = now;
+  const bool stopped = !perform_.playing() && !tonePlaying_;
+  // A gate let go of on the way out, a one-shot that ended: a grid that runs on in silence is not kept up for ever.
+  if (!stopped && (silentSince_ < 0.0 || now - silentSince_ < (midi_ ? 300.0 : 5.0))) return;
   saveAway();   // a controller may have changed something since the app was left
-  away_ = restart_ = false;
+  away_ = false;
+  restart_ = !stopped;   // what was only silent runs again when the app is back
   setMidiInput(nullptr);
   host_.stop();
   onHostStopped();
@@ -2065,15 +2075,32 @@ Ui::PadMarks Ui::padMarks(int track, int scene) const {
   return m ? *m : PadMarks();
 }
 
+// An output that a change of route took away and that could not be opened again at once, or one that says it runs and asks
+// for nothing (decision 70). A new one has longer for its first block.
+void Ui::watchOutput(double now) {
+  const bool looked = now - watchedAt_ < 0.5;   // else there was no watching: the host was off, or this thread was busy
+  watchedAt_ = now;
+  const int64_t frames = host_.frames();
+  if (!host_.running() || !looked || frames != seenFrames_) {
+    seenFrames_ = frames;
+    movedAt_ = now;
+    if (!host_.running()) watchedAt_ = -10.0;
+  }
+  if (!host_.running()) return;
+  if (now - revivedAt_ >= 1.0 && host_.revive()) {
+    revivedAt_ = movedAt_ = now;
+    note("audio: the output was opened again");
+  } else if (now - movedAt_ >= (frames > 0 ? 2.0 : 5.0)) {
+    revivedAt_ = movedAt_ = now;
+    if (host_.reopenOutput()) note("audio: the output was opened again");
+  }
+}
+
 void Ui::pump() {
   readMidi();
   perform_.collect();
   const double now = nowSeconds();
-  // An output that a change of route took away and that could not be opened again at once (decision 70).
-  if (now - revivedAt_ >= 1.0) {
-    revivedAt_ = now;
-    if (host_.revive()) note("audio: the output was opened again");
-  }
+  watchOutput(now);
   const double dt = std::min(0.25, std::max(0.0, now - lastMeter_));
   lastMeter_ = now;
 
@@ -2894,6 +2921,7 @@ float Ui::padHeight(float top, float end, float least, int scenes, int* shown) c
 
 void Ui::turnScenes() {
   const int scenes = gridScenes_;
+  cueFirst_ = -1;
   firstScene_ = firstScene_ + shownScenes_ >= scenes ? 0 : std::min(firstScene_ + shownScenes_, scenes - shownScenes_);
 }
 
@@ -3009,7 +3037,7 @@ void Ui::gridAndMixer(const ImVec2& origin, float width, const Bands& bands) {
     scenePageBox_ = rectOf(ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
     tip("the next scenes");
     if (io.MouseWheel != 0.0f && rectOf(ImVec2(origin.x, gridY_), ImVec2(origin.x + width, stopY_)).contains(io.MousePos))
-      firstScene_ -= io.MouseWheel > 0.0f ? 1 : -1;   // the wheel's way: down shows what is further down
+      firstScene_ -= io.MouseWheel > 0.0f ? 1 : -1, cueFirst_ = -1;   // the wheel's way: down shows what is further down
     firstScene_ = std::min(std::max(0, firstScene_), scenes - shownScenes_);
   }
   if (trackPages) {
@@ -4272,6 +4300,7 @@ void Ui::setPanel(const ImVec2& at, float width, float h, float bottom) {
     const ImVec2 size = ImGui::GetIO().DisplaySize;
     std::snprintf(about, sizeof about, "window %.0f x %.0f at %g, clear of %.0f %.0f %.0f %.0f", size.x, size.y, gDisplay.d, inset_[0], inset_[1], inset_[2], inset_[3]);
     say(about, kMuted);
+    if (!gDisplay.build.empty()) say("build " + gDisplay.build, kMuted);
   }
   for (size_t i = log_.size() > 5 ? log_.size() - 5 : 0; i < log_.size(); i++)
     if (log_[i][0] != '{') say(log_[i], kMuted);
@@ -4305,8 +4334,11 @@ void Ui::setCueing(bool on) {
   cueing_ = on;
   if (!on) {
     perform_.stopCue();
+    if (cueFirst_ >= 0) firstScene_ = cueFirst_;   // (frame() keeps it on the grid)
+    cueFirst_ = -1;
     return;
   }
+  cueFirst_ = firstScene_;
   editing_ = waveOpen_ = false;
   setMapping(false);
   // An interface with a second pair has an obvious place for it. Split changes what the room hears, so that is asked for.

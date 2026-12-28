@@ -29,6 +29,10 @@ void deliver(ui::Ui& ui);
 // when it cannot be asked; `out` is then as it was.
 bool safeInsets(int out[4]);
 
+// The configuration's density as Java has it now (ThunderActivity.densityDpi), 0 when it cannot be asked. The native
+// thread, attached.
+int densityDpi(android_app* app);
+
 // The activity's PlayService (decision 70): up, with `set` in its notification, or down (null). Java does it on its own
 // thread later; nothing here waits for that.
 void showPlaying(const std::string* set);

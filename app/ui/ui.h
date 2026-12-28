@@ -62,6 +62,7 @@ struct Display {
   bool unitsArePixels = true;
   std::string platform = "unknown";
   bool touch = false;
+  std::string build;   // the build's number and commit, where the shell knows them (SET's small print)
 };
 
 // ---- native file dialogs ---------------------------------------------------------------------------------------
@@ -772,6 +773,11 @@ class Ui {
   bool tonePlaying_ = false;
   bool away_ = false, restart_ = false;   // left playing on; left with a grid that runs, which comeBack() starts again
   double heardAt_ = -10.0, revivedAt_ = 0.0;
+  double silentSince_ = -1.0;   // left playing on, but nothing to be heard since then; -1: something is
+  void watchOutput(double now);   // pump()'s: an output that has died, or gone quiet, is opened again
+  int64_t seenFrames_ = 0;
+  double movedAt_ = 0.0, watchedAt_ = -10.0;
+  int cueFirst_ = -1;   // the first scene shown when CUE was opened, -1 once a page was turned under it
   float level_ = 0.0f;          // the meter, fast attack and a slow decay
   float hold_ = 0.0f;           // the peak tick, slower still
   double lastMeter_ = 0.0;

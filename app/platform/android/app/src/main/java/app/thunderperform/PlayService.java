@@ -30,11 +30,15 @@ public class PlayService extends Service {
 
     private static volatile boolean stopAsked;
     private static boolean wanted;
+    /** There is an activity, and with it a native side that hears STOP. Main thread. */
+    static boolean alive;
 
     /** Up, or its notification brought up to date. */
     static void show(Context context, String set) {
+        if (!wanted) {
+            stopAsked = false;   // one that is up may have a STOP the native loop has not seen yet
+        }
         wanted = true;
-        stopAsked = false;
         try {
             context.startService(new Intent(context, PlayService.class).putExtra(SET, set));
         } catch (RuntimeException e) {   // Android will not have it started from where the app is now
@@ -65,7 +69,7 @@ public class PlayService extends Service {
     public int onStartCommand(Intent intent, int flags, int startId) {
         if (intent != null && STOP.equals(intent.getAction())) {
             stopAsked = true;
-            if (!wanted) {
+            if (!wanted || !alive) {
                 stopSelf();   // a notification that outlived what it was about
             }
             return START_NOT_STICKY;

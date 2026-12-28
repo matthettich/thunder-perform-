@@ -1287,6 +1287,14 @@ the CUE button was a little cut off on the cover.
   comes from EDIT's SET) are as before.
 - **The camera hole.** The insets are looked up again after a change of configuration or focus and while the app draws,
   from the window's insets and from the display's cutout, and the most of them counts. A change of density without a new
-  window rebuilds the UI. SET's small print says the window's size, density and insets. The bar's cells draw whole at the
-  cover's pixel sizes, so a cut CUE is most likely the hole, which only the phone can show.
+  window rebuilds the UI. SET's small print says the window's size, density and insets, and the build.
+- **The cut CUE button: the cause is not known.** The bar draws whole at the cover's pixel sizes, and at 1080 x 2520 CUE is
+  in the bar's second row, not at the camera hole. Needed from Matt: a screenshot, the build number, and SET's "window" line.
+- **Silence is not kept up.** Left playing, but with nothing playing or due for 5 s (a gate let go of on the way out, a
+  one-shot that ended), the audio stops; coming back starts the grid again. With a controller connected it is 5 minutes: the
+  next clip may come from there.
+- **A silent output** (no block for 2 s, 5 s for a new one) is opened again under the running host, as a lost one is.
+- **No audio focus, and nothing on BECOMING_NOISY, for now:** a live set must not duck or stop by itself, so calls and other
+  apps sound over it, and pulling the headphones leaves it playing on the speaker. A choice Matt can change.
+- **Closing CUE** shows the scenes that were shown before it, unless a page was turned under it.
 

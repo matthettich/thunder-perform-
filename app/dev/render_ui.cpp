@@ -259,6 +259,7 @@ int main(int argc, char** argv) {
   display.d = density;
   display.unitsArePixels = true;
   display.platform = android ? "android" : TP_APP_PLATFORM;
+  if (android) display.build = "123 0123abcd";
   display.touch = false;
   tp::ui::init(display);
 
