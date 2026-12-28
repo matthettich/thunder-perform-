@@ -75,6 +75,11 @@ class HostCore {
   // Opens the output and creates the engine for its rate. Idempotent. On failure `error` says why.
   bool start(std::string* error);
   void stop();
+  // UI thread. Opens the output again under a running host: the engine, the frame count and what plays stay, at the rate
+  // they were made for. revive() does it only for an output that has died. True when it was opened.
+  bool reopenOutput();
+  bool revive();
+  void closeOutputForTest();   // an output that asks for nothing any more, under a host that runs
   bool running() const { return running_.load(std::memory_order_acquire); }
 
   int sampleRate() const { return sampleRate_.load(std::memory_order_acquire); }

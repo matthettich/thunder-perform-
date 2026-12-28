@@ -15,6 +15,8 @@ shot error --grid 8 8 --playing --seconds 3 --error
 shot long --grid 8 8 --playing --seconds 3 --queue --long
 shot short --grid 4 4 --playing --seconds 3
 shot edit --grid 8 8 --import $W --seconds 1.5
+shot edge --grid 8 8 --import $W --edge 2 --seconds 1.5
+shot warp --grid 8 8 --import $W --warp 2 --seconds 3
 shot unsaved --grid 8 8 --playing --seconds 3 --unsaved
 shot ask-open --grid 8 8 --playing --seconds 3 --ask-open
 shot ask-quit --grid 8 8 --playing --seconds 3 --ask-quit

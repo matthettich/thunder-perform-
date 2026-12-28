@@ -62,6 +62,7 @@ struct Display {
   bool unitsArePixels = true;
   std::string platform = "unknown";
   bool touch = false;
+  std::string build;   // the build's number and commit, where the shell knows them (SET's small print)
 };
 
 // ---- native file dialogs ---------------------------------------------------------------------------------------
@@ -119,6 +120,25 @@ class Ui {
   // The host was stopped underneath the UI (Android pauses the activity, which stops the audio): the tone is gone,
   // the clock goes back to zero, and the meter falls (review finding #6).
   void onHostStopped();
+
+  // ---- out of sight (decision 70): another app, the screen off, a fold that stops the activity
+  // Something is to be heard: the grid runs and a clip plays or is due, or the test tone is on.
+  bool audible() const;
+  // The app is being left. The autosave is written; then, with something to be heard, everything keeps running (true) and
+  // pumpAway() looks after it, else the audio stops as the grid does with it (false).
+  bool leave();
+  static size_t sizeInLibrary();   // sizeof(Ui) as the library sees it: a test compares
+  bool away() const { return away_; }   // left, and playing on
+  // pump() without a window: nothing is drawn and no ImGui context is needed. Stops the host once the grid has been
+  // stopped from outside.
+  void pumpAway();
+  // The app is in sight again, with the MIDI input the shell has. What kept running is not touched.
+  void comeBack(midi::Input* input);
+  void stopFromOutside();               // the notification's STOP: the grid and the tone
+  // Whether the phone is to hold the app up as one that plays: it is heard, it was a moment ago, or it was left playing.
+  bool playingOn();
+  void letGoTouches();                  // the window is going: no lift will come for what a finger holds
+  void saveAway();                      // the autosave, as leave() writes it
 
   // The last command's failure, "" when there is none. The UI shows it; tests read it.
   const std::string& error() const { return error_; }
@@ -317,15 +337,29 @@ class Ui {
   int stemPicked() const { return stemPick_; }
   void showSet(bool on) { setPanel_ = on; }   // the panel's SET tab: the file, the grid's size, the test tone, the log
   Box panelTab(int which) const { return which >= 0 && which < 2 ? panelTab_[which] : Box(); }   // CLIP, SET
-  void setEditing(bool on) { editing_ = on; }   // the EDIT button
+  void setEditing(bool on) { editing_ = waveOpen_ = on; }   // the EDIT button
   void select(int track, int scene) { selectedTrack_ = track; selectedScene_ = scene; }   // as a pad press picks it
-  Box waveBox() const { return waveBox_; }   // the wave EDIT shows; an edge is dragged on it
+  Box waveBox() const { return waveBox_; }   // the wave EDIT (a desk: WAVE) shows; an edge is dragged on it
+  // The wave's IN and OUT marks (0 IN, 1 OUT): a tap picks that edge, and the arrow keys or the two step buttons beside
+  // it (0 earlier, 1 later) move it (decision 69).
+  Box edgeBox(int which) const { return which >= 0 && which < 2 ? edgeBox_[which] : Box(); }
+  Box stepBox(int which) const { return which >= 0 && which < 2 ? stepBox_[which] : Box(); }
+  int pickedEdge() const { return pickedEdge_; }   // 0 none, 1 IN, 2 OUT
+  void pickEdge(int edge);                          // of the picked clip
+  void stepEdge(int edge, int way);                 // way: -1 earlier, 1 later
+  Box zoomBox(int which) const { return which >= 0 && which < 2 ? zoomBox_[which] : Box(); }   // ZOOM - and +
+  Box waveButtonBox() const { return waveButtonBox_; }   // a desk's WAVE
+  Box trimBox() const { return trimBox_; }
+  Box clipCell(int which) const { return which >= 0 && which < kClipCells ? clipCell_[which] : Box(); }
+  // The clip panel's cells (decision 69), in three groups: PLAY, TEMPO, FILE.
+  enum ClipCell { kMode, kQuantize, kLegato, kLoop, kGain, kFree, kSpeed, kStretch, kFileBpm, kHalf, kDouble, kFind,
+                  kWarp, kWave, kImport, kTrim, kClear, kZoomOut, kZoomIn, kClipCells };
   Box warpBox() const { return warpBox_; }
   // Where a frame of the picked clip's file is on the wave, as of the last frame(); for a test's mouse.
   float waveX(double frame) const {
     return waveBox_.min.x + (float)((frame - viewFrom_) / std::max(1.0, viewTo_ - viewFrom_)) * (waveBox_.max.x - waveBox_.min.x);
   }
-  Box syncBox() const { return syncBox_; }   // the clip panel's SYNC
+  Box tempoBox(int which) const { return clipCell(which >= 0 && which < 3 ? kFree + which : -1); }   // FREE, SPEED, STRETCH
   Box loopBox() const { return loopBox_; }   // the clip panel's LOOP
   Box songBox() const { return songBox_; }   // the clip panel's SONG: what its render leaves out
 
@@ -441,6 +475,7 @@ class Ui {
   float gridHead() const;
   float gridStop() const;
   float gridRoom(int scenes) const;
+  float padHeight(float top, float end, float least, int scenes, int* shown) const;   // of `scenes` between the two
   float mixerHeight(float row, float buttons) const;
   void phoneTabs(float left, float top, float width, float row, float buttons);
   float inset_[4] = {0.0f, 0.0f, 0.0f, 0.0f};
@@ -454,6 +489,7 @@ class Ui {
   void turnScenes();
   void turnTracks();
   float midiHelpHeight(float width) const;
+  float midiPanelHigh(float width, int lines) const;   // under its title; `lines` as midiPanel's
   // The mouse's slider, followed so that it does not jump when its box does.
   struct Held {
     unsigned id = 0;
@@ -537,7 +573,9 @@ class Ui {
   void forgetStems();
   bool stemClipOn(int clip, int track) const;     // a stem clip that a pad of that track holds
   bool hasGroup(int clip, int id) const;
-  void stemsBand(float left, float top, float width, float height, float mixH, float row, float buttons);
+  // `aside`: the cuts in a column right of the strips. `over`: folded and low, the cuts in a row over the tabs, the
+  // strips under them.
+  void stemsBand(float left, float top, float width, float tabsY, float bottom, float row, float buttons, bool aside, bool over);
   double stemPlace(int clip, session::MidiTarget target, int id) const;   // where its fader is, 0 .. 1
   void stemPut(int clip, session::MidiTarget target, int id, double place);
   // The group editor.
@@ -595,7 +633,9 @@ class Ui {
   char typed_[24] = "";
   bool menuOpened_ = false;
   void drawMidiMarks(ImDrawList* dl);
-  void midiPanel(float width);
+  // `lines`: 3 what was heard, what is picked and the help; 2 no help; 1 only what is picked; 0 the buttons alone (the title
+  // then says it). A phone takes what leaves the grid its scenes (decision 70).
+  void midiPanel(float width, int lines = 3);
 
   HostCore& host_;
   perform::Perform perform_;
@@ -652,7 +692,40 @@ class Ui {
   std::unique_ptr<SongRenderer> songs_;
   RenderOptions songOptions_;   // what every song is rendered with
   std::vector<SongJob> songJobs_;
-  void waveBand(float left, float top, float width, float height);   // EDIT: the picked clip's wave, in the mixer's place
+  void waveBand(float left, float top, float width, float height);   // the picked clip's wave
+  void zoomStep(double by);                                          // ZOOM - and +
+  bool waveShown() const { return phone_ ? editing_ : waveOpen_; }   // on a desk WAVE opens it as EDIT does
+  bool waveOpen_ = false;
+  bool tightDesk_ = false;   // a desk under 480 high
+  int openCell_ = -1, opening_ = -1;   // the clip panel's list a second finger asked for; the one this frame opens
+  // Buttons a finger beyond the first can press, as the last frame drew them.
+  struct Spot {
+    Box box;
+    std::function<void()> act;
+  };
+  std::vector<Spot> spots_;
+  void spot(const Box& box, std::function<void()> act) { spots_.push_back({box, std::move(act)}); }
+  int pickedEdge_ = 0, pickedEdgeClip_ = -1;
+  Box edgeBox_[2], stepBox_[2], zoomBox_[2], waveButtonBox_, trimBox_, clipCell_[kClipCells];
+  // What a press on the wave is so far: nothing changes until it has moved, and a press that did not is a tap.
+  struct Press {
+    ImVec2 at{0.0f, 0.0f};
+    Box box;
+    int clip = -1, edge = 0;   // edge: the one that was tapped, 0 none
+    int64_t start = 0, end = 0;
+    bool moved = false, grabbed = false;   // grabbed: an edge, which goes by how far the finger goes
+  } press_;
+  double tapAt_ = -1.0;   // the last tap away from the edges, for a double tap
+  double steppedAt_ = -10.0;   // the last step of an edge
+  double frameAt_ = 0.0;       // ImGui's clock at the last frame
+  // Where the step buttons were put (from the wave's left), and what for: the edge, the view, the wave's width.
+  int stepFor_ = 0;
+  float stepLeft_ = 0.0f, stepWave_ = 0.0f;
+  double stepViewFrom_ = 0.0, stepViewTo_ = 0.0;
+  ImVec2 tapPos_{0.0f, 0.0f};
+  int tapClip_ = -1;
+  void crossRow(float left, float width, float sceneW, float y, float height);   // CURVE and the crossfader
+  void turnCurve();
   std::map<std::string, std::vector<float>> peaks_;   // by stored path; an empty one is on its way (or cannot be read)
   int dragEdge_ = 0;            // while a finger holds one: 1 the start, 2 the end, 3 a warp marker, 4 the view
   int dragMark_ = -1;
@@ -665,7 +738,6 @@ class Ui {
   Box waveBox_;
   float clipBpm_ = 0.0f;        // the tempo field while it is dragged
   bool clipBpmHeld_ = false;
-  Box syncBox_;
   bool editing_ = false;        // EDIT is on: a pad press picks and does not launch
   void toggleEdit();
   void masterCell(const ImVec2& at, const ImVec2& size);
@@ -680,20 +752,34 @@ class Ui {
   Box cueBox_, cueOutBox_[3];
   // The window's parts, from the top (decision 48).
   void topBar(const ImVec2& origin, float width, float height, bool mapping);
-  void gridAndMixer(const ImVec2& origin, float width, float mixY, float mixRowH, float mixBtnH, float mixH, float bandH, bool mixer);
+  // Where the parts below the bar are: the grid ends at `end`, the faders are at mixY, the crossfader's row at xfadeY.
+  struct Bands {
+    float end, mixY, mixRow, mixBtn, fadersEnd, stemsTop, xfadeY, xfadeH;
+    bool faders;
+    bool cutsAside, cutsOver;   // STEMS: where its cuts are (stemsBand)
+    float cut;   // a phone's CUE or MIDI lies from here down to the mixer: the grid stays above it; 0 none
+  };
+  void gridAndMixer(const ImVec2& origin, float width, const Bands& b);
   void pageTab(int tab, const ImVec2& at, const ImVec2& size);
-  void clipPanel(const ImVec2& at, float width, float cellH);
+  void clipPanel(const ImVec2& at, float width, float cellH, bool wave);
   void setPanel(const ImVec2& at, float width, float cellH, float bottom);
   bool setPanel_ = false;        // the panel is about the set, not about a clip
   Box panelTab_[2];
   int firstTrack_ = 0, firstScene_ = 0, shownTracks_ = 1, shownScenes_ = 1;   // the page of the grid that is drawn
   void cuePad(int track, int scene);
-  void cuePanel(float width);
+  void cuePanel(float width, bool helped = true);
   Box saveBox_;                  // the footer's SAVE button, as of the last frame()
   std::string padErrorSaid_;    // the engine's pad error the log has already said ("" = none yet)
   std::string fileCheckFor_;    // the stored path the footer's file check last ran on ("" = never)
   int fileCheckState_ = 0;      // 0 = not checked, 1 = the file is there, 2 = it is gone
   bool tonePlaying_ = false;
+  bool away_ = false, restart_ = false;   // left playing on; left with a grid that runs, which comeBack() starts again
+  double heardAt_ = -10.0, revivedAt_ = 0.0, reopenedAt_ = -10.0;
+  double silentSince_ = -1.0;   // left playing on, but nothing to be heard since then; -1: something is
+  void watchOutput(double now);   // pump()'s: an output that has died, or gone quiet, is opened again
+  int64_t seenFrames_ = 0;
+  double movedAt_ = 0.0, watchedAt_ = -10.0;
+  int cueFirst_ = -1;   // the first scene shown when CUE was opened, -1 once a page was turned under it
   float level_ = 0.0f;          // the meter, fast attack and a slow decay
   float hold_ = 0.0f;           // the peak tick, slower still
   double lastMeter_ = 0.0;

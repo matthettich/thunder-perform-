@@ -671,6 +671,80 @@ bool safeInsets(int out[4]) {
   return ok;
 }
 
+// From the app struct, not gActivity: the first window asks before there is a Ui to install the picker on.
+int densityDpi(android_app* app) {
+  if (!app || !app->activity) return 0;
+  JavaVM* vm = app->activity->vm;
+  JNIEnv* env = nullptr;
+  if (vm->GetEnv(reinterpret_cast<void**>(&env), JNI_VERSION_1_6) != JNI_OK || !env) return 0;   // android_main attaches
+  int dpi = 0;
+  if (env->PushLocalFrame(8) == JNI_OK) {
+    jclass activityClass = env->GetObjectClass(app->activity->clazz);
+    jmethodID ask = activityClass ? env->GetMethodID(activityClass, "densityDpi", "()I") : nullptr;
+    if (ask && !env->ExceptionCheck()) dpi = static_cast<int>(env->CallIntMethod(app->activity->clazz, ask));
+    if (env->ExceptionCheck()) {
+      env->ExceptionClear();
+      dpi = 0;
+    }
+    env->PopLocalFrame(nullptr);
+  } else {
+    env->ExceptionClear();
+  }
+  return dpi;
+}
+
+void showPlaying(const std::string* set) {
+  if (!gActivity) return;
+  bool attached = false;
+  std::string why;
+  JNIEnv* env = attachVm(&why, &attached);
+  if (!env) return;
+  if (env->PushLocalFrame(8) == JNI_OK) {
+    jclass activityClass = env->GetObjectClass(gActivity->clazz);
+    // The name goes as bytes: NewStringUTF takes Java's own UTF-8, which a set's name need not be.
+    jmethodID show = activityClass ? env->GetMethodID(activityClass, "showPlaying", "([B)V") : nullptr;
+    if (show && !env->ExceptionCheck()) {
+      jbyteArray bytes = nullptr;
+      if (set) {
+        bytes = env->NewByteArray((jsize)set->size());
+        if (bytes) env->SetByteArrayRegion(bytes, 0, (jsize)set->size(), reinterpret_cast<const jbyte*>(set->data()));
+      }
+      if (!env->ExceptionCheck()) env->CallVoidMethod(gActivity->clazz, show, bytes);
+    }
+    if (env->ExceptionCheck()) {
+      env->ExceptionDescribe();
+      env->ExceptionClear();
+    }
+    env->PopLocalFrame(nullptr);
+  } else {
+    env->ExceptionClear();
+  }
+  if (attached) gVm->DetachCurrentThread();
+}
+
+bool takeStop() {
+  if (!gActivity) return false;
+  bool attached = false;
+  std::string why;
+  JNIEnv* env = attachVm(&why, &attached);
+  if (!env) return false;
+  bool asked = false;
+  if (env->PushLocalFrame(8) == JNI_OK) {
+    jclass activityClass = env->GetObjectClass(gActivity->clazz);
+    jmethodID take = activityClass ? env->GetMethodID(activityClass, "takeStop", "()Z") : nullptr;
+    if (take && !env->ExceptionCheck()) asked = env->CallBooleanMethod(gActivity->clazz, take) == JNI_TRUE;
+    if (env->ExceptionCheck()) {
+      env->ExceptionClear();
+      asked = false;
+    }
+    env->PopLocalFrame(nullptr);
+  } else {
+    env->ExceptionClear();
+  }
+  if (attached) gVm->DetachCurrentThread();
+  return asked;
+}
+
 void deliver(ui::Ui& ui) {
   int code = 0;
   std::string uri;

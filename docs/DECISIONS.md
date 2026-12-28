@@ -1225,3 +1225,76 @@ the margins), on every platform; under 700 it is the Fold's cover. The desk does
 - **Android hides the system's bars** (the crossfader lies where the gesture home starts; a swipe shows them for a moment).
   The window reaches under the cutout; `ThunderActivity` reports the cutout and any bars that stay, the shell asks for them
   twice a second and on a resize, and `Ui::setInsets` leaves that much empty.
+
+## 69. EDIT and STEMS keep the crossfader (design plan step 6)
+
+- **One place.** CURVE and the crossfader have the same box on every page and with EDIT, CUE, MIDI, SET, the question and
+  STEMS; it comes from the window and the set alone (only the group editor, a whole window, has none). On a phone, and on
+  a desk under 480 high, they are at the window's foot and the panel is above them; else the desk's panel stays under them.
+  Both take a second finger, with EDIT on too.
+- **A phone's EDIT** is title line, wave, the clip's controls, crossfader. The grid keeps three scenes where the window
+  can. SET and the question take the same place. A phone has no line of news at all now: errors and refused presses lie
+  over the track heads (decision 68), and so does "no tempo found"; other news is in the SET panel's log.
+- **Folded title line:** UNDO and the tab that is not shown. REDO joins them, left of UNDO, only when there is something to
+  redo, so UNDO never moves and nothing is lost.
+  On a phone the line drops the scene's name before the length and the beats.
+- **Three groups:** PLAY, TEMPO, FILE. FREE / SPEED / STRETCH are three buttons; a press on the lit one is no edit.
+  QUANTIZE says AS SET. A desk has one row, and a second (WARP, TRIM, ZOOM) while its wave is open. WAVE opens it in the
+  faders' place; EDIT still does too. A window too low for the wave has the groups without it, as before; a desk under 480
+  high has no WAVE button, and TRIM and WARP stand in the row. Folded, the zoom cells say ZOOM.
+- **A second finger** presses the panel's buttons and opens its lists (MODE, QUANTIZE, SONG, REPLACE); a list is then
+  picked from with the first. GAIN and FILE BPM are drags and answer the first finger only.
+- **The wave.** A tap on or near an edge (22 points on touch, 18 with a mouse) picks it; two step buttons appear beside it,
+  and the arrow keys step it. They replace < IN, IN >, < OUT, OUT >. The buttons stay where a pick, a scroll or a zoom put
+  them, so that tapping one again and again works however far the edge goes; a tap within 0.6 s of a step neither unpicks
+  nor counts towards a double tap. Two taps elsewhere replace ALL (the whole file, and the whole of it in view), a step of
+  UNDO of its own. A drag near an edge moves that edge by how far it goes; anywhere else it scrolls, which replaces the
+  < > buttons, and no longer brings the nearer edge to the finger. A press that has not moved edits nothing. An edge out of
+  view has no tag and cannot be taken. An edge in the hand is let go of when the wave moves or goes, or the part is changed
+  by something else.
+- **Warp markers by touch** are taken within a quarter of a beat (14 points at most), and only where a beat is 44 points or
+  more; closer in, a drag scrolls and the wave says ZOOM IN TO MOVE A MARKER. The mouse is as before.
+- **STEMS:** the tabs do not move. Unfolded, the track, the clip and GROUPS stand over them (the mockup has GROUPS under
+  them, which would have moved the tabs), and the cuts are side by side in the faders' last row. Folded, the strips are
+  over the row of tabs, GROUPS and the two cuts under it.
+- **How high the stem faders are:** about 200 points at most; the rest is the grid's. A desk has 168, and 146 where it is
+  low. With CUE on, a phone keeps two scenes at least. On a desk and in a low window on its side the cuts stand in a
+  column right of the strips. In a low folded window they are one row over the tabs, and the strips are under them.
+- **What did not fit:** a 1280x800 desk showed eight scenes on STEMS before the crossfader and the panel stayed under
+  the faders; it has six now. Eight would leave faders of under 100 points.
+
+## 70. A set that is heard plays on when the phone is left, and CUE and MIDI leave the mixer where it is
+
+From Matt's play on the Fold: folding and leaving the app stopped the sound, CUE moved the screen under a held fader, and
+the CUE button was a little cut off on the cover.
+
+- **Heard, not only running.** The app starts the grid as soon as it opens, so "playing" alone would keep every look away
+  running. What is kept is a grid with a clip playing or due, or the test tone (`Ui::audible`). Then `APP_CMD_PAUSE` leaves
+  the host, the engine, MIDI input and the clock as they are, and `RESUME` touches nothing. Else it is as before: the audio
+  stops and starts again. The autosave is written at pause either way.
+- **Without a window** the loop wakes every 30 ms and does what a frame does for the engine (`Ui::pumpAway`). STOP from
+  the notification or PLAY from a controller stops the grid, and then the host and MIDI input are let go.
+- **`PlayService`** is a foreground service of type mediaPlayback, up while a set is heard (and 2 s after). It is started
+  while the app is in sight, as Android 12 asks; a refusal is logged. Its notification has the set's name, opens the app
+  and has STOP. POST_NOTIFICATIONS is asked for once, at the first start. No wake lock: a playing output holds one.
+- **A lost output** (a route that changes) is opened again by miniaudio itself. Where that fails it stops the device, and
+  the UI then reopens the output under the running host, at the same rate (`HostCore::revive`).
+- **The activity** declares every configuration change and is `singleTask`. If Android ends it anyway, the audio ends with
+  it, and the next start opens the set from the autosave, the grid at zero with nothing launched.
+- **CUE and MIDI on a phone** open between the grid and the mixer. The mixer, crossfader and pads stay exactly where they
+  are; the lowest scenes give way, and the stops move up. MIDI drops its help, then what it heard, where that keeps three
+  scenes (two at least). A window where two do not stay has the old layout. EDIT, STEMS and the question (which on a phone
+  comes from EDIT's SET) are as before.
+- **The camera hole.** The insets are looked up again after a change of configuration or focus and while the app draws,
+  from the window's insets and from the display's cutout, and the most of them counts. A change of density without a new
+  window rebuilds the UI. SET's small print says the window's size, density and insets, and the build.
+- **The cut CUE button: the cause is not known.** The bar draws whole at the cover's pixel sizes, and at 1080 x 2520 CUE is
+  in the bar's second row, not at the camera hole. Needed from Matt: a screenshot, the build number, and SET's "window" line.
+- **Silence is not kept up.** Left playing, but with nothing playing or due for 5 s (a gate let go of on the way out, a
+  one-shot that ended), the audio stops; coming back starts the grid again. With a controller connected it is 5 minutes: the
+  next clip may come from there.
+- **A silent output** (no block for 2 s, 5 s for a new one) is opened again under the running host, as a lost one is.
+- **No audio focus, and nothing on BECOMING_NOISY, for now:** a live set must not duck or stop by itself, so calls and other
+  apps sound over it, and pulling the headphones leaves it playing on the speaker. A choice Matt can change.
+- **Closing CUE** shows the scenes that were shown before it, unless a page was turned under it.
+

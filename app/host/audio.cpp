@@ -144,6 +144,9 @@ class DeviceAudioOut final : public AudioOut {
     return true;
   }
 
+  // miniaudio opens a disconnected AAudio stream again by itself; when that fails it stops the device.
+  bool alive() const override { return open_ && ma_device_get_state(&dev_) != ma_device_state_stopped; }
+
   void close() override {
     if (!open_) return;
     ma_device_uninit(&dev_);   // stops the callback

@@ -21,6 +21,8 @@ class AudioOut {
   // callback will be called at (the engine is created for it). `error` says why when it returns false.
   virtual bool open(int sampleRate, int blockFrames, Callback cb, void* user, int* outRate, std::string* error) = 0;
   virtual void close() = 0;
+  // False for an output that was open and has stopped by itself (a route change it could not follow).
+  virtual bool alive() const { return true; }
 };
 
 // The real device. Only for builds that compile a backend (see audio.cpp): Android, Windows, macOS. On a Linux
