@@ -156,7 +156,8 @@ class Ui {
   // The footer's IMPORT: `path` into the clip on the pad picked last (a pad press selects it). An empty pad
   // gets a new clip named after the file. The audio goes on playing. The reason is in error() on
   // failure. This is the same call the footer's button and Enter key make.
-  bool importSelected(const std::string& path, std::string* error = nullptr);
+  // `source`: what the shell knows the picked file by, where `path` is only a copy of it (Android).
+  bool importSelected(const std::string& path, std::string* error = nullptr, const std::string& source = std::string());
   // Every change a person makes to the open set goes through here: `change` works on a copy, which the performance
   // adopts while it plays (Perform::editSet). `what` starts the log line of a refusal, and it is what UNDO takes back.
   bool edit(const std::function<bool(session::Set*, std::string*)>& change, const char* what, std::string* error = nullptr) {
@@ -193,7 +194,7 @@ class Ui {
   void forgetAutosave();
   // A Thunder Plus song (importSelected sends a file here that is one): the pad's clip is a render of it, made in the
   // background and kept in the app's own folder. Until it is ready a new clip is silent, and one that had a sound keeps it.
-  bool importSong(const std::string& path, std::string* error = nullptr);
+  bool importSong(const std::string& path, std::string* error = nullptr, const std::string& source = std::string());
   // How far the render for clip `index` is, 0 .. 1; -1 when none is being made.
   double songProgress(int index) const;
   // Asks for a song clip's stems (decision 61): the groups go on the clip, and once its plain render is there the layers
@@ -215,10 +216,15 @@ class Ui {
   void setTrackGroup(int track, int group);
   void nameGroup(int id, const std::string& name);
   std::vector<session::StemGroup> editedGroups() const;   // as MAKE would ask for them
+  // A song with STEM groups (decision 63): the editor offers them (SONG'S STEMS) or tracks picked here (PICK TRACKS).
+  bool songStemsShown() const { return groupsOpen() && !groups_.stems.groups.empty() && !groups_.pick; }
+  void pickTracks(bool pick) { groups_.pick = pick; }
   bool makeStems();    // MAKE
   bool clearStems();   // CLEAR: back to the plain clip
   using TrackReader = bool (*)(const std::string& path, std::vector<SongTrack>* out, std::string* error);
   void setTrackReader(TrackReader read) { trackReader_ = read; }   // for a test, in place of the song's own
+  using StemReader = bool (*)(const std::string& path, SongStems* out, std::string* error);
+  void setStemReader(StemReader read) { stemReader_ = read; }      // ... and its STEM groups
   void setSongRenderer(std::unique_ptr<SongRenderer> renderer);   // for a test, in place of the engine's
   // The shell's General MIDI font, for the songs that use it. Before setProfileFolder and loadSet, which ask for renders.
   void setGmFont(FontReader read) { songOptions_.gmFontRead = std::move(read); }
@@ -254,7 +260,8 @@ class Ui {
   bool openSet(std::string* error = nullptr);
   // A dialog that cannot answer at once (the phone's is another activity) returns false with no error, and its shell
   // brings the answer here on a later frame: what browseImport() and openSet() do with a path. `error`: why there is none.
-  bool filePicked(FilePurpose purpose, const std::string& path, const std::string& why);
+  bool filePicked(FilePurpose purpose, const std::string& path, const std::string& why,
+                  const std::string& source = std::string());
   // The phone can end the app whenever it is out of sight: the set as it is, into a file of its own. In another folder
   // than the set's, its files are named in full.
   bool autosave(const std::string& path, std::string* error = nullptr) const;
@@ -289,7 +296,7 @@ class Ui {
 
   // Where the STEMS page's GROUPS (or MAKE STEMS) button and the group editor's controls were drawn: TrackRow by the
   // song's track, Name by group id. GroupButton (by track) opens the list of the groups, whose rows are ListItem by id, 0 REST. The page's strips and cuts are mixBox()'s.
-  enum class StemSpot { Groups, Make, Cancel, Clear, TrackRow, Name, Pages, GroupButton, ListItem };
+  enum class StemSpot { Groups, Make, Cancel, Clear, TrackRow, Name, Pages, GroupButton, ListItem, FromSong, PickTracks };
   Box stemBox(StemSpot which, int index = 0) const;
 
   CellBox cellBox(int track, int scene) const;
@@ -655,6 +662,8 @@ class Ui {
     int of[session::kMaxTracks] = {};   // each track's group, 0 REST
     std::string names[session::kMaxStemGroups + 1];   // typed; "": the automatic one
     int page = 0;
+    SongStems stems;     // the song's own groups; none: tracks are picked, as for any song
+    bool pick = false;
     int list = -1;    // the track whose list of groups is open
     int want = -2;    // what a second finger asked of it: a track to open it for, -1 to close it, -2 nothing
   } groups_;
@@ -665,6 +674,10 @@ class Ui {
   void groupsTouch(const ImVec2& at);     // a finger beyond the first came down on the editor
   Box groupBox_[session::kMaxTracks], listBox_[session::kMaxStemGroups + 1];
   TrackReader trackReader_ = &listSongTracks;
+  StemReader stemReader_ = &listSongStems;
+  // Puts the song's STEM groups on a clip that follows them. True when that gave it stems to make.
+  bool followStems(int clip, const std::vector<session::StemGroup>& song);
+  Box fromSongBox_, pickBox_;
   Box groupsBox_, makeBox_, cancelBox_, clearBox_, pagesBox_, rowBox_[session::kMaxTracks], nameBox_[session::kMaxStemGroups + 1];
   int dragRow_ = -1, dragFrom0_ = 0;
   bool dragged_ = false;

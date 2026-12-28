@@ -122,8 +122,22 @@ class EnginePads final : public PadOutput, public PadRender {
   // (thunder_live_pads_publish). A clip with no file — or one this set no longer has — has its pad removed, so a
   // swapped set never plays the previous clip's audio. False, with the first reason, when a file or the engine refused
   // a clip, or when a clip is past the engine's kEnginePads pads (it cannot be heard); the clips that did load still
-  // play.
-  bool loadPads(const session::Set& set, const std::string& setFolder, std::string* error = nullptr);
+  // play. A clip's plain sound comes before any clip's stems: a stem pad that leaves no room for one goes back to its one
+  // file, unless `busy(pad)` says a track is playing or waiting for it.
+  bool loadPads(const session::Set& set, const std::string& setFolder, std::string* error = nullptr,
+                const std::function<bool(int)>& busy = {});
+  // Reads and packs `clip`'s stem layers for pad `pad` on a worker thread, so that the loadPads() after it only hands
+  // them over. True when there is nothing (more) to wait for; call again until then.
+  bool prepareLayers(int pad, const session::Clip& clip, const std::string& setFolder);
+  // Nobody wants what prepareLayers() is making or has made: it is let go.
+  void dropPrepared();
+  // Why loadPads() had no room for pad `pad`, and what to do about it; "" when that was not it.
+  bool anyNoRoom() const {
+    for (const std::string& why : noRoom_)
+      if (!why.empty()) return true;
+    return false;
+  }
+  std::string noRoom(int pad) const { return pad >= 0 && pad < kEnginePads ? noRoom_[pad] : std::string(); }
   // ---- stem clips (decision 61) ------------------------------------------------------------------------------------
   // A clip with layers is one layered pad (live.h). Its faders are kept here by clip and group id (0: REST), apart from
   // the set as the mixer's faders are, and are sent again whenever the pad is replaced.
@@ -210,7 +224,14 @@ class EnginePads final : public PadOutput, public PadRender {
   static bool readLayers(const session::Clip& clip, const std::string& setFolder, bool warp,
                          std::vector<std::vector<float>>* audio, int* rate, std::string* error);
   static std::unique_ptr<Layers> packLayers(const session::Clip& clip, std::vector<std::vector<float>>* audio, int rate);
+  static void packLayer(const session::Clip& clip, size_t layer, std::vector<float>* left, std::vector<float>* right, Layers* out);
+  // readLayers and packLayers, one layer at a time: only that one is ever held as float.
+  static std::unique_ptr<Layers> readPacked(const session::Clip& clip, const std::string& setFolder, std::string* error,
+                                            const std::atomic<bool>* stop = nullptr);
   int takeLayers(int pad, std::unique_ptr<Layers> layers);   // THUNDER_LIVE_OK or the engine's refusal
+  int publish();   // thunder_live_pads_publish, and what it showed the audio side is noted
+  bool shown_[kEnginePads] = {};     // the pad's buffer is in a published snapshot: only a running audio side lets it go
+  std::string noRoom_[kEnginePads];
   void sendStems(int pad);
 
   HostCore& host_;
@@ -261,6 +282,10 @@ class EnginePads final : public PadOutput, public PadRender {
     std::vector<Made> made;
     std::atomic<bool> stop{false};
     std::atomic<bool> busy{false};
+    // prepareLayers(): what its thread made, under `lock`; `ready` names it (with no layers when they could not be read).
+    std::string ready, wanted;   // `wanted`: what is being made is still asked for
+    std::unique_ptr<Layers> prepared;
+    std::atomic<bool> preparing{false};
   };
   std::shared_ptr<Workshop> workshop_ = std::make_shared<Workshop>();   // shared with the worker, which may outlive this
   std::string failedPath_[kEnginePads];       // the file loadPads() could not give the pad
@@ -328,6 +353,12 @@ class Perform final : private BlockSink {
   // live like the mixer's: set here from any thread, lock-free, and written into the file by saveSet. A set swapped in,
   // or an edit that changes a clip's saved faders or song, brings in the set's own.
   void setStemFader(int clip, int id, const session::StemFader& fader) { enginePads_.setStemFader(clip, id, fader); }
+  // Before an edit that gives `clip` its stem layers, `next` being the clip as it will be: false while they are still
+  // being read on the side (EnginePads::prepareLayers), so that the window goes on.
+  void dropPreparedStems() { enginePads_.dropPrepared(); }
+  bool prepareStems(int clip, const session::Clip& next) {
+    return pads_ != &enginePads_ || !enginePads_.ready() || enginePads_.prepareLayers(clip, next, mediaFolder_);
+  }
   session::StemFader stemFader(int clip, int id) const { return enginePads_.stemFader(clip, id); }
   // The clip plays as layers (false while its stems are being made, or when they did not fit).
   bool layered(int clip) const { return enginePads_.layered(clip); }

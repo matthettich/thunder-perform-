@@ -1,7 +1,7 @@
 // A developer tool, not part of the app: builds the app's window headlessly and writes it to a PPM image, so the
 // layout and the text can be looked at on a machine with no display (CI, a Linux box, the agent that wrote it).
 //
-//   thunder_perform_shot --out shot.ppm [--playing] [--seconds N] [--set FILE.tpset] [--stems SONG [--groups]]
+//   thunder_perform_shot --out shot.ppm [--playing] [--seconds N] [--set FILE.tpset] [--stems SONG [--groups [--list] [--pick]]]
 //                        [--home DIR --grid TRACKS SCENES] [--queue] [--unsaved] [--ask-open] [--ask-quit] [--one-set] [--saved]
 //                        [--edit-on] [--error] [--long] [--levels]
 //                        [--speed | --speed-run]
@@ -205,6 +205,7 @@ int main(int argc, char** argv) {
   std::string stems;     // a song put on the first pad with eight groups, on the STEMS page; nothing is rendered
   bool groups = false;   // ... and its group editor
   bool groupList = false;   // ... with the list of groups open on its first track
+  bool pickTracks = false;
   bool levels = false;   // with --grid and --playing: the tracks' levels: hot at +6 dB and at 0 dB, one muted, one faded down
   int speed = 0;         // with --playing, --set-panel and --android: 1 a speed test run to its result, 2 one under way
   bool queue = false;    // the pads' states: with --playing, a queued, two ending and a silent one; a band gone and a mute
@@ -243,6 +244,7 @@ int main(int argc, char** argv) {
     else if (a == "--stems" && i + 1 < argc) stems = argv[++i];
     else if (a == "--groups") groups = true;
     else if (a == "--list") groups = groupList = true;
+    else if (a == "--pick") groups = pickTracks = true;   // a song with STEM: PICK TRACKS
     else if (a == "--queue") queue = true;
     else if (a == "--levels") levels = true;
     else if (a == "--speed") speed = 1;
@@ -322,6 +324,9 @@ int main(int argc, char** argv) {
       static const char* const kNames[8] = {"Drums", "Bass", "Group 3", "Percussion and noises", "Keys", "Lead", "Pads", "Vocals"};
       std::vector<tp::session::StemGroup> list;
       for (int id = 1; id <= 8; id++) list.push_back({kNames[id - 1], id, tp::session::StemGroup::Kind::Tracks, 1u << (id - 1)});
+      tp::SongStems own;   // a song with STEM groups shows its own
+      std::string why;
+      if (tp::listSongStems(stems, &own, &why) && !own.groups.empty()) list = own.groups;
       clip.setStemGroups(std::move(list));
       clip.faders[2] = {0.4, 0.0, 0.0};
       clip.faders[3] = {0.0, 0.0, 0.0};
@@ -338,6 +343,7 @@ int main(int argc, char** argv) {
         return true;
       });
       ui.openGroups(ui.perform().set().clipAt(0, 0));
+      if (pickTracks) ui.pickTracks(true);
     }
   }
   if (queue) {

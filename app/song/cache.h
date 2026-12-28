@@ -47,6 +47,9 @@ struct SongInfo {
   std::string title;
   std::vector<std::string> warnings;
   std::vector<FitIssue> issues;
+  // The song's own STEM groups (tracks.h), id and name. `stemsRead` false: not looked for, so nothing is known.
+  bool stemsRead = false;
+  std::vector<session::StemGroup> stemGroups;
 };
 
 struct CachedSong {
@@ -62,7 +65,7 @@ bool findSong(const std::string& folder, const std::string& key, CachedSong* out
 // The layers of a song under one group list: <stemKey>.s<id>.wav and <stemKey>.rest.wav, 16-bit, and
 // <stemKey>.stems.json, written last. The plain render keeps its own name.
 
-// The plain render's key and the groups' ids, kinds and tracks. Names do not change the sound.
+// The plain render's key and the groups' ids, kinds and picked tracks. Names do not change the sound.
 std::string stemsKey(const std::string& songKey, const std::vector<session::StemGroup>& groups);
 
 // True when `folder` holds a whole set under `stemKey`; the layers come groups in id order, REST last. A hit is a use.

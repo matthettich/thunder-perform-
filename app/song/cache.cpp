@@ -150,6 +150,20 @@ bool readInfo(const json::Value& root, SongInfo* out) {
     if (!code || !text) return false;
     out->issues.push_back({code->text(""), text->text("")});
   }
+  if (const json::Value* stems = root.find("stemGroups"); stems && stems->isArray()) {
+    out->stemsRead = true;
+    for (const json::Value& v : stems->array) {
+      double id = 0;
+      const json::Value* name = v.find("name");
+      if (!number(v, "id", 1, session::kMaxStemGroups, &id) || !name) return false;
+      session::StemGroup g;
+      g.id = static_cast<int>(id);
+      g.kind = session::StemGroup::Kind::Effect;
+      g.name = name->text("");
+      out->stemGroups.push_back(std::move(g));
+    }
+    if (!session::validStemGroups(out->stemGroups) || out->stemGroups.size() > size_t(session::kMaxStemGroups)) return false;
+  }
   return true;
 }
 
@@ -177,6 +191,16 @@ std::string writeInfo(const std::string& key, const SongInfo& info) {
   }
   root.set("warnings", std::move(warnings));
   root.set("issues", std::move(issues));
+  if (info.stemsRead) {
+    json::Value stems = json::Value::arrayOf();
+    for (const session::StemGroup& g : info.stemGroups) {
+      json::Value one = json::Value::objectOf();
+      one.set("id", json::Value::of(g.id));
+      one.set("name", json::Value::of(g.name));
+      stems.array.push_back(std::move(one));
+    }
+    root.set("stemGroups", std::move(stems));
+  }
   return json::write(root);
 }
 
@@ -422,7 +446,7 @@ std::string stemsKey(const std::string& songKey, const std::vector<session::Stem
   for (const session::StemGroup* g : order) {
     put(&all, static_cast<uint64_t>(g->id));
     put(&all, static_cast<uint64_t>(g->kind));
-    put(&all, g->tracks);
+    put(&all, g->kind == session::StemGroup::Kind::Tracks ? g->tracks : 0);
   }
   return hex(hash128(all));
 }

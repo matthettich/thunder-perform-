@@ -50,8 +50,10 @@ std::shared_ptr<PadCache> makePadCache();
 
 // Writes `outPath` through `outPath`.part. On failure or cancel neither is left behind (an earlier file at `outPath`
 // stays). `progress` gets 0 to 1, never going back. Nothing is thrown.
+// `stemSilence`: bit g-1 = every STEM effect of the song's group g puts out silence (stemrender.h's passes only: it is
+// no part of the options, so a render kept by its key can never be one of these).
 RenderResult renderSong(const SongFile& file, const RenderOptions& options, const std::string& outPath,
                         const std::function<void(double)>& progress = nullptr,
-                        const std::atomic<bool>* cancel = nullptr, PadCache* pads = nullptr);
+                        const std::atomic<bool>* cancel = nullptr, PadCache* pads = nullptr, uint32_t stemSilence = 0);
 
 }  // namespace tp

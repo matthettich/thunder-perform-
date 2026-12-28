@@ -53,6 +53,14 @@ bool Perform::setSet(const session::Set& set, std::string* error) {
   pads_->allPadsStopped();
   enginePads_.dropTrackPeaks();
   cue_.stop();
+  // A stopped engine never lets the old set's pads go, so they would take the new set's room: a fresh engine, at once, so
+  // that a set opened with the audio off is loaded too.
+  if (pads_ == &enginePads_ && enginePads_.ready()) {
+    const int at = wasRunning ? rate : enginePads_.sampleRate();
+    enginePads_.close();
+    std::string why;
+    if (!enginePads_.open(at, &why)) padError_ = why.empty() ? "the pad engine did not open" : why;
+  }
   launcher_.setSet(set);
   mixer_.load(set);   // the new set's fader positions: its file is the truth a swap brings in
   takeStemFaders(set, nullptr);
@@ -231,12 +239,19 @@ bool Perform::loadEnginePads(const session::Set& set) {
   if (!padsStale_ || pads_ != &enginePads_ || !enginePads_.ready()) return false;
   padsStale_ = false;
   std::string why;
-  if (enginePads_.loadPads(set, mediaFolder_, &why)) padError_.clear();
+  const auto sounding = [this](int clip) {
+    for (int t = 0; t < session::kMaxTracks; t++)
+      if (playingClip(t) == clip || (trackQueued(t) && queuedClip(t) == clip)) return true;
+    return false;
+  };
+  if (enginePads_.loadPads(set, mediaFolder_, &why, sounding)) padError_.clear();
   else padError_ = why.empty() ? "a clip's audio did not load" : why;
   return true;
 }
 
 bool Perform::play(std::string* error) {
+  // A pad refused for room while the audio was off gets another try: what it was refused for may be freed once it runs.
+  if ((!host_.running() || !clockReady_.load(std::memory_order_acquire)) && enginePads_.anyNoRoom()) padsStale_ = true;
   if (!host_.running()) {
     if (!host_.start(error)) return false;
     syncClock(wantedBpm_);   // frame 0 of the transport is frame 0 of the host's timeline
@@ -287,6 +302,7 @@ std::string Perform::deadClip(int clip) const {
   if (!c || c->audio.empty()) return std::string();
   const std::string path = session::resolveSetPath(mediaFolder_, c->audio);
   const bool failed = enginePads_.failed(clip, path);
+  if (failed && !enginePads_.noRoom(clip).empty() && !enginePads_.holds(clip, path)) return enginePads_.noRoom(clip);
   if (enginePads_.holds(clip, path)) return std::string();   // in the engine, whatever became of the file since
   FILE* f = std::fopen(path.c_str(), "rb");
   if (f) std::fclose(f);

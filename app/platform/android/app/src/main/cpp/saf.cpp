@@ -774,7 +774,7 @@ void deliver(ui::Ui& ui) {
     }
     if (attached) gVm->DetachCurrentThread();
   }
-  ui.filePicked(request.purpose, path, why);
+  ui.filePicked(request.purpose, path, why, uri);   // `path` is a copy: the URI says which document it was
 }
 
 std::string setPath(android_app* app) {

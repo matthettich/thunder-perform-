@@ -15,6 +15,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <filesystem>
 #include <cstring>
 #include <iterator>
 #include <cstdlib>
@@ -759,8 +760,8 @@ bool Ui::apply(const std::function<bool(session::Set*, std::string*)>& change, c
   return true;
 }
 
-bool Ui::importSelected(const std::string& path, std::string* error) {
-  if (looksLikeSong(path)) return importSong(path, error);
+bool Ui::importSelected(const std::string& path, std::string* error, const std::string& source) {
+  if (looksLikeSong(path)) return importSong(path, error, source);
   const int track = selectedTrack_, scene = selectedScene_;
   const bool done = edit([&](session::Set* set, std::string* why) {
     if (track < 0 || scene < 0) { *why = "press a pad first; the import goes into the pad you pressed last"; return false; }
@@ -775,9 +776,11 @@ bool Ui::importSelected(const std::string& path, std::string* error) {
     clip.start = clip.end = 0;
     clip.warp.clear();
     clip.song.clear();
+    clip.songFrom.clear();
     clip.songKey.clear();
     clip.songNotes.clear();
     clip.clearStems();
+    clip.stemsOff = false;
     const bool fresh = cell.kind != session::CellKind::Clip;
     if (!session::importClipAudio(&clip, setFolder_, path, why)) {
       if (why->empty()) *why = "the file did not import";
@@ -833,7 +836,28 @@ void Ui::setSongRenderer(std::unique_ptr<SongRenderer> renderer) {
   askSongs();
 }
 
-bool Ui::importSong(const std::string& path, std::string* error) {
+namespace {
+
+// FNV-1a 64 in hex, the same everywhere and every time: a set may be shared, and a path or a content URI says too much.
+std::string hashed(const std::string& text) {
+  uint64_t h = 0xcbf29ce484222325ull;
+  for (const unsigned char c : text) h = (h ^ c) * 0x100000001b3ull;
+  char b[17];
+  std::snprintf(b, sizeof b, "%016llx", (unsigned long long)h);
+  return b;
+}
+
+}  // namespace
+
+bool Ui::importSong(const std::string& path, std::string* error, const std::string& source) {
+  // Which song this is, whatever its copy in the set is called: what the shell knows it by, else the picked file in full.
+  std::string from = source;
+  if (from.empty()) {
+    std::error_code failed;
+    const std::filesystem::path all = std::filesystem::absolute(std::filesystem::path(path), failed);
+    from = failed ? path : all.lexically_normal().generic_string();
+  }
+  from = hashed(from);
   const int track = selectedTrack_, scene = selectedScene_;
   SongJob job;
   job.import = true;
@@ -852,13 +876,22 @@ bool Ui::importSong(const std::string& path, std::string* error) {
       session::Clip* clip = set->clip(cell.clip);
       index = cell.clip;
       // A song put there a moment ago and not ready yet is not something to go back to.
+      const bool again = clip->songFrom == from;   // as what is on the pad now
       job.before = *clip;
       for (const SongJob& j : songJobs_)
         if (j.clip == index && j.import) job.before = j.before, job.fresh = j.fresh;
       clip->song = stored;
+      clip->songFrom = from;
       clip->songKey.clear();
       clip->songNotes.clear();
+      // The same song again: the faders of the STEM groups that stay are kept (followStems), from the last one that was
+      // ready, and CLEAR stays. Another song has neither: its group 2 is not this one's.
+      const session::Clip& was = job.before;
+      const bool own = was.songFrom == from && !was.stemGroups.empty() &&
+                       was.stemGroups.front().kind == session::StemGroup::Kind::Effect;
       clip->clearStems();
+      if (own) std::copy(was.faders, was.faders + session::kStemIds, clip->faders);
+      if (!again) clip->stemsOff = false;
       return true;
     }
     session::Clip clip;
@@ -867,6 +900,7 @@ bool Ui::importSong(const std::string& path, std::string* error) {
     clip.name = file.substr(0, file.find_last_of('.'));
     clip.color = kTrackColours[(size_t)track % (sizeof kTrackColours / sizeof kTrackColours[0])];
     clip.song = stored;
+    clip.songFrom = from;
     cell.kind = session::CellKind::Clip;
     cell.clip = index = perform_.freeClip(*set);
     if (index >= perform::kEnginePads) { *why = "the set is full: 256 clips"; return false; }
@@ -933,6 +967,7 @@ bool Ui::setClipStems(int index, std::vector<session::StemGroup> groups, std::st
   const bool done = edit([&](session::Set* set, std::string* why) {
     session::Clip* clip = set->clip(index);
     if (!clip || !clip->setStemGroups(std::move(groups))) { *why = "stems need a song clip and 1 to 8 groups"; return false; }
+    clip->stemsOff = clear;
     // A group that is gone leaves no fader behind for the next one of its number.
     for (int id = 0; id < session::kStemIds; id++)
       if (clear || !(kept >> id & 1u)) clip->faders[id] = session::StemFader();
@@ -945,6 +980,28 @@ bool Ui::setClipStems(int index, std::vector<session::StemGroup> groups, std::st
   stemFail_.erase(index);
   askStems(index);
   return true;
+}
+
+bool Ui::followStems(int index, const std::vector<session::StemGroup>& song) {
+  const session::Clip* clip = perform_.set().clip(index);
+  if (!clip) return false;
+  session::Clip after = *clip;
+  if (!followSongStems(&after, song)) return false;
+  const bool fresh = after.layers.empty() && !after.stemGroups.empty();
+  // The app's own doing (decision 67): no UNDO step, REDO stays, a message stays, and a saved set stays saved.
+  const bool clean = !checkUnsaved(false);
+  if (!apply([&](session::Set* set, std::string*) {
+        followSongStems(set->clip(index), song);
+        return true;
+      }, "stems", Change::Render, nullptr))
+    return false;
+  unsigned kept = song.empty() ? 0u : 1u;
+  for (const session::StemGroup& g : song) kept |= 1u << g.id;
+  for (int id = 0; id < session::kStemIds; id++)
+    if (!(kept >> id & 1u)) perform_.setStemFader(index, id, session::StemFader());
+  stemFail_.erase(index);
+  if (clean) markSaved();   // (again: a fader of a group that is gone was reset just now)
+  return fresh;
 }
 
 // ---- the stem clips (decision 62) --------------------------------------------------------------------------------------
@@ -1068,6 +1125,10 @@ void Ui::askStems(int index) {
 }
 
 void Ui::takeSongs() {
+  // Layers read on the side for a job that is gone (CLEAR, another import) are not held on to.
+  bool stemsDue = false;
+  for (const SongJob& job : songJobs_) stemsDue = stemsDue || job.stems;
+  if (!stemsDue) perform_.dropPreparedStems();
   if (songJobs_.empty() || !songs_) return;
   for (size_t i = 0; i < songJobs_.size();) {
     SongJob& waiting = songJobs_[i];
@@ -1079,6 +1140,17 @@ void Ui::takeSongs() {
       waiting.progress = state.progress;
       i++;
       continue;
+    }
+    // Stems that are made are read into layers on the side first: the job waits, and the window goes on.
+    if (wanted && waiting.stems && state.status == SongStatus::Ready && !clip->stemGroups.empty() && clip->songKey == state.key &&
+        state.stemKey == stemsKey(state.key, clip->stemGroups)) {
+      session::Clip next = *clip;
+      applyStems(&next, state.stemKey, state.layers);
+      if (!perform_.prepareStems(waiting.clip, next)) {
+        waiting.progress = 1.0;
+        i++;
+        continue;
+      }
     }
     // From here on it is off the list: the edits below may start others.
     const SongJob job = std::move(waiting);
@@ -1104,7 +1176,14 @@ void Ui::takeSongs() {
           if (c->song == job.song && c->songKey == state.key && !c->stemGroups.empty() && state.stemKey == stemsKey(state.key, c->stemGroups))
             applyStems(c, state.stemKey, state.layers);
         });
-        if (put && !same) say(name + ": its stems are ready");
+        if (put && !same) {
+          // A voice that is sounding plays the old pad until it starts again: the faders act from there.
+          std::string when;
+          for (int t = 0; t < perform_.set().trackCount() && when.empty(); t++)
+            if (perform_.playingClip(t) == job.clip)
+              when = perform_.set().clip(job.clip)->loop ? ". Their faders act from the next loop" : ". Their faders act from the next launch";
+          say(name + ": its stems are ready" + when);
+        }
       } else if (state.status == SongStatus::Failed) {
         stemFail_[job.clip] = state.message.empty() ? "the stems could not be rendered" : state.message;
         say(name + ": " + stemFail_[job.clip]);
@@ -1117,6 +1196,7 @@ void Ui::takeSongs() {
         session::Clip* c = set->clip(index);
         if (c->song == job.song && (c->songKey != state.key || c->audio != state.song.wavPath)) applySong(c, state.key, state.song);
       });
+      std::string news;
       if (clip->songKey != state.key || clip->audio != state.song.wavPath) {
         const bool put = apply([&](session::Set* set, std::string*) {
           applySong(set->clip(job.clip), state.key, state.song);
@@ -1129,9 +1209,19 @@ void Ui::takeSongs() {
           const int beats = (int)std::lround(now->beats());
           if (now->bpm > 0.0) std::snprintf(b, sizeof b, "%s is ready: %d beats at %.0f BPM", name.c_str(), beats, now->bpm);
           else std::snprintf(b, sizeof b, "%s is ready", name.c_str());
-          say(std::string(b) + (now->songNotes.empty() ? "" : ". SONG lists what is missing"));
+          news = std::string(b) + (now->songNotes.empty() ? "" : ". SONG lists what is missing");
         }
       }
+      // STEM in the song is a wish for stems: they are made without asking, now that the clip plays.
+      // (As the song itself: not a step of UNDO, and the history's copies of the clip follow too.)
+      if (state.song.info.stemsRead) {
+        fold(job.of, [&](session::Set* set, int index) {
+          session::Clip* c = set->clip(index);
+          if (c->song == job.song && c->songKey == state.key) followSongStems(c, state.song.info.stemGroups);
+        });
+        if (followStems(job.clip, state.song.info.stemGroups)) news = news.empty() ? name + ": making its stems" : news + ". Making its stems";
+      }
+      if (!news.empty()) say(news);
     } else {
       const std::string why = state.message.empty() ? "the song could not be rendered" : state.message;
       if (job.import) {
@@ -1811,7 +1901,7 @@ bool Ui::openSet(std::string* error) {
   return true;
 }
 
-bool Ui::filePicked(FilePurpose purpose, const std::string& path, const std::string& why) {
+bool Ui::filePicked(FilePurpose purpose, const std::string& path, const std::string& why, const std::string& source) {
   if (!why.empty() || path.empty()) {
     if (why.empty()) return false;   // the person backed out
     errorSerial_++, error_ = why;
@@ -1819,7 +1909,7 @@ bool Ui::filePicked(FilePurpose purpose, const std::string& path, const std::str
     news_ = why;
     return false;
   }
-  if (purpose == FilePurpose::OpenAudio) return importSelected(path);
+  if (purpose == FilePurpose::OpenAudio) return importSelected(path, nullptr, source);
   if (purpose == FilePurpose::SaveSet) {   // a save dialog that could not answer at once
     if (!saveTo(path, nullptr)) return false;
     if (ask_ != Ask::None) answer(Answer::Save);
@@ -4286,12 +4376,17 @@ bool Ui::openGroups(int index) {
   std::string why;
   const bool read = trackReader_(session::resolveSetPath(setFolder_, clip->song), &groups_.tracks, &why);
   if (!read) groups_.why = why.empty() ? "The song could not be read." : why;
+  std::string ignored;
+  if (read && !stemReader_(session::resolveSetPath(setFolder_, clip->song), &groups_.stems, &ignored)) groups_.stems = SongStems();
+  // The song's own groups first, unless the clip has tracks that were picked here.
+  groups_.pick = !clip->stemGroups.empty() && clip->stemGroups.front().kind == session::StemGroup::Kind::Tracks;
   // What the clip has now, tracks that are not listed included.
   for (const session::StemGroup& g : clip->stemGroups)
     for (int t = 0; t < session::kMaxTracks; t++)
       if (g.tracks >> t & 1u) groups_.of[t] = g.id;
   for (const session::StemGroup& g : clip->stemGroups)
-    if (g.id >= 1 && g.id <= session::kMaxStemGroups && g.name != autoName(g.id)) groups_.names[g.id] = g.name;
+    if (g.kind == session::StemGroup::Kind::Tracks && g.id >= 1 && g.id <= session::kMaxStemGroups && g.name != autoName(g.id))
+      groups_.names[g.id] = g.name;
   if (!read) errorSerial_++, error_ = groups_.why;
   return read;
 }
@@ -4311,6 +4406,7 @@ void Ui::nameGroup(int id, const std::string& name) {
 }
 
 std::vector<session::StemGroup> Ui::editedGroups() const {
+  if (songStemsShown()) return groups_.stems.groups;
   std::vector<session::StemGroup> out;
   for (int id = 1; id <= session::kMaxStemGroups; id++) {
     session::StemGroup g;
@@ -4342,7 +4438,7 @@ void Ui::groupsEditor(const ImVec2& origin, float width, float height) {
   ImDrawList* dl = ImGui::GetWindowDrawList();
   const session::Clip* clip = perform_.set().clip(groups_.clip);
   const float gap = S(4), small = tiny(), body = small * 1.12f;
-  makeBox_ = cancelBox_ = clearBox_ = pagesBox_ = Box();
+  makeBox_ = cancelBox_ = clearBox_ = pagesBox_ = fromSongBox_ = pickBox_ = Box();
   for (Box& b : rowBox_) b = Box();
   for (Box& b : nameBox_) b = Box();
   for (Box& b : groupBox_) b = Box();
@@ -4355,6 +4451,20 @@ void Ui::groupsEditor(const ImVec2& origin, float width, float height) {
   dl->AddRectFilled(origin, ImVec2(origin.x + width, origin.y + S(26)), kInk);
   write(dl, gBold, body, ImVec2(origin.x + S(8), origin.y + (S(26) - body) * 0.5f), kInverse, fit("STEM GROUPS  ·  " + clip->name, gBold, body, width - S(16)).c_str());
   float top = origin.y + S(26) + gap;
+
+  // A song with STEM groups of its own: those, or tracks picked here.
+  if (!groups_.stems.groups.empty()) {
+    const float w = (width - gap) * 0.5f, h = S(low ? 30 : 36);
+    for (int k = 0; k < 2; k++) {
+      const bool pick = k == 1;
+      if (cellButton(pick ? "##picktracks" : "##songstems", nullptr, pick ? "PICK TRACKS" : "SONG'S STEMS",
+                     ImVec2(origin.x + (float)k * (w + gap), top), ImVec2(w, h), groups_.pick == pick))
+        groups_.pick = pick;
+      (pick ? pickBox_ : fromSongBox_) = rectOf(ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
+    }
+    top += h + gap;
+  }
+  const bool fromSong = songStemsShown();
 
   // From the bottom up: the buttons, what MAKE does, and the names.
   const float buttonH = S(low ? 32 : 40), bottom = origin.y + height;
@@ -4383,7 +4493,7 @@ void Ui::groupsEditor(const ImVec2& origin, float width, float height) {
 
   const int across = width > S(600) ? 4 : 2;
   const float nameH = S(low ? 26 : 32);
-  if (!groups.empty()) {
+  if (!groups.empty() && !fromSong) {
     y -= (float)((renders + across - 1) / across) * (nameH + gap) + gap;
     const float w = (width - (float)(across - 1) * gap) / (float)across, numberW = S(18);
     for (int i = 0; i < renders; i++) {
@@ -4403,7 +4513,29 @@ void Ui::groupsEditor(const ImVec2& origin, float width, float height) {
 
   // The tracks, a page at a time.
   const float roomBottom = y - gap;
-  if (!groups_.why.empty()) {
+  if (fromSong) {
+    // The song's groups as they are: their names and numbers are set in Thunder Plus.
+    if (groups_.stems.inner) {
+      char hint[80];
+      std::snprintf(hint, sizeof hint, "STEM %d is inside STEM %d's bus: number it lower.", groups_.stems.inner, groups_.stems.outer);
+      write(dl, gFont, small, ImVec2(origin.x, top), kPink, fit(hint, gFont, small, width).c_str());
+      top += small + gap;
+    }
+    const int columns = width > S(600) ? 4 : renders > 4 && low ? 2 : 1;
+    const int rows = (renders + columns - 1) / columns;
+    const float rowH = std::max(S(20), std::min(S(40), (roomBottom - top - (float)(rows - 1) * gap) / (float)rows));
+    const float colW = (width - (float)(columns - 1) * gap) / (float)columns, numberW = S(24);
+    for (int i = 0; i < renders; i++) {
+      const session::StemGroup& g = groups[(size_t)i];
+      const ImVec2 at(origin.x + (float)(i / rows) * (colW + gap), top + (float)(i % rows) * (rowH + gap));
+      const ImVec2 end(at.x + colW, at.y + rowH);
+      dl->AddRectFilled(at, end, kPanel);
+      dl->AddRect(at, end, kInk, 0.0f, 0, S(1));
+      write(dl, gBold, body, ImVec2(at.x + S(8), at.y + (rowH - body) * 0.5f), kInk, std::to_string(g.id).c_str());
+      write(dl, gBold, body, ImVec2(at.x + numberW, at.y + (rowH - body) * 0.5f), kInk, fit(g.name, gBold, body, colW - numberW - S(6)).c_str());
+      nameBox_[g.id] = rectOf(at, end);
+    }
+  } else if (!groups_.why.empty()) {
     write(dl, gFont, small, ImVec2(origin.x, top), kPink, groups_.why.c_str(), nullptr, width);
   } else if (groups_.tracks.empty()) {
     write(dl, gFont, small, ImVec2(origin.x, top), kMuted, "No track of this song has a note.");
@@ -5330,6 +5462,8 @@ Ui::Box Ui::stemBox(StemSpot which, int index) const {
     case StemSpot::Cancel: return groupsOpen() ? cancelBox_ : Box();
     case StemSpot::Clear: return groupsOpen() ? clearBox_ : Box();
     case StemSpot::Pages: return groupsOpen() ? pagesBox_ : Box();
+    case StemSpot::FromSong: return groupsOpen() ? fromSongBox_ : Box();
+    case StemSpot::PickTracks: return groupsOpen() ? pickBox_ : Box();
     case StemSpot::TrackRow: return groupsOpen() && index >= 0 && index < session::kMaxTracks ? rowBox_[index] : Box();
     case StemSpot::GroupButton: return groupsOpen() && index >= 0 && index < session::kMaxTracks ? groupBox_[index] : Box();
     case StemSpot::ListItem: return groupsOpen() && groups_.list >= 0 && index >= 0 && index <= session::kMaxStemGroups ? listBox_[index] : Box();

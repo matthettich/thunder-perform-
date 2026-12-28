@@ -3,6 +3,9 @@
 24 Dec 2026. **Approved by Matt, 24 Dec 2026** (decision 60). Read from `thunder-plus` `beta` 0dfeb810 and `native` bfc9f46e. "Unverified" marks what was
 not checked.
 
+**Where it stands (28 Dec):** the pinned engine (`native` fa4622ae, thunder-plus #1011) has S3, S4 and S5; S6 to S8 are in this
+repo (decisions 61 to 63). The "done when" checks below have not all been run.
+
 ## 1. In short
 
 - **STEM is a small effect:** GROUP, LEVEL, LOW CUT, HIGH CUT and a LINK switch. Its insert is **the next effect slot**, not an effect inside an effect.

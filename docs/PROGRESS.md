@@ -14,8 +14,8 @@ frame it was launched on, and the mixer band changes what is heard. **Start from
 | 2 | Stretch, tempo detection, warp markers, clip editor | 95% | Tempo found on import, clips follow the set by speed or stretched, start / end, warp markers and zoom on the wave; trying real recordings is left |
 | 3 | DJ EQ / filter, sends, FX, cue output | 90% | EQ with kills, filter, held beat repeat, delay and reverb on every track, a cue on 3 / 4 or split; trying the cue on a real interface is left |
 | 4 | MIDI Learn, controller profiles | 85% | Every control on the grid and the mixer can be learned, kept in the set and as one stored map (decision 47); trying it with a real controller is left, on all three platforms |
-| 5 | STEM module (Thunder Plus `beta` + `native`) | 25% | Approved (decision 60). Stages S1 to S8 are in `PHASE-5-PLAN.md`; S5 is in the engine's pin and S6 to S8 are in the app (decisions 61 and 62); S1 to S3 (the effect itself) are left |
-| 6 | Rendered Thunder Plus clips, stem faders | 95% | IMPORT takes a `.thunder`, which is rendered in the background and plays as a clip: samples, sliced and synced instruments, moving effect settings, the song's own impulse responses and General MIDI sounds included (decisions 50 to 59). Stems of chosen tracks are rendered and played as one layered pad, faders saved with the clip (decision 61); the STEMS mixer page, the group editor and MIDI for them (decision 62). Left: trying them on the Fold and with a controller, and MUT / GEN |
+| 5 | STEM module (Thunder Plus `beta` + `native`) | 80% | Approved (decision 60). Stages S1 to S8 are in `PHASE-5-PLAN.md`. The engine's pin (`fa4622ae`, thunder-plus #1011) has STEM and silenced renders (S3, S4) and layered pads (S5); S6 to S8 are in the app (decisions 61 and 62), and a song's own STEM groups make its stems on import (decision 63). Left: the "done when" checks of the plan, a STEM song tried on the Fold and with a controller |
+| 6 | Rendered Thunder Plus clips, stem faders | 95% | IMPORT takes a `.thunder`, which is rendered in the background and plays as a clip: samples, sliced and synced instruments, moving effect settings, the song's own impulse responses and General MIDI sounds included (decisions 50 to 59). Stems of chosen tracks are rendered and played as one layered pad, faders saved with the clip (decision 61); the STEMS mixer page, the group editor and MIDI for them (decision 62); the STEM effect's own groups, automatic on import (decision 63). Left: trying them on the Fold and with a controller, and MUT / GEN |
 | 7 | Live Thunder Plus clips | 0% | |
 | 8 | Ableton Link, sample browser, soak tests, alpha | 0% | |
 
@@ -27,7 +27,8 @@ STOP ALL (decision 66), step 4, UNDO and unsaved work (decision 67, PR #29), ste
 the desk's mixer on one page and the green marks (decision 71, PR #32), and step 8, stem groups by name, plain
 news and larger type (decision 72, PR #33), are done: the plan is built, and steps 5 to 8 wait to be tried. Step 9 (a level
 on every track, after its fader, as Matt chose; decision 73, PR #34) is built, with SPEED TEST in SET to measure its cost
-on the phone. `DESIGN-PLAN.md` has the plan, what the reviews found, and the state of the parked branch `phase5/stem-groups`. The Windows, Mac and Android shell changes of step 4 are only compiled by CI, and none has been tried by hand.
+on the phone. `DESIGN-PLAN.md` has the plan and what the reviews found. After it, Matt's "go on STEM": `phase5/stem-groups` is
+merged with it (decision 63). The Windows, Mac and Android shell changes of step 4 are only compiled by CI, and none has been tried by hand.
 
 **From the Fold (27 Dec, decision 70):** a set that is heard plays on when the phone is folded, locked or left; CUE and
 MIDI no longer move the mixer or the pads; the insets are looked for harder. **To try on the Fold:** fold and unfold while
@@ -36,8 +37,8 @@ it plays, screen off for some minutes, another app, STOP in the notification, he
 
 ## What comes next, in order
 
-0. **The design plan is built** (`DESIGN-PLAN.md`): steps 5 to 9 are to be tried with the device tests below. Left:
-   `phase5/stem-groups`, and the cut CUE button on the cover, for a screenshot (decision 70).
+0. **The design plan is built** (`DESIGN-PLAN.md`): steps 5 to 9 are to be tried with the device tests below. Left: the cut
+   CUE button on the cover, for a screenshot (decision 70).
 1. **Phase 1, last step:** the grid under real fingers on the Fold (two pads at once: only possible since decision 41, untested on a device), IMPORT and OPEN included.
 2. **Phase 2, tempo on real loops:** detection has only heard synthesized ones. Import a dozen real loops, note what it
    gets wrong, and correct `tempo.cpp` from that.
@@ -79,8 +80,11 @@ The rolling Android build, from the last green push:
 
 ## Needs Matt
 
-- **What the levels cost on the Fold:** play a full row, SET, SPEED TEST (20 s), and read out its two lines.
-- **`phase5/stem-groups`:** say "go on STEM" when it may land, before or after the design plan.
+- **What the levels cost on the Fold:** play a full row, SET, SPEED TEST (20 s, hands off), and read out its two lines; two or
+  three times. The averages count; "worst" and "late" jump about, and late is not a dropout.
+- **A song with STEM on the Fold** (made in Thunder Plus, build 900 or later): IMPORT it; do its stems arrive by themselves, how long
+  does it take, and do the STEMS faders take out what they say? With a long song of many groups: how much memory does the app
+  take, and how long does the window stand still when the stems land (and when that set is opened)?
 - **A song on the Fold:** EDIT, press an empty pad, IMPORT, pick a `.thunder`. How long does it take to reach 100%, and does it loop cleanly?
 - The Fold: **uninstall the old test build once** (its key changed with every build, decision 49), then install the new one and follow `docs/REVIEW-PHASE-0.md`, then press around the grid.
 - GitHub Pages for the old web app can be turned off (repo settings).

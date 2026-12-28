@@ -25,4 +25,9 @@ void applySong(session::Clip* clip, const std::string& key, const CachedSong& so
 // Puts a finished stem render on the clip (its groups stay as asked; the plain render stays the clip's audio).
 void applyStems(session::Clip* clip, const std::string& stemKey, const std::vector<session::StemLayer>& layers);
 
+// Makes a song clip follow its song's STEM groups (`song`, as the file has them now; decision 63): they become the clip's,
+// faders of ids that stay are kept and the rest are at 0 dB. A clip with tracks picked here, or whose stems were cleared,
+// is left alone. True when the clip changed.
+bool followSongStems(session::Clip* clip, const std::vector<session::StemGroup>& song);
+
 }  // namespace tp

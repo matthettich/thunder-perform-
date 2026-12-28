@@ -1119,9 +1119,52 @@ there is no copy in this repository.
 - **An edit starts from the faders as they are,** not as the set was opened, so whatever copies a clip takes what is heard.
 - **What could not be stretched is said** in the news line: those stems follow the tempo by speed.
 
+## 63. A song's own STEM effect makes its stems by itself
+
+**Decision.** `StemGroup::Kind::Effect` is built (decision 61 refused it). It needs an engine with `stem_silence`
+(thunder-plus `native`, phase 5 S4).
+
+- **Silenced at the effect, not in the mix.** Pass n is the song as it is with STEM groups 1 to n silent
+  (`thunder_render_opts.stem_silence`); the rest is as for picked tracks: the same seed, length, pads and 16-bit layers. A clip's
+  groups are all of one kind.
+- **Which groups a song has** is the engine's rule (`thunder_render_stem_groups`), read from the file with no render: a STEM
+  slot switched on in one of its tracks, buses included. A STEM only an FXO switches on is not counted.
+- **Names** are the song's `stemNm`, cleaned (whole characters, no controls, 16 of them), else what the group's tracks are
+  called, else `Group n`. A made-up name that is too long is cut at a space.
+- **A song with STEM gets its stems without asking,** after its plain render is on the pad. The render's sidecar says what
+  groups the song has, so the file is read on the render's thread.
+- **The clip follows the song.** When the file is rendered again or imported again over the clip, its groups are the new
+  ones: faders of ids that stay are kept, the others dropped, new ones at 0 dB. Tracks picked in this app are not replaced.
+  Imported again before the last import has landed, the faders are those of the last one that was ready.
+- **The same song** is the same picked file: its full path, on Android the content URI, kept with the clip in the set as
+  `songFrom`, a hash of it (FNV-1a 64), so a shared set names no folders (older builds ignore it). A clip saved without it counts as another song, so a different song on the pad takes
+  no fader by its group's number. UNDO and REDO also count the same stored copy as the same song.
+- **CLEAR turns it off for that clip** (`stemsOff` in the set), through later renders and imports of the same song, until
+  MAKE. Importing a different song turns it on again.
+- **UNDO (decision 67):** stems a song makes by itself are no step. The history's copies of the clip follow the song too,
+  so UNDO and REDO do not lose them, and REDO stays. CLEAR and MAKE are a person's steps; UNSAVED is not set by the app's
+  own following. UNDO and REDO leave a live fader where it is only between two states of the same song, for the ids both
+  have.
+- **Stems that land on a playing clip** act from its next loop start (a one-shot's next launch): the sounding voice keeps
+  the pad it started on. The news line says so.
+- **Memory:** a stem pad is 4 bytes a frame a layer, so eight groups and REST are about 4.5 times the plain clip (a 3
+  minute song: about 310 MB against 69). A clip's plain sound comes before any clip's stems: a song whose layers do not
+  fit plays as one file and says so, and a plain clip imported later takes its room, unless that pad is playing or queued
+  or the audio is off (nothing is freed then). A clip that gave up its stems stays one file until the set is opened again.
+  A pad refused while the audio was off is loaded again at PLAY.
+  Opening a set starts a fresh pad engine, so the last set's pads take none of its room.
+- **Reading the layers** is on a worker thread when stems land, one layer at a time. Opening a set and editing a stem clip
+  still read them on the window's thread.
+- **The group editor** of such a song offers SONG'S STEMS (first, unless the clip has picked tracks) or PICK TRACKS. A song
+  without STEM has the screen it had.
+- **A group inside another's bus** is named in one line when the inner one has the higher number: the lower is taken out first
+  and takes it along.
+- **Keys:** a set of stem files is named by the groups' kind and ids, and by the tracks only for picked ones. A plain
+  render's key is as before.
+
 ## 64. The bar's cells share the width; OUT and MASTER are cells
 
-**Decision.** Step 1 of the design plan. (63 is used by another branch.)
+**Decision.** Step 1 of the design plan.
 
 - **A row's cells share its whole width** in the mockups' proportions: one row on a desk and unfolded, two folded. OUT is a cell, so nothing is drawn over LAUNCH.
 - **EDIT is in the bar on a phone.** A desk (over 1060 points) keeps it under the scenes (until 66), and gets MASTER and SET in the bar. A second finger works EDIT and MASTER.
@@ -1295,7 +1338,8 @@ the CUE button was a little cut off on the cover.
   next clip may come from there.
 - **A silent output** (no block for 2 s, 5 s for a new one) is opened again under the running host, as a lost one is.
 - **No audio focus, and nothing on BECOMING_NOISY, for now:** a live set must not duck or stop by itself, so calls and other
-  apps sound over it, and pulling the headphones leaves it playing on the speaker. A choice Matt can change.
+  apps sound over it, and pulling the headphones leaves it playing on the speaker. Matt's answer, 28 Dec 2026: never
+  pause the set.
 - **Closing CUE** shows the scenes that were shown before it, unless a page was turned under it.
 
 

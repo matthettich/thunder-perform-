@@ -18,12 +18,10 @@ From the design review of 25 Dec 2026, approved by Matt. Mockups, now beside new
 
 ## Before going on
 
-- **Left:** `phase5/stem-groups` (merge it into step 8's `groupsEditor`), step 9's speed on the Fold, and
-  the cut CUE button on the cover, whose cause is not known (decision 70).
+- **Left:** step 9's speed on the Fold, and the cut CUE button on the cover, whose cause is not known (decision 70).
 
-- **`phase5/stem-groups`** is parked, not dead: it has about 90 lines in `ui.cpp` (a song's own STEM groups) and waits for Matt's
-  "go on STEM". It uses decision 63, so this plan's decisions start at 64. Whichever lands second has a small merge to do, mostly
-  in `groupsEditor` (step 8). Ask which goes first if it is still open.
+- **`phase5/stem-groups`** (a song's own STEM groups, decision 63; this plan's decisions started at 64 for that reason) was
+  merged after step 8, on Matt's "go on STEM": SONG'S STEMS / PICK TRACKS sit at the top of step 8's group editor.
 - Left as they are for a later step: a one-shot near its own end is not marked as ending (its end is not
   published).
 - The test build is published by pushes to `dev` only, so let the run on `dev` finish after a merge.
