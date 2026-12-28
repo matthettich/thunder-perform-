@@ -1906,7 +1906,7 @@ void Ui::pumpAway() {
   else if (silentSince_ < 0.0) silentSince_ = now;
   const bool stopped = !perform_.playing() && !tonePlaying_;
   // A gate let go of on the way out, a one-shot that ended: a grid that runs on in silence is not kept up for ever.
-  if (!stopped && (silentSince_ < 0.0 || now - silentSince_ < (midi_ ? 300.0 : 5.0))) return;
+  if (!stopped && (silentSince_ < 0.0 || now - silentSince_ < (midi_ && !midi_->devices().empty() ? 300.0 : 5.0))) return;
   saveAway();   // a controller may have changed something since the app was left
   away_ = false;
   restart_ = !stopped;   // what was only silent runs again when the app is back
@@ -2096,14 +2096,21 @@ void Ui::watchOutput(double now) {
     if (!host_.running()) watchedAt_ = -10.0;
   }
   if (!host_.running()) return;
-  if (now - revivedAt_ >= 1.0 && host_.revive()) {
-    revivedAt_ = movedAt_ = now;
-    note("audio: the output was opened again");
-  } else if (now - movedAt_ >= (frames > 0 ? 2.0 : 5.0)) {
-    revivedAt_ = movedAt_ = now;
+  if (now - revivedAt_ >= 1.0) {   // once a second at the most, also when it fails: an open takes its time
+    revivedAt_ = now;
+    if (host_.revive()) {
+      reopenedAt_ = movedAt_ = now;
+      note("audio: the output was opened again");
+      return;
+    }
+  }
+  if (now - movedAt_ >= (frames > 0 && reopenedAt_ < movedAt_ ? 2.0 : 5.0)) {
+    reopenedAt_ = movedAt_ = now;
     if (host_.reopenOutput()) note("audio: the output was opened again");
   }
 }
+
+size_t Ui::sizeInLibrary() { return sizeof(Ui); }
 
 void Ui::pump() {
   readMidi();
@@ -2149,6 +2156,10 @@ void Ui::pump() {
 void Ui::frame() {
   pump();
   if (ImGui::IsMouseClicked(0)) presses_++;
+  opening_ = std::exchange(openCell_, -1);   // for this frame only: with no panel there is no list to open
+  // A new window (a fold, a return) starts ImGui's clock again: taps and steps from before it are over.
+  if (ImGui::GetTime() < frameAt_) tapAt_ = -1.0, steppedAt_ = -10.0;
+  frameAt_ = ImGui::GetTime();
 
   // What the engine's pad pool refused (a clip with no file, a clip past its 256 pads): said once, in the log, where
   // the launch lines are. A launch on such a clip is refused at the press, so this is the same story, earlier.
@@ -4126,7 +4137,7 @@ void Ui::clipPanel(const ImVec2& at, float width, float h, bool wave) {
   const float gap = S(4);
   char text[32];
   // A list a second finger asked for is opened here, where its id is (finger() is outside the frame).
-  const int opening = std::exchange(openCell_, -1);
+  const int opening = opening_;
   const auto opensFor = [this](int which, const Box& box) { spot(box, [this, which] { openCell_ = which; }); };
 
   const auto cell = [&](int which, const ImVec2& p, const ImVec2& size) {
