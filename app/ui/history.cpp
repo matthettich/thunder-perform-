@@ -132,7 +132,7 @@ bool Ui::travel(std::deque<Step>& from, std::deque<Step>& to, const char* said) 
       while (j < (int)next.clips.size() && (next.clipInUse(j) || isBusy(j))) j++;
       if (j >= perform::kEnginePads) {
         errorSerial_++, error_ = "there is no free pad to put it back on: stop a track first";
-        note("undo: " + error_);
+        tell(error_);
         return false;
       }
       grow(j + 1);
@@ -147,7 +147,8 @@ bool Ui::travel(std::deque<Step>& from, std::deque<Step>& to, const char* said) 
   std::string why;
   if (!perform_.editSet(next, &why)) {
     errorSerial_++, error_ = why.empty() ? "the edit was refused" : why;
-    note("undo: " + error_);
+    note("undo: " + why);
+    tell(error_);
     return false;
   }
   for (int i = 0; i < (int)next.clips.size() && i < perform::kEnginePads; i++)
@@ -167,7 +168,7 @@ bool Ui::travel(std::deque<Step>& from, std::deque<Step>& to, const char* said) 
   stepKey_.clear();
   revision_++;
   error_.clear();
-  note(said + label);
+  tell(said + label);
 
   // Renders are by index, and a clip that came back may have none.
   forgetStems();
@@ -443,14 +444,17 @@ void Ui::autosaveNow() {
   if (!autosaved_ && there(autosavePath_)) {
     const std::string to = keepAside(autosavePath_, autosavePath_);
     if (to.empty()) {
-      note("autosave: an older one is in the way and cannot be moved");
+      tell("unsaved work is not being kept: an older copy is in the way");
       return;
     }
     sayAtStart("older unsaved work was not written over: it is " + keptAs(to));
   }
   std::string why;
   if (session::writeFileWhole(ownerFile(autosavePath_), setPath_, &why) && autosave(autosavePath_, &why)) autosaved_ = true;
-  else note("autosave: " + why);
+  else {
+    note("autosave: " + why);
+    news_ = "unsaved work could not be kept: press SAVE";
+  }
 }
 
 void Ui::forgetAutosave() {
@@ -518,7 +522,7 @@ bool Ui::restoreAutosave(std::string* error, const std::string* setFile) {
   settleAt_ = 0.0;
   settleFrames_ = 0;
   autosaved_ = true;
-  note("set: brought back what was not saved");
+  tell("brought back what was not saved");
   return true;
 }
 

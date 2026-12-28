@@ -2393,6 +2393,237 @@ void panels(tp::HostCore& host) {
 
 }  // namespace away_tests
 
+// Design plan step 8: the group editor's list by name, the news line in a person's words, and nothing under 10 points.
+namespace words_tests {
+
+using phone_tests::click;
+using undo_tests::key;
+using undo_tests::touch;
+using undo_tests::writeClicks;
+using phone_tests::make;
+using phone_tests::mid;
+using tp::ui::Ui;
+using Box = tp::ui::Ui::Box;
+using Spot = tp::ui::Ui::StemSpot;
+using Touch = tp::ui::Ui::Touch;
+using Mix = tp::ui::Ui::MixControl;
+
+bool tracksOfASong(const std::string&, std::vector<tp::SongTrack>* out, std::string*) {
+  for (int t = 0; t < 32; t++) out->push_back({t, t % 3 ? "A track with a very long name indeed" : "Hat", "Hat open", t > 29});
+  return true;
+}
+
+// The first pad's clip as a song with two groups; nothing renders it here.
+void songed(Ui& ui) {
+  ui.setTrackReader(&tracksOfASong);
+  ui.edit([](tp::session::Set* set, std::string*) {
+    tp::session::Clip* c = set->clip(set->clipAt(0, 0));
+    c->song = "a.thunder";
+    return c->setStemGroups({{"Percussion and every other little noise", 4, tp::session::StemGroup::Kind::Tracks, 2u},
+                             {"Low", 1, tp::session::StemGroup::Kind::Tracks, 1u}});
+  }, "test");
+}
+
+bool listOpen(const Ui& ui) { return ui.stemBox(Spot::ListItem, 0).valid; }
+
+void list(tp::HostCore& host) {
+  ImGuiIO& in = ImGui::GetIO();
+  const ImVec2 was = in.DisplaySize;
+  struct Window { float w, h, l, t, r, b; };
+  for (const Window win : {Window{475, 694, 0, 0, 0, 0}, Window{843, 543, 0, 0, 0, 0}, Window{694, 475, 0, 0, 0, 0}, Window{411, 960, 0, 38, 0, 20},
+                           Window{1280, 800, 0, 0, 0, 0}, Window{843, 373, 30, 0, 30, 12}}) {
+    in.DisplaySize = ImVec2(win.w, win.h);
+    in.AddMousePosEvent(-1.0f, -1.0f);
+    const std::string at = "list, " + std::to_string((int)win.w) + "x" + std::to_string((int)win.h) + ": ";
+    Ui ui(host, make(4, 4));
+    ui.setInsets(win.l, win.t, win.r, win.b);
+    songed(ui);
+    ui.openGroups(ui.perform().set().clipAt(0, 0));
+    frame(ui, 3);
+    const auto button = [&](int t) { return ui.stemBox(Spot::GroupButton, t); };
+    // Every row's list that is on the page stays in the window.
+    bool inside = true, all = true;
+    for (int t = 0; t < 32; t++) {
+      if (!button(t).valid) continue;
+      click(ui, button(t));
+      all = all && listOpen(ui);
+      for (int id = 0; id <= 8; id++) {
+        const Box b = ui.stemBox(Spot::ListItem, id);
+        inside = inside && b.valid && b.min.x >= win.l && b.min.y >= win.t && b.max.x <= win.w - win.r + 0.5f && b.max.y <= win.h - win.b + 0.5f && phone_tests::high(b) >= 30.0f;
+      }
+      click(ui, button(t));   // the second press of its button
+      all = all && !listOpen(ui) && ui.groupsOpen();
+    }
+    check(all, at + "a button opens its list and a second press closes it");
+    check(inside, at + "all nine rows are inside the window");
+
+    click(ui, button(0));
+    click(ui, ui.stemBox(Spot::ListItem, 6));
+    check(ui.trackGroup(0) == 6 && !listOpen(ui), at + "the mouse picks a group");
+    // A press outside closes it and nothing under it hears it: CANCEL, a row, the second finger on MAKE.
+    click(ui, button(0));
+    Box away = ui.stemBox(Spot::Cancel);
+    for (int id = 0; id <= 8; id++)
+      if (ui.stemBox(Spot::ListItem, id).contains(mid(away))) away = ui.stemBox(Spot::Make);
+    click(ui, away);
+    check(ui.groupsOpen() && !listOpen(ui), at + "a press outside closes it and presses nothing");
+    click(ui, button(0));
+    key(ui, ImGuiKey_Escape, false);
+    check(ui.groupsOpen() && !listOpen(ui), at + "Escape closes the list, not the editor");
+    frame(ui);
+
+    // The second finger.
+    touch(ui, button(1));
+    frame(ui, 2);
+    check(listOpen(ui), at + "a second finger opens it");
+    touch(ui, ui.stemBox(Spot::ListItem, 3));
+    frame(ui, 2);
+    check(ui.trackGroup(1) == 3 && !listOpen(ui), at + "and picks");
+    touch(ui, button(1));
+    frame(ui, 2);
+    touch(ui, button(1));
+    frame(ui, 2);
+    check(!listOpen(ui) && ui.trackGroup(1) == 3, at + "and closes it at the button");
+
+    // A first finger held on a row while the list opens and closes.
+    const Box row = ui.stemBox(Spot::TrackRow, 2);
+    in.AddMousePosEvent(row.min.x + 8.0f, mid(row).y);
+    frame(ui);
+    in.AddMouseButtonEvent(0, true);
+    frame(ui);
+    const int before = ui.trackGroup(2);
+    touch(ui, button(1));
+    frame(ui, 2);
+    in.AddMousePosEvent(row.min.x + 90.0f, mid(row).y);
+    frame(ui);
+    touch(ui, button(1));
+    frame(ui, 2);
+    in.AddMouseButtonEvent(0, false);
+    frame(ui, 2);
+    check(ui.trackGroup(2) == before && !listOpen(ui), at + "a held finger drags nothing from under it");
+
+    // MAKE is one step of UNDO, in plain words.
+    click(ui, ui.stemBox(Spot::Make));
+    const bool made = !ui.groupsOpen();
+    const bool undone = ui.undo();
+    check(made && undone && ui.news() == "undid: the stem groups of Rolling Bass",
+          at + "MAKE is undone as one step: " + std::to_string(made) + std::to_string(undone) + " " + ui.news() + " " + ui.error());
+  }
+  in.DisplaySize = was;
+}
+
+void news(tp::HostCore& host) {
+  ImGuiIO& in = ImGui::GetIO();
+  const ImVec2 was = in.DisplaySize;
+  in.DisplaySize = ImVec2(1280, 800);
+  in.AddMousePosEvent(-1.0f, -1.0f);
+  Ui ui(host, make(4, 4));
+  const auto said = [&](const std::string& want, const std::string& of) { check(ui.news() == want, "news, " + of + ": " + ui.news()); };
+  said("press a pad or PLAY", "the start");
+  frame(ui, 3);
+  click(ui, ui.mixBox(0, Mix::Mute));
+  const std::string track = ui.perform().set().tracks[0].name;
+  said(track + " muted", "M");
+  click(ui, ui.mixBox(0, Mix::Mute));
+  said(track + " unmuted", "M again");
+  click(ui, ui.mixBox(0, Mix::Solo));
+  said(track + " soloed", "S");
+  click(ui, ui.mixBox(0, Mix::Assign));
+  check(ui.news().find(track + " is ") == 0 && ui.news().find("crossfader") != std::string::npos, "news, the side: " + ui.news());
+  click(ui, ui.mixBox(0, Mix::Curve));
+  check(ui.news().find("crossfader curve: ") == 0, "news, the curve: " + ui.news());
+  ui.start();
+  const std::string held = ui.news();
+  check(held.find("Hz") == std::string::npos, "news, PLAY says nothing of the device: " + held);
+  ui.perform().press(1, 1);
+  for (int i = 0; i < 600 && !ui.perform().trackPlaying(1); i++) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    frame(ui);
+  }
+  frame(ui, 3);
+  said(held, "a launch leaves it");
+  ui.stopGrid();
+  said("stopped", "STOP");
+  ui.select(0, 0);
+  ui.clearSelected();
+  said("cleared Rolling Bass: UNDO brings it back", "CLEAR");
+  ui.undo();
+  said("undid: cleared Rolling Bass", "UNDO");
+  ui.redo();
+  said("redid: cleared Rolling Bass", "REDO");
+  ui.resizeGrid(5, 4);
+  said("5 tracks, 4 scenes", "the grid");
+  check(std::find(ui.log().begin(), ui.log().end(), ui.news()) != ui.log().end(), "news is in the log too");
+
+  // Files: an import, SAVE and OPEN.
+  namespace fs = std::filesystem;
+  std::error_code ec;
+  const fs::path dir = fs::temp_directory_path(ec) / "tp-ui-news-test";
+  fs::remove_all(dir, ec);
+  fs::create_directories(dir, ec);
+  writeClicks((dir / "clicks.wav").string(), 8, 100.0);
+  tp::session::Set set = make(2, 2);
+  set.name = "News";
+  std::string why;
+  check(tp::session::saveSet(set, (dir / "news.tpset").string(), &why), "news: a set to open " + why);
+  check(ui.loadSet((dir / "news.tpset").string(), &why), "news: it opens " + why);
+  said("opened News", "OPEN");
+  ui.select(1, 1);
+  check(ui.importSelected((dir / "clicks.wav").string(), &why), "news: an import " + why);
+  said("imported Supercalifragilistic", "IMPORT");
+  for (int i = 0; i < 2000 && ui.detecting(); i++) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    frame(ui);
+  }
+  said("imported Supercalifragilistic: 8 beats at 100 BPM", "the tempo");
+  check(ui.save(&why), "news: SAVE " + why);
+  said("saved news.tpset", "SAVE");
+  fs::remove_all(dir, ec);
+  in.DisplaySize = was;
+}
+
+// Nothing is drawn under 10 points, in any state, at the sizes of the plan.
+void type(tp::HostCore& host) {
+  ImGuiIO& in = ImGui::GetIO();
+  const ImVec2 was = in.DisplaySize;
+  in.AddMousePosEvent(-1.0f, -1.0f);
+  float least = 1000.0f;
+  std::string where;
+  for (const ImVec2 size : {ImVec2(1280, 800), ImVec2(843, 543), ImVec2(475, 694), ImVec2(694, 475), ImVec2(411, 960), ImVec2(800, 380), ImVec2(1100, 600), ImVec2(344, 882)}) {
+    in.DisplaySize = size;
+    for (const int tracks : {4, 16}) {
+      for (int state = 0; state < 11; state++) {
+        Ui ui(host, make(tracks, state == 10 ? 40 : 8));
+        ui.start();
+        songed(ui);
+        ui.select(0, 0);
+        ui.perform().press(1, 1);
+        ui.perform().mixer().setEq(0, 0, 0);
+        ui.perform().mixer().setSend(1, 0, 100);
+        if (state == 1 || state == 2 || state == 3) ui.setMixPage(state);
+        if (state == 4) ui.setMixPage(4);
+        if (state == 5) ui.setEditing(true);
+        if (state == 6) ui.setMapping(true);
+        if (state == 7) ui.setCueing(true);
+        if (state == 8) ui.askQuit(), ui.resizeGrid(tracks + 1, 8), ui.askQuit();
+        if (state == 9) ui.openGroups(ui.perform().set().clipAt(0, 0));
+        frame(ui, 3);
+        float small = Ui::smallestType();
+        if (state == 9) {
+          click(ui, ui.stemBox(Spot::GroupButton, 0));
+          small = std::min(small, Ui::smallestType());
+        }
+        if (small < least) least = small, where = std::to_string((int)size.x) + "x" + std::to_string((int)size.y) + ", " + std::to_string(tracks) + " tracks, state " + std::to_string(state);
+        ui.stopGrid();
+      }
+    }
+  }
+  check(least >= 9.999f, "type: the smallest is " + std::to_string(least) + " (" + where + ")");
+  in.DisplaySize = was;
+}
+
+}  // namespace words_tests
+
 #if defined(_WIN32)
 // A crash on the CI's Windows says where: there is no debugger to look with afterwards.
 static LONG WINAPI sayCrash(EXCEPTION_POINTERS* info) {
@@ -4651,6 +4882,9 @@ int main() {
   phone_tests::step7(host);
   away_tests::away(host, std::filesystem::temp_directory_path() / "tp-ui-away-test");
   away_tests::panels(host);
+  words_tests::list(host);
+  words_tests::news(host);
+  words_tests::type(host);
   phone_tests::step6Touch(host, std::filesystem::temp_directory_path() / "tp-ui-step6-test");
 
   tp::ui::shutdown();

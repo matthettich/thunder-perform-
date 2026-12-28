@@ -193,12 +193,15 @@ int main() {
       check(ui.stemBox(Spot::TrackRow, 0).valid && ui.stemBox(Spot::TrackRow, 5).valid && ui.stemBox(Spot::Make).valid &&
                 ui.stemBox(Spot::Clear).valid && !ui.stemBox(Spot::TrackRow, 2).valid,
             "a row a track with something on it, and MAKE, CANCEL, CLEAR");
-      press(ui, ui.stemBox(Spot::TrackRow, 5));
-      check(ui.trackGroup(5) == 1, "a tap goes on to the next group");
+      const auto pick = [&](int track, int group) {   // the button, then the name in its list
+        press(ui, ui.stemBox(Spot::GroupButton, track));
+        press(ui, ui.stemBox(Spot::ListItem, group));
+      };
+      pick(5, 1);
+      check(ui.trackGroup(5) == 1 && !ui.stemBox(Spot::ListItem, 1).valid, "a group is picked from the list, which closes");
       std::vector<tp::session::StemGroup> edited = ui.editedGroups();
       check(edited.size() == 1 && edited[0].tracks == (1u | 1u << 5) && edited[0].name == "Drums", "tracks of one name name their group");
-      press(ui, ui.stemBox(Spot::TrackRow, 1));
-      press(ui, ui.stemBox(Spot::TrackRow, 1));
+      pick(1, 2);
       edited = ui.editedGroups();
       check(edited.size() == 2 && edited[1].id == 2 && edited[1].tracks == 2u && edited[1].name == "Lead", "a track with no name gives its first sound");
       {   // a drag to the side goes through them

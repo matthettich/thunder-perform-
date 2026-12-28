@@ -1325,3 +1325,19 @@ the CUE button was a little cut off on the cover.
   column's name moves to the top before the cap strikes it.
 - **A second finger** now turns the crossfader side too (it did not before).
 - **TIME and the side button have no MIDI target,** as before this step.
+
+## 72. Stem groups by name, a news line in a person's words, nothing under 10 points (design plan step 8)
+
+- **The group button** of a track says its group ("4 Percussion", "Group 3" while it has no name, "REST") and opens a list
+  of REST and the eight groups. The row opens it too. A press picks. The list lies under, over or, in a window too low for
+  either, beside its button; it closes on a press outside (which presses nothing), Escape, or the button again, with the
+  mouse or a second finger. A drag to the side on the row still goes through the groups. It replaces the tap that went to
+  the next group and the right click that went back. The names' fields stay.
+- **UNDO:** picks are the editor's, not the set's: CANCEL drops them, and MAKE (or CLEAR) is one step ("the stem groups of
+  NAME"). A step per pick would render the song at every pick.
+- **The news line says what changed** (`Ui::tell`, in the log too); `Ui::note` is the log's alone: the device's rate, the
+  host's and the audio library's own words, launches and stops. A launch leaves the line as it is. No prefixes. The host's
+  and the output's errors are said in plain words with what to do; the original is in the log.
+- **Ten points is the floor** (`readable()`): what was made smaller to fit stops there and is cut with "...". Track, scene
+  and stem names are 12 where they fit whole. Every word is drawn by one function, and `Ui::smallestType()` gives the
+  smallest of the last frame; the tests hold it at 10 or more.

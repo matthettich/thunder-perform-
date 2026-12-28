@@ -234,6 +234,8 @@ class Ui {
   bool detecting() const { return detecting_ > 0; }
   bool resizeGrid(int tracks, int scenes, std::string* error = nullptr);   // refuses to drop a track or scene with clips
   const std::vector<std::string>& log() const { return log_; }
+  const std::string& news() const { return news_; }   // what the news line says (an error() stands before it)
+  static float smallestType();   // of the words the last frame() drew, in points at scale 1
 
   // The shell's file dialog (see FileChooser), installed once before the first frame. `user` is handed back unchanged
   // to every call and is never owned here.
@@ -286,8 +288,8 @@ class Ui {
   Box unsavedBox() const { return unsavedBox_; }     // the UNSAVED mark beside the set's name
 
   // Where the STEMS page's GROUPS (or MAKE STEMS) button and the group editor's controls were drawn: TrackRow by the
-  // song's track, Name by group id. The page's strips and cuts are mixBox()'s.
-  enum class StemSpot { Groups, Make, Cancel, Clear, TrackRow, Name, Pages };
+  // song's track, Name by group id. GroupButton (by track) opens the list of the groups, whose rows are ListItem by id, 0 REST. The page's strips and cuts are mixBox()'s.
+  enum class StemSpot { Groups, Make, Cancel, Clear, TrackRow, Name, Pages, GroupButton, ListItem };
   Box stemBox(StemSpot which, int index = 0) const;
 
   CellBox cellBox(int track, int scene) const;
@@ -471,9 +473,11 @@ class Ui {
   Box undoBox_[2], openBox_, askBox_[3], unsavedBox_;
   void askPanel(const ImVec2& at, float width, float height);
   void handleLine(const std::string& line);
-  void note(const std::string& text);
+  void note(const std::string& text);   // the log's: developers' words and what happens all the time
+  void tell(const std::string& text);   // the news line's and the log's: what changed, in a person's words
+  std::string news_;
+  std::string stepName_;   // what UNDO calls the clip of the edit being made, when it is not the picked pad's
   std::string send(const std::string& command);
-  std::string lastNews() const;
   void notePads();   // what the audio thread decided since the last frame, into the log
 
   // The grid's own layout, recorded by frame() and read by cellBox(): the top-left pad's origin plus the step between
@@ -516,7 +520,7 @@ class Ui {
   double stripAt_ = 0.0, refusalAt_ = 0.0;
   bool stripShown_ = false, wasEditing_ = false;
   std::string refusal_;
-  void refuse(const std::string& why);   // note(), for a press that did nothing
+  void refuse(const std::string& why);   // tell(), for a press that did nothing
   void dismissStrip();
   void turnScenes();
   void turnTracks();
@@ -618,9 +622,15 @@ class Ui {
     int of[session::kMaxTracks] = {};   // each track's group, 0 REST
     std::string names[session::kMaxStemGroups + 1];   // typed; "": the automatic one
     int page = 0;
+    int list = -1;    // the track whose list of groups is open
+    int want = -2;    // what a second finger asked of it: a track to open it for, -1 to close it, -2 nothing
   } groups_;
   std::string autoName(int id) const;
   void groupsEditor(const ImVec2& origin, float width, float height);
+  std::string groupLabel(int id) const;   // "REST", "4 Percussion", or "Group 4" while it has no name
+  void groupList(const ImVec2& origin, float width, float height, int want);
+  void groupsTouch(const ImVec2& at);     // a finger beyond the first came down on the editor
+  Box groupBox_[session::kMaxTracks], listBox_[session::kMaxStemGroups + 1];
   TrackReader trackReader_ = &listSongTracks;
   Box groupsBox_, makeBox_, cancelBox_, clearBox_, pagesBox_, rowBox_[session::kMaxTracks], nameBox_[session::kMaxStemGroups + 1];
   int dragRow_ = -1, dragFrom0_ = 0;

@@ -203,6 +203,7 @@ int main(int argc, char** argv) {
   std::string import;
   std::string stems;     // a song put on the first pad with eight groups, on the STEMS page; nothing is rendered
   bool groups = false;   // ... and its group editor
+  bool groupList = false;   // ... with the list of groups open on its first track
   bool queue = false;    // the pads' states: with --playing, a queued, two ending and a silent one; a band gone and a mute
   double seconds = 0.6;
   int edge = 0;   // with --import: 1 IN or 2 OUT picked on the wave
@@ -238,6 +239,7 @@ int main(int argc, char** argv) {
     else if (a == "--warp" && i + 1 < argc) zoom = std::atof(argv[++i]);   // with --import: warped, and the wave this much closer
     else if (a == "--stems" && i + 1 < argc) stems = argv[++i];
     else if (a == "--groups") groups = true;
+    else if (a == "--list") groups = groupList = true;
     else if (a == "--queue") queue = true;
     else if (a == "--grid" && i + 2 < argc) { gridTracks = std::atoi(argv[++i]); gridScenes = std::atoi(argv[++i]); }
     else if (a == "--import" && i + 1 < argc) import = argv[++i];   // into the second scene's first pad, with EDIT on
@@ -324,7 +326,13 @@ int main(int argc, char** argv) {
     }, "shot");
     ui.select(0, 0);
     ui.setMixPage(4);
-    if (groups) ui.openGroups(ui.perform().set().clipAt(0, 0));
+    if (groups) {   // the fixture song is not there: its tracks are made up
+      ui.setTrackReader([](const std::string&, std::vector<tp::SongTrack>* out, std::string*) {
+        for (int t = 0; t < 8; t++) out->push_back({t, t % 3 ? "Percussion and noises" : "Kick drum", "Kick, Snare, Clap", t == 7});
+        return true;
+      });
+      ui.openGroups(ui.perform().set().clipAt(0, 0));
+    }
   }
   if (queue) {
     ui.edit([](tp::session::Set* s, std::string*) {
@@ -412,6 +420,22 @@ int main(int argc, char** argv) {
   if (const tp::session::Clip* clip = ui.perform().set().clip(ui.perform().set().clipAt(0, 1)); zoom > 0.0 && clip)
     ui.zoomWave(zoom, (double)clip->start);
   if (edge) ui.pickEdge(edge);
+  if (groupList) {   // a press on the first track's button
+    const auto again = [&] {
+      io.DeltaTime = 1.0f / 60.0f;
+      ImGui::NewFrame();
+      ui.frame();
+      ImGui::Render();
+    };
+    again();
+    const tp::ui::Ui::Box box = ui.stemBox(tp::ui::Ui::StemSpot::GroupButton, 0);
+    io.AddMousePosEvent((box.min.x + box.max.x) * 0.5f, (box.min.y + box.max.y) * 0.5f);
+    again();
+    io.AddMouseButtonEvent(0, true);
+    again();
+    io.AddMouseButtonEvent(0, false);
+    again();
+  }
   io.DeltaTime = 1.0f / 60.0f;
   ImGui::NewFrame();
   ui.frame();
