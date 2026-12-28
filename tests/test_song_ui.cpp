@@ -415,6 +415,13 @@ void testPlainBeforeStems(tp::HostCore& host, const fs::path& root) {
     frame(ui, 3);
     check(layered(ui) && heard(ui, 0) && why_dead(ui, 1) == "there is no room for it. Clear a pad, then import it again",
           "audio off: big keeps its stems and the import says why it is silent: " + why_dead(ui, 1));
+    ui.select(0, 0);
+    ui.clearSelected();
+    check(ui.perform().play(&why), "PLAY, with a pad cleared " + why);
+    frame(ui, 3);
+    ui.perform().press(0, 1);
+    check(heard(ui, 1) && until(ui, [&] { return ui.perform().playingClip(0) == ui.perform().set().clipAt(0, 1); }),
+          "the refused pad is loaded and plays: " + why_dead(ui, 1));
     ui.perform().stop();
   }
   {
@@ -430,6 +437,42 @@ void testPlainBeforeStems(tp::HostCore& host, const fs::path& root) {
     check(layered(ui) && heard(ui, 0) && why_dead(ui, 1) == "there is no room for it. Stop big, then import it again",
           "a playing song is not cut, and the import says what to stop: " + why_dead(ui, 1));
     ui.perform().stop();
+  }
+}
+
+// Stems of several songs ready at the same moment: every one of them lands.
+void testStemsAtOnce(tp::HostCore& host, const fs::path& root) {
+  const fs::path home = root / "oncehome", shows = root / "onceshow", from = root / "oncesongs";
+  std::error_code ec;
+  for (const fs::path& p : {home, shows, from}) fs::create_directories(p, ec);
+  for (const int songs : {2, 3}) {
+    tp::session::Set set;
+    set.reset(1, 3);
+    std::string why;
+    tp::ui::Ui ui(host, set, shows.string());
+    ui.perform().anchorClock(48000, 120.0);
+    ui.setSongRenderer(renderer(home / std::to_string(songs)));
+    frame(ui);
+    const auto idle = [songs](const tp::ui::Ui& ui) {
+      bool done = true;
+      for (int s = 0; s < songs; s++) {
+        const int i = ui.perform().set().clipAt(0, s);
+        done = done && i >= 0 && ui.songProgress(i) < 0 && ui.stemProgress(i) < 0;
+      }
+      return done;
+    };
+    for (int s = 0; s < songs; s++) {
+      const std::string name = "at" + std::to_string(songs) + std::to_string(s);
+      writeAll(from / (name + ".thunder"), "{long " + name + "}");
+      ui.select(0, s);
+      check(ui.importSelected((from / (name + ".thunder")).string(), &why), "imports " + name + " " + why);
+    }
+    check(until(ui, [&] { return idle(ui); }), "the plain renders land");
+    for (int s = 0; s < songs; s++)
+      check(ui.setClipStems(ui.perform().set().clipAt(0, s), {{"", 1, Kind::Tracks, 1u}}, &why), "stems asked for " + why);
+    bool all = until(ui, [&] { return idle(ui); });
+    for (int s = 0; all && s < songs; s++) all = ui.perform().layered(ui.perform().set().clipAt(0, s));
+    check(all, std::to_string(songs) + " songs' stems, ready at once, all land");
   }
 }
 
@@ -509,9 +552,9 @@ void testFadersAndSongs(tp::HostCore& host, const fs::path& root) {
         "UNDO of that import leaves the fader where it was moved");
 
   const std::string saved = (shows / "from.tpset").string(), picked = at(ui, 0, 0)->songFrom;
-  check(!picked.empty() && ui.perform().saveSet(saved, &why) && ui.loadSet(saved, &why) && until(ui, [&] { return idle(ui); }) &&
+  check(picked.size() == 16 && picked.find_first_not_of("0123456789abcdef") == std::string::npos && ui.perform().saveSet(saved, &why) && ui.loadSet(saved, &why) && until(ui, [&] { return idle(ui); }) &&
             at(ui, 0, 0)->songFrom == picked,
-        "the set file keeps where the song was picked from " + why);
+        "the set file keeps which file the song was picked from, as a hash: " + picked + " " + why);
 }
 
 }  // namespace
@@ -766,6 +809,7 @@ int main() {
   testSongsOwnStems(host, root);
   testOwnStemsAndUndo(host, root);
   testPlainBeforeStems(host, root);
+  testStemsAtOnce(host, root);
   testFadersAndSongs(host, root);
 
   tp::ui::shutdown();

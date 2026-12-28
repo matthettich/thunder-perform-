@@ -51,6 +51,7 @@ bool Perform::setSet(const session::Set& set, std::string* error) {
   if (wasRunning) host_.stop();
   clockReady_.store(false, std::memory_order_release);
   pads_->allPadsStopped();
+  enginePads_.dropTrackPeaks();
   cue_.stop();
   // A stopped engine never lets the old set's pads go, so they would take the new set's room: a fresh engine, at once, so
   // that a set opened with the audio off is loaded too.
@@ -249,6 +250,8 @@ bool Perform::loadEnginePads(const session::Set& set) {
 }
 
 bool Perform::play(std::string* error) {
+  // A pad refused for room while the audio was off gets another try: what it was refused for may be freed once it runs.
+  if ((!host_.running() || !clockReady_.load(std::memory_order_acquire)) && enginePads_.anyNoRoom()) padsStale_ = true;
   if (!host_.running()) {
     if (!host_.start(error)) return false;
     syncClock(wantedBpm_);   // frame 0 of the transport is frame 0 of the host's timeline

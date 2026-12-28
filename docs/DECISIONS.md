@@ -1136,8 +1136,8 @@ there is no copy in this repository.
 - **The clip follows the song.** When the file is rendered again or imported again over the clip, its groups are the new
   ones: faders of ids that stay are kept, the others dropped, new ones at 0 dB. Tracks picked in this app are not replaced.
   Imported again before the last import has landed, the faders are those of the last one that was ready.
-- **The same song** is the same picked file: its full path, on Android the content URI, kept with the clip as `songFrom`
-  in the set (older builds ignore it). A clip saved without it counts as another song, so a different song on the pad takes
+- **The same song** is the same picked file: its full path, on Android the content URI, kept with the clip in the set as
+  `songFrom`, a hash of it (FNV-1a 64), so a shared set names no folders (older builds ignore it). A clip saved without it counts as another song, so a different song on the pad takes
   no fader by its group's number. UNDO and REDO also count the same stored copy as the same song.
 - **CLEAR turns it off for that clip** (`stemsOff` in the set), through later renders and imports of the same song, until
   MAKE. Importing a different song turns it on again.
@@ -1151,6 +1151,7 @@ there is no copy in this repository.
   minute song: about 310 MB against 69). A clip's plain sound comes before any clip's stems: a song whose layers do not
   fit plays as one file and says so, and a plain clip imported later takes its room, unless that pad is playing or queued
   or the audio is off (nothing is freed then). A clip that gave up its stems stays one file until the set is opened again.
+  A pad refused while the audio was off is loaded again at PLAY.
   Opening a set starts a fresh pad engine, so the last set's pads take none of its room.
 - **Reading the layers** is on a worker thread when stems land, one layer at a time. Opening a set and editing a stem clip
   still read them on the window's thread.
@@ -1337,7 +1338,8 @@ the CUE button was a little cut off on the cover.
   next clip may come from there.
 - **A silent output** (no block for 2 s, 5 s for a new one) is opened again under the running host, as a lost one is.
 - **No audio focus, and nothing on BECOMING_NOISY, for now:** a live set must not duck or stop by itself, so calls and other
-  apps sound over it, and pulling the headphones leaves it playing on the speaker. A choice Matt can change.
+  apps sound over it, and pulling the headphones leaves it playing on the speaker. Matt's answer, 28 Dec 2026: never
+  pause the set.
 - **Closing CUE** shows the scenes that were shown before it, unless a page was turned under it.
 
 
@@ -1395,3 +1397,35 @@ the CUE button was a little cut off on the cover.
 - **Ten points is the floor** (`readable()`): what was made smaller to fit stops there and is cut with "...". Track, scene
   and stem names are 12 where they fit whole. Every word is drawn by one function, and `Ui::smallestType()` gives the
   smallest of the last frame; the tests hold it at 10 or more.
+
+## 73. A level per track, in the VOL trough, after the fader (design plan step 9)
+
+Built as `ENGINE-PROPOSALS.md` part 3 proposes, with no change in Thunder Plus. **Matt's answer, 28 Dec 2026: after the
+fader.** (The proposal had recommended before it.)
+
+- **What is read:** the peak out of the eighth effect slot of each track (`FXLVL`, `thunder_live_meters_set`): after EQ,
+  filter, delay and reverb, before the fader.
+- **What is drawn:** that peak times `MixerState::trackGain` (volume, mute, solo, crossfader; pan and MASTER aside). A track
+  that is not heard shows nothing. The window keeps the peak and its tick as they left the effects and applies the gain as
+  it is **when it draws**, so a fader pulled down takes both with it at once; multiplied as the peak came in, they would
+  fall at the meter's own slow rate after the sound had gone.
+- **Threads:** the subscription is sent in `EnginePads::open()`, before the audio thread is the command ring's producer, and
+  after that only by the audio thread. The UI thread empties the engine's event ring in `collect()`, also with no window.
+- **The meter:** as OUT: -48 to 0 dB, fast up, a slow decay, a pink tick held a little. Over -3 dB the **whole** bar is
+  pink, not only its end: with VOL near the top the cap stands on the end. The decay waits 45 ms after the last peak that
+  reached the level, or a steady sound would flicker (the engine posts about every 32 ms). 3 points high inside the bottom
+  of VOL, under the value and the cap. No number. None when silent.
+- **After a gap** of over 0.25 s, and with the app out of sight, what was waiting is thrown away. A set swapped in starts
+  with none: the peaks waiting are dropped and the audio thread starts the engine's watch over, so that its unfinished
+  window of the old set is not posted later.
+- **Cost, measured on a Linux build machine (2 cores), not on a phone:** 32 sounding tracks, blocks of 128 at 48 kHz:
+  about 0.86 ms a block without the watch and 0.92 ms with it, +62 to +72 us, 7 to 8% of the engine's render and 2.5% of
+  the block's 2.67 ms. The test signal was noise, which is hard on a peak scan. If the phone cannot spare it, part 3.4 of
+  the proposal (a new engine call) is the other way, and needs Matt's yes for the engine.
+- **SPEED TEST,** in SET on Android: so that the phone can be measured with no tools. While the set plays it switches the
+  levels on and off in eight windows of 2.5 s (on off off on on off off on), drops the first 0.3 s of each, and leaves two
+  lines in SET: the share of a block's own time the audio callback took with and without, the worst block, and how many
+  took longer than their own time. It times the audio callback only (`HostCore::noteLoad`), not the window's drawing of the
+  bars. The switch is `EnginePads::watchLevels`: the audio thread sends the engine an empty subscription or the full one at
+  the start of its next block. `F_METERS` stays set; with nothing subscribed the engine does no metering work (read in its
+  source, not measured). Leaving the app, the audio or the music stopping and another set end the test with the levels on.

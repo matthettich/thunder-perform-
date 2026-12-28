@@ -118,6 +118,17 @@ class HostCore {
   float takePeak();
   int64_t frames() const { return frames_.load(std::memory_order_relaxed); }
 
+  // What the audio callbacks cost since the last takeLoad(), read and reset (the phone's speed test). A block's own
+  // time is its frames at the device's rate; `worst` is the largest share of it one block took, `late` the blocks that
+  // took longer than it.
+  struct Load {
+    int64_t ns = 0, frames = 0, late = 0;
+    double worst = 0.0;
+  };
+  Load takeLoad();
+  // The callback's (atomics only); public so a test can check the sums.
+  void noteLoad(int64_t ns, int frames);
+
   // The meter window: the sum of squares and the number of frames it was measured over, read and reset together, so
   // an RMS is `sqrt(sumSquares / (frames * 2))` over one window and not over the app's lifetime. Used by `stats` and
   // by the selftest's tone and silence measurements; public so a test can check the two counters belong together.
@@ -168,6 +179,8 @@ class HostCore {
   std::atomic<float> peak_{0.0f};
   std::atomic<double> sumSquares_{0.0};     // since the last takeWindow()
   std::atomic<int64_t> windowFrames_{0};    // frames in that same window: the RMS's denominator
+  std::atomic<int64_t> loadNs_{0}, loadFrames_{0}, loadLate_{0};   // since the last takeLoad()
+  std::atomic<float> loadWorst_{0.0f};
 
   std::vector<float> left_, right_, cueLeft_, cueRight_;   // the audio thread's scratch, sized before the device opens and never resized after
 

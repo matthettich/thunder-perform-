@@ -25,8 +25,10 @@ frame it was launched on, and the mixer band changes what is heard. **Start from
 STOP ALL (decision 66), step 4, UNDO and unsaved work (decision 67, PR #29), step 5, the phone while it plays
 (decision 68, PR #30), step 6, EDIT and STEMS keeping the crossfader, with the Fold's fixes (decisions 69 and 70, PR #31), and step 7,
 the desk's mixer on one page and the green marks (decision 71, PR #32), and step 8, stem groups by name, plain
-news and larger type (decision 72, PR #33), are done: the plan is built, and steps 5 to 8 wait to be tried. Step 9 waits
-for Matt. `DESIGN-PLAN.md` has the plan and what the reviews found. After it, Matt's "go on STEM": `phase5/stem-groups` is merged with it (decision 63). The Windows, Mac and Android shell changes of step 4 are only compiled by CI, and none has been tried by hand.
+news and larger type (decision 72, PR #33), are done: the plan is built, and steps 5 to 8 wait to be tried. Step 9 (a level
+on every track, after its fader, as Matt chose; decision 73, PR #34) is built, with SPEED TEST in SET to measure its cost
+on the phone. `DESIGN-PLAN.md` has the plan and what the reviews found. After it, Matt's "go on STEM": `phase5/stem-groups` is
+merged with it (decision 63). The Windows, Mac and Android shell changes of step 4 are only compiled by CI, and none has been tried by hand.
 
 **From the Fold (27 Dec, decision 70):** a set that is heard plays on when the phone is folded, locked or left; CUE and
 MIDI no longer move the mixer or the pads; the insets are looked for harder. **To try on the Fold:** fold and unfold while
@@ -35,9 +37,8 @@ it plays, screen off for some minutes, another app, STOP in the notification, he
 
 ## What comes next, in order
 
-0. **The design plan is built** (`DESIGN-PLAN.md`): steps 5 to 8 are to be tried with the device tests below. Step 9 (a
-   level on every track) waits for Matt's answer, and the cut CUE button on
-   the cover for a screenshot (decision 70).
+0. **The design plan is built** (`DESIGN-PLAN.md`): steps 5 to 9 are to be tried with the device tests below. Left: the cut
+   CUE button on the cover, for a screenshot (decision 70).
 1. **Phase 1, last step:** the grid under real fingers on the Fold (two pads at once: only possible since decision 41, untested on a device), IMPORT and OPEN included.
 2. **Phase 2, tempo on real loops:** detection has only heard synthesized ones. Import a dozen real loops, note what it
    gets wrong, and correct `tempo.cpp` from that.
@@ -79,8 +80,8 @@ The rolling Android build, from the last green push:
 
 ## Needs Matt
 
-- **A level on every track** (`ENGINE-PROPOSALS.md`, part 3): it needs no engine change. Shall the bar show the track before its
-  fader (recommended: a track that plays with its fader down is seen) or after it?
+- **What the levels cost on the Fold:** play a full row, SET, SPEED TEST (20 s, hands off), and read out its two lines; two or
+  three times. The averages count; "worst" and "late" jump about, and late is not a dropout.
 - **A song with STEM on the Fold** (made in Thunder Plus, build 900 or later): IMPORT it; do its stems arrive by themselves, how long
   does it take, and do the STEMS faders take out what they say? With a long song of many groups: how much memory does the app
   take, and how long does the window stand still when the stems land (and when that set is opened)?

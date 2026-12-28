@@ -3,7 +3,8 @@
 //
 //   thunder_perform_shot --out shot.ppm [--playing] [--seconds N] [--set FILE.tpset] [--stems SONG [--groups [--list] [--pick]]]
 //                        [--home DIR --grid TRACKS SCENES] [--queue] [--unsaved] [--ask-open] [--ask-quit] [--one-set] [--saved]
-//                        [--edit-on] [--error] [--long]
+//                        [--edit-on] [--error] [--long] [--levels]
+//                        [--speed | --speed-run]
 //
 // `--set` opens a .tpset instead of the starter set; its folder is what the set's stored audio paths are relative to.
 //
@@ -205,6 +206,8 @@ int main(int argc, char** argv) {
   bool groups = false;   // ... and its group editor
   bool groupList = false;   // ... with the list of groups open on its first track
   bool pickTracks = false;
+  bool levels = false;   // with --grid and --playing: the tracks' levels: hot at +6 dB and at 0 dB, one muted, one faded down
+  int speed = 0;         // with --playing, --set-panel and --android: 1 a speed test run to its result, 2 one under way
   bool queue = false;    // the pads' states: with --playing, a queued, two ending and a silent one; a band gone and a mute
   double seconds = 0.6;
   int edge = 0;   // with --import: 1 IN or 2 OUT picked on the wave
@@ -243,6 +246,9 @@ int main(int argc, char** argv) {
     else if (a == "--list") groups = groupList = true;
     else if (a == "--pick") groups = pickTracks = true;   // a song with STEM: PICK TRACKS
     else if (a == "--queue") queue = true;
+    else if (a == "--levels") levels = true;
+    else if (a == "--speed") speed = 1;
+    else if (a == "--speed-run") speed = 2;
     else if (a == "--grid" && i + 2 < argc) { gridTracks = std::atoi(argv[++i]); gridScenes = std::atoi(argv[++i]); }
     else if (a == "--import" && i + 1 < argc) import = argv[++i];   // into the second scene's first pad, with EDIT on
     else if (a == "--seconds" && i + 1 < argc) seconds = std::atof(argv[++i]);
@@ -361,6 +367,17 @@ int main(int argc, char** argv) {
     mix.setSend(5 % tracks, 0, 30);
     mix.setEq(5 % tracks, 2, 120);
   }
+  if (levels) {
+    ui.edit([](tp::session::Set* s, std::string*) {
+      for (int r = 0; r < s->sceneCount(); r++)
+        for (int t : {0, 3})
+          if (tp::session::Clip* clip = s->inGrid(t, r) ? s->clip(s->clipAt(t, r)) : nullptr) clip->gainDb = 24.0;
+      return true;
+    }, "shot");
+    ui.perform().mixer().setVolume(0, 255);   // +6 dB
+    ui.perform().mixer().setMute(1, true);
+    ui.perform().mixer().setVolume(2, 120);
+  }
   ui.setCueing(cue);
   if (unsaved || ask) ui.edit([](tp::session::Set* s, std::string*) { s->name = "First Set"; return true; }, "shot");
   if (ask == 1) {   // a dialog, so that OPEN has something to ask for
@@ -441,6 +458,20 @@ int main(int argc, char** argv) {
     again();
     io.AddMouseButtonEvent(0, false);
     again();
+  }
+  if (speed) {   // the real windows: about 20 s to a result
+    const auto turn = [&] {
+      io.DeltaTime = 1.0f / 60.0f;
+      ImGui::NewFrame();
+      ui.frame();
+      ImGui::Render();
+      std::this_thread::sleep_for(std::chrono::milliseconds(16));
+    };
+    ui.toggleSpeedTest();
+    for (const auto part = std::chrono::steady_clock::now() + std::chrono::seconds(speed == 2 ? 7 : 60);
+         ui.speedTesting() && std::chrono::steady_clock::now() < part;)
+      turn();
+    if (speed == 1) std::printf("%s\n%s\n", ui.speedLine(0).c_str(), ui.speedLine(1).c_str());
   }
   io.DeltaTime = 1.0f / 60.0f;
   ImGui::NewFrame();

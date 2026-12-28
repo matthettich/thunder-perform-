@@ -351,6 +351,24 @@ class Ui {
   // LAUNCH, OUT; then MASTER, SET, EDIT, CUE, MIDI on a desk and CUE, MIDI, EDIT on a phone (decisions 64, 66).
   const std::vector<Box>& barCells() const { return barCells_; }
   Box outBox() const { return outBox_; }         // the bar's OUT meter
+  // A track's level in its VOL trough (decision 73), as the last frame drew it: after the fader, so no valid box when
+  // the track is not heard. `bar` is what is filled or ticked, `pink` over the hot point.
+  struct LevelBar {
+    Box bar;
+    bool pink = false;
+  };
+  LevelBar levelBar(int track) const { return track >= 0 && track < session::kMaxTracks ? levelBars_[track] : LevelBar(); }
+  // One frame of a track's level: `peak` is what has come in since the last (0: nothing), `still` the time since one
+  // reached the level. Public so that a test can give it a steady peak at any frame rate.
+  static void followPeak(float peak, float dt, float* level, float* hold, float* still);
+  // SPEED TEST in SET (on Android): what the audio costs with the levels on and off, in turn, while the set plays. A
+  // second press stops it.
+  void toggleSpeedTest();
+  bool speedTesting() const { return speed_.window >= 0; }
+  const std::string& speedLine(int i) const { return speed_.line[i ? 1 : 0]; }   // the last result, "" before one
+  Box speedBox() const { return speedBox_; }
+  // For tests: windows of `seconds`, the first `skip` thrown away, and the button on any platform.
+  void setSpeedTest(double seconds, double skip) { speed_.seconds = seconds, speed_.skip = skip, speed_.offered = true; }
   // Where error() is shown: the line of news, or, on a phone without that line, a strip over the track heads, which also
   // says for a moment why a press did nothing. A tap or a few seconds take the strip away; error() stays.
   Box errorBox() const { return errorBox_; }
@@ -853,6 +871,24 @@ class Ui {
   float level_ = 0.0f;          // the meter, fast attack and a slow decay
   float hold_ = 0.0f;           // the peak tick, slower still
   double lastMeter_ = 0.0;
+  // The same pair for each track (decision 73), and what the last frame drew of them.
+  float trackLevel_[session::kMaxTracks] = {};
+  float trackHold_[session::kMaxTracks] = {};
+  float trackStill_[session::kMaxTracks] = {};
+  LevelBar levelBars_[session::kMaxTracks];
+  void meterTracks(double gap, float dt);
+  struct Speed {
+    int window = -1;   // of eight, -1 when no test runs
+    bool measuring = false, offered = false;
+    double from = 0.0, heardAt = 0.0, seconds = 2.5, skip = 0.3;
+    HostCore::Load sum[2];   // off, on
+    std::string line[2];
+  };
+  Speed speed_;
+  Box speedBox_;
+  bool clipsOn(bool queuedToo) const;
+  void tickSpeed(double now);
+  void endSpeed(const char* why);   // levels back on; `why` is said unless null
   std::string error_;
   std::vector<std::string> log_;   // oldest first, at most 8
 };

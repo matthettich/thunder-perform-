@@ -110,7 +110,7 @@ struct Clip {
   bool loop = true;          // a playing clip restarts at its own length (decision 23); off: it plays once, to its end
   // A Thunder Plus song as a clip (app/song/clip.h): `audio` is then a render of `song`.
   std::string song;          // the project it is rendered from, stored as `audio` is; empty: an ordinary audio clip
-  // Which file `song` was picked from (its full path, or the shell's name for it): the same one again is the same song.
+  // A hash of which file `song` was picked from (its full path, or the shell's name for it): the same again, the same song.
   std::string songFrom;
   std::string songKey;       // which render `audio` is (app/song/cache.h songKey)
   std::vector<std::string> songNotes;   // what the render leaves out, in words for a musician

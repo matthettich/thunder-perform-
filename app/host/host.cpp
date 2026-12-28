@@ -217,6 +217,7 @@ void HostCore::onAudio(float* interleaved, int frames, int channels) {
   // The block's first frame on the host's timeline: what the session's clock and the engine's `at` both name. Read
   // before the counter moves, so a sink that advances a transport by `frames` stays on the same timeline as `frames()`.
   const int64_t blockStart = frames_.load(std::memory_order_relaxed);
+  const auto began = std::chrono::steady_clock::now();   // what this callback costs (noteLoad)
 
   // The session's clock comes FIRST: a launch's pad start names a frame of this block, so the engine's own render of
   // this block has to know about it already (docs/ARCHITECTURE.md, "The session in the host"). Nothing here reads the
@@ -250,12 +251,36 @@ void HostCore::onAudio(float* interleaved, int frames, int channels) {
   }
   frames_.fetch_add(frames, std::memory_order_relaxed);
   windowFrames_.fetch_add(frames, std::memory_order_relaxed);
+  noteLoad(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - began).count(), frames);
+}
+
+void HostCore::noteLoad(int64_t ns, int frames) {
+  const int rate = sampleRate_.load(std::memory_order_relaxed);
+  if (rate <= 0 || frames <= 0) return;
+  const float share = (float)((double)ns * (double)rate / ((double)frames * 1e9));
+  loadNs_.fetch_add(ns, std::memory_order_relaxed);
+  loadFrames_.fetch_add(frames, std::memory_order_relaxed);
+  if (share > 1.0f) loadLate_.fetch_add(1, std::memory_order_relaxed);
+  float worst = loadWorst_.load(std::memory_order_relaxed);
+  while (share > worst && !loadWorst_.compare_exchange_weak(worst, share, std::memory_order_relaxed)) {
+  }
+}
+
+// (a block that lands between two exchanges is split over two reads: one block, far below what is shown)
+HostCore::Load HostCore::takeLoad() {
+  Load l;
+  l.ns = loadNs_.exchange(0, std::memory_order_relaxed);
+  l.frames = loadFrames_.exchange(0, std::memory_order_relaxed);
+  l.late = loadLate_.exchange(0, std::memory_order_relaxed);
+  l.worst = loadWorst_.exchange(0.0f, std::memory_order_relaxed);
+  return l;
 }
 
 void HostCore::resetMeters() {
   peak_.store(0.0f, std::memory_order_relaxed);
   sumSquares_.store(0.0, std::memory_order_relaxed);
   windowFrames_.store(0, std::memory_order_relaxed);
+  takeLoad();
 }
 
 void HostCore::takeWindow(double* sumSquares, int64_t* windowFrames) {
