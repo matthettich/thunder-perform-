@@ -23,9 +23,10 @@ frame it was launched on, and the mixer band changes what is heard. **Start from
 
 **The design plan** (25 Dec) is being built: step 1, the bar (decision 64), step 2, pads and marks (decision 65), and step 3,
 STOP ALL (decision 66), step 4, UNDO and unsaved work (decision 67, PR #29), step 5, the phone while it plays
-(decision 68, PR #30), and step 6, EDIT and STEMS keeping the crossfader (decision 69, PR #31), are done; steps 5 and 6
-wait to be tried on the Fold. **Go on with step 7 from
-`DESIGN-PLAN.md`,** which has the plan, the notes for steps 7 and 8, what the reviews found, and the state of the parked branch
+(decision 68, PR #30), step 6, EDIT and STEMS keeping the crossfader, with the Fold's fixes (decisions 69 and 70, PR #31), and step 7,
+the desk's mixer on one page and the green marks (decision 71, PR #32), are done; steps 5 to 7
+wait to be tried. **Go on with step 8 from
+`DESIGN-PLAN.md`,** which has the plan, the notes for step 8, what the reviews found, and the state of the parked branch
 `phase5/stem-groups`. The Windows, Mac and Android shell changes of step 4 are only compiled by CI, and none has been tried by hand.
 
 **From the Fold (27 Dec, decision 70):** a set that is heard plays on when the phone is folded, locked or left; CUE and
@@ -35,7 +36,7 @@ it plays, screen off for some minutes, another app, STOP in the notification, he
 
 ## What comes next, in order
 
-0. **The design plan, steps 7 and 8** (`DESIGN-PLAN.md`), before the device tests below; steps 5 and 6 are to be tried on the Fold.
+0. **The design plan, step 8** (`DESIGN-PLAN.md`), before the device tests below; steps 5 to 7 are to be tried.
 1. **Phase 1, last step:** the grid under real fingers on the Fold (two pads at once: only possible since decision 41, untested on a device), IMPORT and OPEN included.
 2. **Phase 2, tempo on real loops:** detection has only heard synthesized ones. Import a dozen real loops, note what it
    gets wrong, and correct `tempo.cpp` from that.
