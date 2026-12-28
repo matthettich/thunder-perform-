@@ -1183,10 +1183,15 @@ there is no copy in this repository.
 - **UNSAVED** is what SAVE would write against what it last read or wrote, so undoing back to there is saved. It is in the
   SET title, and UNDO / REDO are where the panel is: hidden with the panel on a phone.
 - **OPEN and quitting ask** in the panel's place when something is unsaved. A save that fails or is cancelled leaves the
-  question up.
-- **The desk autosaves** every 30 seconds while unsaved, as the phone does when it is left. A clean SAVE or QUIT WITHOUT
-  SAVING removes it; a start with `--set` does not restore it. On the Mac, a logout that meets unsaved work is cancelled
-  while the question is up.
-- **Left as it was on Android:** the app keeps one set file, and picking another set copies over it (decisions 30 and 31),
-  so SAVE, THEN OPEN does not keep the first set there.
-
+  question up. A tempo heard after SAVE leaves the set unsaved; a render that lands does not.
+- **The phone keeps one set, which OPEN replaces.** So it asks of a saved set too (not the untouched starter), and SAVE
+  there is KEEP A COPY, THEN OPEN: a `.tpset` wherever the person chooses. A cancelled or failed copy opens nothing. The
+  copy holds the set, not its sounds, which stay on the phone.
+- **The desk autosaves** every 30 seconds while unsaved, as the phone does when it is left; Windows also when asked to
+  close. A clean SAVE or QUIT WITHOUT SAVING removes it; a start with `--set` does not restore it. On the Mac, a logout
+  that meets unsaved work is cancelled while the question is up.
+- **An autosave another run left is never written over or removed:** it is renamed `autosave-old.tpset` first. A second
+  instance uses `autosave-2.tpset` (a lock on `<file>.lock`). One that the app died opening, or that will not open, is
+  kept aside and said.
+- **CLEAR with another clip queued** leaves that launch: it ends the cleared clip when it starts, and the stop is still
+  owed if it is called off.

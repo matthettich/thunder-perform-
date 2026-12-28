@@ -572,6 +572,8 @@ void all(const std::filesystem::path& root) {
       check(!ui.restoreAutosave(), "autosave: nothing to bring back");
       change(ui, "loop", [](tp::session::Set* s) { s->clips[0].loop = false; });
       ui.autosaveNow();
+    }
+    {
       Ui next(host);
       next.setAutosave(left, 0.01);
       check(next.restoreAutosave(&why) && next.setPath().empty() && next.unsaved() && next.perform().padError().empty() &&
@@ -579,6 +581,219 @@ void all(const std::filesystem::path& root) {
             "autosave: a set that was never saved comes back with its sounds " + why + next.perform().padError());
     }
     check(tp::session::saveSet(start, setFile, &why), "autosave: the set as it was");
+  }
+
+  // ---- another run's autosave is never written over or removed; a second instance has its own; a restore that dies or
+  // is refused keeps the file
+  {
+    const fs::path profile = dir / "profile2";
+    fs::create_directories(profile);
+    const std::string left = (profile / "autosave.tpset").string(), old = (profile / "autosave-old.tpset").string();
+    const auto noLoop = [](Ui& ui) { change(ui, "loop", [](tp::session::Set* s) { s->clips[0].loop = false; }); };
+    const auto crash = [&] {
+      auto p = open(setFile);
+      p->setAutosave(left, 30);
+      noLoop(*p);
+      p->autosaveNow();
+    };
+    const auto text = [](const std::string& file) {
+      std::ifstream f(file, std::ios::binary);
+      return std::string(std::istreambuf_iterator<char>(f), {});
+    };
+    crash();
+    const std::string lost = text(left);
+    {
+      auto p = open(setFile);   // as with --set: nothing is restored
+      p->setAutosave(left, 30);
+      check(p->askQuit() && text(left) == lost, "autosave: a clean quit leaves another run's file");
+    }
+    {
+      auto p = open(setFile);
+      p->setAutosave(left, 30);
+      noLoop(*p);
+      check(p->save(&why) && text(left) == lost, "autosave: so does SAVE");
+      change(*p, "loop", [](tp::session::Set* s) { s->clips[0].loop = true; });
+      p->autosaveNow();
+      check(text(old) == lost && fs::exists(left), "autosave: it is moved aside before this run writes its own");
+    }
+    check(tp::session::saveSet(start, setFile, &why), "autosave: the set as it was");
+    fs::remove(left);
+    crash();
+    {
+      auto a = open(setFile);
+      a->setAutosave(left, 30);   // takes the lock; the crashed one's file is there
+      Ui b(host);
+      b.setAutosave(left, 30);
+      check(a->autosaveFile() == left && b.autosaveFile() == (profile / "autosave-2.tpset").string() && !b.restoreAutosave(&why),
+            "autosave: a second instance uses its own name and restores nothing of the first's");
+      noLoop(b);
+      b.autosaveNow();
+      b.askQuit();
+      b.answer(Ui::Answer::Without);
+      check(fs::exists(left) && !fs::exists(profile / "autosave-2.tpset"), "autosave: and removes only its own");
+    }
+    const std::string trying = (profile / "autosave.trying.tpset").string();
+    fs::rename(left, trying);   // the app died while reading it
+    {
+      Ui ui(host);
+      ui.setAutosave(left, 30);
+      check(!ui.restoreAutosave(&why), "autosave: one that did not finish opening is not tried again");
+      ui.pump();
+      check(!fs::exists(trying) && fs::exists(profile / "autosave-old2.tpset") && ui.error().find("autosave-old2.tpset") != std::string::npos,
+            "autosave: it is kept aside, and said: " + ui.error());
+    }
+    std::ofstream(left) << "{ nonsense";
+    {
+      Ui ui(host);
+      ui.setAutosave(left, 30);
+      check(!ui.restoreAutosave(&why), "autosave: a refused one");
+      ui.askQuit();
+      ui.pump();
+      check(text((profile / "autosave-old3.tpset").string()) == "{ nonsense" && !ui.error().empty(), "autosave: is kept aside, not removed");
+    }
+  }
+
+  // ---- a tempo heard after SAVE
+  {
+    check(tp::session::saveSet(start, setFile, &why), "tempo: the set as it was");
+    auto p = open(setFile);
+    Ui& ui = *p;
+    ui.select(1, 0);
+    check(ui.importSelected((dir / "media" / "clicks.wav").string(), &why) && ui.save(&why), "tempo: an import, saved at once " + why);
+    check(heard(ui) && at(ui, 1, 0)->bpm > 0.0 && ui.unsaved(), "tempo: the one found after SAVE is not saved yet");
+    check(ui.save(&why) && !ui.unsaved(), "tempo: until it is saved");
+    check(tp::session::saveSet(start, setFile, &why), "tempo: the set as it was");
+  }
+
+  // ---- CLEAR with another clip queued on the track
+  {
+    const auto begin = [&] {
+      auto p = open(setFile);
+      change(*p, "quantize", [](tp::session::Set* set) { set->quantize = tp::session::Quantize::Bar1; });
+      p->perform().press(0, 0);
+      run(*p, 3.0);
+      return p;
+    };
+    const auto clearOne = [](Ui& ui) {
+      ui.select(0, 0);
+      ui.clearSelected();
+      run(ui, 0.05);
+    };
+    {
+      auto p = begin();
+      p->perform().press(0, 1);
+      run(*p, 0.05);
+      clearOne(*p);
+      check(p->perform().trackQueued(0) && p->perform().queuedClip(0) == 1, "clear: the queued launch stays");
+      run(*p, 3.0);
+      check(sounding(*p, 0) == "two", "clear: and starts, which ends the cleared clip");
+    }
+    {
+      auto p = begin();
+      p->perform().press(0, 1);
+      run(*p, 0.05);
+      clearOne(*p);
+      p->undo();
+      run(*p, 3.0);
+      check(sounding(*p, 0) == "two", "clear, undo: the queued launch is still there");
+    }
+    for (int undone = 0; undone < 2; undone++) {
+      auto p = begin();
+      Ui& ui = *p;
+      change(ui, "gate", [](tp::session::Set* s) { s->clips[1].mode = tp::session::LaunchMode::Gate; });
+      clearOne(ui);
+      ui.perform().press(0, 1);   // a person's gate over the CLEAR's stop
+      run(ui, 0.05);
+      if (undone) ui.undo();
+      run(ui, 0.02);
+      ui.perform().release(0, 1);
+      run(ui, 3.0);
+      check(sounding(ui, 0) == (undone ? "one" : ""),
+            undone ? "owed stop: not once UNDO put the clip back" : "owed stop: a gate let go early still leaves the clear's stop");
+    }
+    {
+      auto p = begin();
+      Ui& ui = *p;
+      change(ui, "gate", [](tp::session::Set* s) { s->clips[1].mode = tp::session::LaunchMode::Gate; });
+      ui.perform().press(0, 1);   // queued first, then CLEAR: the stop is owed by the queued gate
+      run(ui, 0.05);
+      clearOne(ui);
+      ui.perform().release(0, 1);
+      run(ui, 3.0);
+      check(sounding(ui, 0).empty(), "owed stop: the cleared clip stops when the queued gate is let go");
+    }
+  }
+
+  // ---- OPEN where it replaces the one set (the phone): a copy first
+  {
+    check(tp::session::saveSet(start, setFile, &why), "keep: the set as it was");
+    struct Phone {
+      FakeDialog dialog;
+      std::string copy, source, suggested;
+      int copies = 0, opens = 0;
+    } phone;
+    phone.copy = (dir / "kept.tpset").string();
+    const tp::ui::FileChooser chooser = [](void* user, const tp::ui::FileRequest& request, std::string*, std::string* error) {
+      Phone& ph = *(Phone*)user;
+      if (request.purpose == tp::ui::FilePurpose::OpenSet) ph.opens++;
+      if (request.purpose != tp::ui::FilePurpose::KeepSet) return false;
+      ph.copies++;
+      ph.source = request.source;
+      ph.suggested = request.suggested;
+      if (!ph.dialog.failure.empty()) *error = ph.dialog.failure;
+      if (ph.dialog.cancel || !ph.dialog.failure.empty()) return false;
+      std::error_code failed;
+      fs::copy_file(request.source, ph.copy, fs::copy_options::overwrite_existing, failed);
+      return !failed;
+    };
+    for (ImVec2 size : {ImVec2(475, 694), ImVec2(843, 543)}) {
+      ImGui::GetIO().DisplaySize = size;
+      const std::string where = "keep " + std::to_string((int)size.x) + ": ";
+      auto p = open(setFile);
+      Ui& ui = *p;
+      ui.setFileChooser(chooser, &phone);
+      ui.setOpenReplaces(true);
+      phone = Phone{FakeDialog{}, phone.copy, "", "", 0, 0};
+      ui.requestOpen();
+      check(ui.asking() == Ui::Ask::Open && phone.opens == 0, where + "a saved set is asked about too");
+      frame(ui, 2);
+      phone.dialog.cancel = true;
+      clickAt(ui, ui.askBox(Ui::Answer::Save));
+      check(ui.asking() == Ui::Ask::Open && phone.copies == 1 && phone.opens == 0, where + "a cancelled copy opens nothing and still asks");
+      phone.dialog.cancel = false;
+      phone.dialog.failure = "no room";
+      clickAt(ui, ui.askBox(Ui::Answer::Save));
+      check(ui.asking() == Ui::Ask::Open && phone.opens == 0 && ui.error() == "no room", where + "nor does a failed one");
+      phone.dialog.failure.clear();
+      clickAt(ui, ui.askBox(Ui::Answer::Save));
+      tp::session::Set back;
+      check(ui.asking() == Ui::Ask::None && phone.opens == 1 && phone.source == setFile && phone.suggested == "First Set.tpset" &&
+                tp::session::loadSet(phone.copy, &back, &why),
+            where + "the copy is made, then OPEN");
+    }
+    ImGui::GetIO().DisplaySize = ImVec2(1280, 800);
+    auto p = open(setFile);
+    Ui& ui = *p;
+    ui.setOpenReplaces(true);
+    ui.setFileChooser(&laterDialog);
+    change(ui, "name", [](tp::session::Set* s) { s->name = "a/b: \xF0\x9F\x8E\xB5 c?"; });
+    asked = 0;
+    ui.requestOpen();
+    ui.answer(Ui::Answer::Save);
+    tp::session::Set back;
+    check(asked == 1 && askedFor == tp::ui::FilePurpose::KeepSet && ui.asking() == Ui::Ask::Open && !ui.unsaved(), "keep: saved, then waits for the copy");
+    check(!ui.filePicked(tp::ui::FilePurpose::KeepSet, "", "") && ui.asking() == Ui::Ask::Open && asked == 1, "keep: backed out");
+    check(!ui.filePicked(tp::ui::FilePurpose::KeepSet, "", "disk full") && ui.asking() == Ui::Ask::Open && ui.error() == "disk full", "keep: failed");
+    check(ui.filePicked(tp::ui::FilePurpose::KeepSet, "content://kept", "") && ui.asking() == Ui::Ask::None && asked == 2 &&
+              askedFor == tp::ui::FilePurpose::OpenSet,
+          "keep: copied, on to OPEN");
+    Ui fresh(host);
+    fresh.setOpenReplaces(true);
+    fresh.setFileChooser(&laterDialog);
+    asked = 0;
+    fresh.requestOpen();
+    check(fresh.asking() == Ui::Ask::None && asked == 1, "keep: the untouched starter set is not asked about");
+    check(tp::session::saveSet(start, setFile, &why), "keep: the set as it was");
   }
   fs::remove_all(dir);
 }

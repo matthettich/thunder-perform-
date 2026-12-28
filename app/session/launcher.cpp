@@ -155,9 +155,9 @@ void Launcher::adopt(const TimePoint& at) {
     Pending& w = pending_[t];
     if (w.active && w.stop && w.forEdit && playing_[t].active && holds(*live_, t, playing_[t].clip)) w = Pending();
     if (!w.active || w.stop || !holds(*old, t, w.clip) || holds(*live_, t, w.clip)) continue;
-    const bool owed = w.overStop && playing_[t].active;
+    const bool owed = w.overStop && playing_[t].active, forEdit = w.overEdit;
     w = Pending();
-    if (owed) queueStop(t, at);
+    if (owed) oweStop(t, at, forEdit);
   }
   for (int t = 0; t < now; t++) {   // a playing clip takes its new loop flag at the end it is already heading for
     Playing& p = playing_[t];
@@ -453,12 +453,14 @@ void Launcher::queueClip(int track, int index, const TimePoint& now, bool press)
   const double at = boundaryFor(*live_, index, now.beat);
   Pending& p = pending_[(size_t)track];
   const bool overStop = p.active && (p.stop || p.overStop);
+  const bool overEdit = overStop && (p.stop ? p.forEdit : p.overEdit);
   p = Pending();
   p.active = true;
   p.atBeat = at;
   p.atFrame = frameFor(now, at);
   p.clip = index;
   p.overStop = overStop;
+  p.overEdit = overEdit;
 }
 
 void Launcher::queueStop(int track, const TimePoint& now, bool forEdit) {
@@ -466,12 +468,23 @@ void Launcher::queueStop(int track, const TimePoint& now, bool forEdit) {
   const double at = nextBoundary(now.beat, quantizeBeats(live_->quantize));
   Pending& p = pending_[(size_t)track];
   if (forEdit && p.active && p.stop && !p.forEdit) return;   // a person's stop stays theirs
+  // Another clip is due on the track: it ends this one when it starts. The stop is owed if that launch is called off.
+  if (forEdit && p.active && !p.stop && !p.retrigger && holds(*live_, track, p.clip)) {
+    if (!p.overStop) p.overStop = p.overEdit = true;
+    return;
+  }
   p = Pending();
   p.forEdit = forEdit;
   p.active = p.stop = true;
   p.atBeat = at;
   p.atFrame = frameFor(now, at);
   held_[(size_t)track] = false;
+}
+
+// One an edit asked for is not owed once the clip is on a pad again.
+void Launcher::oweStop(int track, const TimePoint& now, bool forEdit) {
+  if (forEdit && playing_[(size_t)track].active && holds(*live_, track, playing_[(size_t)track].clip)) return;
+  queueStop(track, now, forEdit);
 }
 
 void Launcher::applyScene(int scene, const TimePoint& now) {
@@ -499,8 +512,9 @@ void Launcher::applyRelease(int track, const TimePoint& now, int lifted) {
   // The launch is off; a stop it had taken the place of is not.
   const auto callOff = [&] {
     const bool owed = pending_[(size_t)track].overStop && playing_[(size_t)track].active;
+    const bool forEdit = pending_[(size_t)track].overEdit;
     pending_[(size_t)track] = Pending();
-    if (owed) queueStop(track, now);
+    if (owed) oweStop(track, now, forEdit);
   };
   if (clip->mode == LaunchMode::Gate) {
     // A gate released before its launch landed never starts at all.

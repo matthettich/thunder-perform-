@@ -156,6 +156,7 @@ class Launcher {
     bool overStop = false;    // it took the place of a queued stop: if it is called off, that stop is still owed
     bool retrigger = false;   // a repeat's next re-trigger, not a fresh press: the event is a Retrigger
     bool forEdit = false;     // a stop asked for because the clip was taken off the track (see requestStop)
+    bool overEdit = false;    // ... and the stop owed by overStop is such a one
   };
   struct Playing {
     bool active = false;
@@ -229,6 +230,7 @@ class Launcher {
   void applyLaunch(int track, int scene, const TimePoint& now, bool press);
   void queueClip(int track, int index, const TimePoint& now, bool press);
   void queueStop(int track, const TimePoint& now, bool forEdit = false);
+  void oweStop(int track, const TimePoint& now, bool forEdit);   // the stop a launch that is called off had replaced
   void applyScene(int scene, const TimePoint& now);
   void applyRelease(int track, const TimePoint& now, int clip);
 

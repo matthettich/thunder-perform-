@@ -29,6 +29,7 @@
 #include <string>
 #include <vector>
 
+#include "file_lock.h"
 #include "cache.h"   // SongRenderer: a Thunder Plus song on a pad is a render of it
 #include "imgui.h"   // ImVec2: Ui::cellBox answers where a pad was drawn
 #include "perform.h"
@@ -71,7 +72,8 @@ struct Display {
 enum class FilePurpose {
   OpenAudio,   // a sound, or a Thunder Plus song (.thunder), for the footer's import
   OpenSet,     // a .tpset to open (a set that came from somewhere else)
-  SaveSet      // where SAVE writes the set
+  SaveSet,     // where SAVE writes the set
+  KeepSet      // a copy of the saved set (FileRequest::source) wherever the person chooses; see setOpenReplaces
 };
 
 struct FileRequest {
@@ -79,6 +81,7 @@ struct FileRequest {
   std::string title;       // the dialog's title ("Import a clip's WAV", "Save the set")
   std::string suggested;   // the name a save dialog starts on ("performance.tpset"); unused for an open
   std::string folder;      // where to start: the set's own folder ("" = the platform's last one)
+  std::string source;      // KeepSet: the file to copy, which the shell does itself
 };
 
 // Returns true with `path` set when a file was chosen; false when the person cancelled (`*error` left empty) or the
@@ -157,8 +160,10 @@ class Ui {
   // Where the autosave goes. With `everySeconds` above 0, pump() writes it that often while the set is unsaved. A save, an
   // open and a quit that was allowed remove it.
   void setAutosave(const std::string& path, double everySeconds);
-  bool restoreAutosave(std::string* error = nullptr);   // at the start: what an app that did not end by itself left
-  void autosaveNow();                                   // the system is shutting down
+  // At the start: what an app that did not end by itself left. SAVE writes the file that was open then, or `setFile`.
+  bool restoreAutosave(std::string* error = nullptr, const std::string* setFile = nullptr);
+  void autosaveNow();                                   // the system is shutting down, or the app is being left
+  const std::string& autosaveFile() const { return autosavePath_; }   // another instance holds the one asked for
   void forgetAutosave();
   // A Thunder Plus song (importSelected sends a file here that is one): the pad's clip is a render of it, made in the
   // background and kept in the app's own folder. Until it is ready a new clip is silent, and one that had a sound keeps it.
@@ -208,6 +213,9 @@ class Ui {
   // to every call and is never owned here.
   void setFileChooser(FileChooser chooser, void* user = nullptr);
   bool hasFileChooser() const { return chooser_ != nullptr; }
+  // A shell that keeps one set file, which OPEN replaces (Android): the window then offers a copy first, also of a set
+  // that is saved.
+  void setOpenReplaces(bool replaces) { openReplaces_ = replaces; }
   // The footer's BROWSE: asks the shell for a WAV and imports it into the pad picked last, exactly as the typed path
   // does. False with error() set when the dialog or the import refused it; false with error() empty when the person
   // closed the dialog (a cancelled dialog is not an error).
@@ -342,15 +350,16 @@ class Ui {
   void frame();   // one frame of the whole window
 
  private:
-  // Step: a person's edit, which UNDO takes back. App: what the app does by itself (a render that landed), which does not
-  // make a saved set unsaved. Aside: the controller's map, which is saved but never undone.
-  enum class Change { Step, App, Aside };
+  // Step: a person's edit, which UNDO takes back. Render: a render that landed, which does not make a saved set unsaved.
+  // App: what else the app does by itself (a tempo it heard), which does. Aside: the controller's map, saved, never undone.
+  enum class Change { Step, Render, App, Aside };
   bool apply(const std::function<bool(session::Set*, std::string*)>& change, const char* what, Change kind, std::string* error);
   // A set that was open, and which clip is which in it: an index is reused, an identity never (not written to the file).
   struct Step {
     session::Set set;
     std::vector<uint32_t> ids;
     std::string label;   // the edit that came after it, in words
+    std::string text;    // textOf(set), kept from the edit; "" when the set has changed since
   };
   std::deque<Step> undo_, redo_;
   std::vector<uint32_t> ids_;   // the open set's, by clip index
@@ -378,11 +387,17 @@ class Ui {
   int steps_ = 0, savedSteps_ = 0;   // how many edits from the start; -1 saved: not one of them
   Ask ask_ = Ask::None;
   bool quitting_ = false;
+  bool openReplaces_ = false;
+  void keepCopy();    // of the set just saved, before OPEN replaces it
+  void openAsked();   // the question is answered: on to the OPEN
   bool saveTo(const std::string& path, std::string* error);
   bool failSet(const std::string& why, std::string* error);
   std::string autosavePath_;
   double autosaveEvery_ = 0.0, autosavedAt_ = 0.0;
-  bool autosaved_ = false;   // the file there is this run's to remove
+  bool autosaved_ = false;   // the file there is this run's: only then may it be written over or removed
+  FileLock autosaveLock_;
+  std::string startNote_;    // what the start has to say, once the window is up
+  std::string keepAside(const std::string& file);   // renames what is not to be lost; the new name, "" when it cannot
   Box undoBox_[2], openBox_, askBox_[3], unsavedBox_;
   void askPanel(const ImVec2& at, float width, float height);
   void handleLine(const std::string& line);

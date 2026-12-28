@@ -2,7 +2,7 @@
 // layout and the text can be looked at on a machine with no display (CI, a Linux box, the agent that wrote it).
 //
 //   thunder_perform_shot --out shot.ppm [--playing] [--seconds N] [--set FILE.tpset] [--stems SONG [--groups]]
-//                        [--home DIR --grid TRACKS SCENES] [--queue] [--unsaved] [--ask-open] [--ask-quit]
+//                        [--home DIR --grid TRACKS SCENES] [--queue] [--unsaved] [--ask-open] [--ask-quit] [--one-set] [--saved]
 //
 // `--set` opens a .tpset instead of the starter set; its folder is what the set's stored audio paths are relative to.
 //
@@ -188,6 +188,8 @@ int main(int argc, char** argv) {
   bool setPanel = false;
   bool unsaved = false;   // the SET panel with a change that is not saved: the mark, and UNDO
   int ask = 0;            // ... and the question before OPEN (1) or before quitting (2)
+  bool oneSet = false;    // as on the phone, where OPEN replaces the one set
+  bool saved = false;     // ... and what is asked about is saved (in --home)
   bool whole = false;
   std::string home;   // the app's own folder
   double zoom = 0.0;
@@ -213,6 +215,8 @@ int main(int argc, char** argv) {
     else if (a == "--unsaved") unsaved = setPanel = true;
     else if (a == "--ask-open") ask = 1;
     else if (a == "--ask-quit") ask = 2;
+    else if (a == "--one-set") oneSet = true;
+    else if (a == "--saved") saved = true;
     else if (a == "--home" && i + 1 < argc) home = argv[++i];
     else if (a == "--whole") whole = true;   // with --import: waits until a song is rendered
     else if (a == "--midi") midi = true;   // MIDI on, with a few things mapped and one picked
@@ -299,7 +303,16 @@ int main(int argc, char** argv) {
   ui.setCueing(cue);
   if (unsaved || ask) ui.edit([](tp::session::Set* s, std::string*) { s->name = "First Set"; return true; }, "shot");
   if (ask == 1) {   // a dialog, so that OPEN has something to ask for
-    ui.setFileChooser([](void*, const tp::ui::FileRequest&, std::string*, std::string*) { return false; });
+    std::string kept = home + "/shot.tpset";
+    ui.setFileChooser(
+        [](void* file, const tp::ui::FileRequest& request, std::string* path, std::string*) {
+          if (request.purpose != tp::ui::FilePurpose::SaveSet) return false;
+          *path = *(const std::string*)file;
+          return true;
+        },
+        &kept);
+    ui.setOpenReplaces(oneSet);
+    if (saved && !home.empty()) ui.save();
     ui.requestOpen();
   } else if (ask == 2) {
     ui.askQuit();

@@ -14,6 +14,8 @@ shot edit --grid 8 8 --import $W --seconds 1.5
 shot unsaved --grid 8 8 --playing --seconds 3 --unsaved
 shot ask-open --grid 8 8 --playing --seconds 3 --ask-open
 shot ask-quit --grid 8 8 --playing --seconds 3 --ask-quit
+shot ask-phone --grid 8 8 --playing --seconds 3 --ask-open --one-set
+shot ask-phone-saved --grid 8 8 --playing --seconds 3 --ask-open --one-set --saved
 shot stems --grid 8 8 --stems x.thunder
 shot queue --grid 8 8 --playing --seconds 3 --queue
 shot queue4 --playing --seconds 3 --queue

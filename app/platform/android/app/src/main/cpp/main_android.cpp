@@ -127,19 +127,21 @@ void openUi(android_app* app) {
   gUi->setProfileFolder(profileFolder(app));
   // Removed by SAVE and by an OPEN that gives work up, so that it does not come back (decision 67). Written at pause.
   gUi->setAutosave(autosavePath(app), 0.0);
+  gUi->setOpenReplaces(true);   // the phone keeps one set
   gMidi = tp::midi::openInput(app);
   gUi->setMidiInput(gMidi.get());
   // The set this app keeps (decision 30): SAVE writes this file. What was open when the app was last left is newer when
   // it was not saved. A first start has neither and keeps the starter set. A file that will not load leaves what is open
   // and says so in the log: refusing to start over one bad file would leave the phone with no way back into the app.
-  const std::string setFile = tp::android::setPath(app), autosaved = autosavePath(app);
+  const std::string setFile = tp::android::setPath(app), autosaved = gUi->autosaveFile();
   struct stat saved {}, left {};
   const bool haveSet = !setFile.empty() && ::stat(setFile.c_str(), &saved) == 0;
   const bool haveLeft = !autosaved.empty() && ::stat(autosaved.c_str(), &left) == 0;
   const bool newer = haveLeft && (!haveSet || left.st_mtim.tv_sec > saved.st_mtim.tv_sec ||
                                   (left.st_mtim.tv_sec == saved.st_mtim.tv_sec && left.st_mtim.tv_nsec >= saved.st_mtim.tv_nsec));
   std::string why;
-  if (!(newer && gUi->restore(autosaved, setFile, &why)) && haveSet) gUi->loadSet(setFile, &why);
+  // Called without one too: a restore that never finished has left it under another name, which is to be said.
+  if (!((!haveLeft || newer) && gUi->restoreAutosave(&why, &setFile)) && haveSet) gUi->loadSet(setFile, &why);
   if (!why.empty()) __android_log_print(ANDROID_LOG_WARN, kTag, "set: %s", why.c_str());
   gUi->start();
 }
@@ -244,10 +246,8 @@ void handleCommand(android_app* app, int32_t command) {
       // resume starts a fresh engine, and a stale "playing" would send test.stop to it (review finding #6).
       gWasPlaying = gUi && gUi->perform().playing();
       if (gUi) {
-        std::string why;
-        const std::string path = autosavePath(app);
         if (!gUi->unsaved()) gUi->forgetAutosave();   // the set file (or the starter set) says it all
-        else if (!path.empty() && !gUi->autosave(path, &why)) __android_log_print(ANDROID_LOG_WARN, kTag, "autosave: %s", why.c_str());
+        else gUi->autosaveNow();
       }
       if (gUi) gUi->setMidiInput(nullptr);   // a pad pressed on a controller must not start the audio of an app that is away
       if (gHost) gHost->stop();

@@ -505,7 +505,7 @@ bool Ui::apply(const std::function<bool(session::Set*, std::string*)>& change, c
   session::Set before = perform_.liveSet();
   // The mixer's values go with it, read before the grid can shrink: a track that comes back takes them.
   if (kind == Change::Step) perform_.mixer().store(&before);
-  const bool clean = kind == Change::App && !checkUnsaved(false);
+  const bool clean = kind == Change::Render && !checkUnsaved(false);
   session::Set copy = before;
   std::string why;
   if (!change(&copy, &why)) return fail(why.empty() ? "nothing changed" : why);
@@ -518,7 +518,9 @@ bool Ui::apply(const std::function<bool(session::Set*, std::string*)>& change, c
   if (kind == Change::Step) {
     session::Set after = copy;
     perform_.mixer().store(&after);
-    if (textOf(before) != textOf(after)) {
+    std::string was = textOf(before);
+    const std::string is = textOf(after);
+    if (was != is) {
       const int at = after.inGrid(selectedTrack_, selectedScene_) ? selectedTrack_ * after.sceneCount() + selectedScene_ : -1;
       const std::string key = std::string(what) + "#" + std::to_string(at);
       const double now = nowSeconds();
@@ -526,7 +528,8 @@ bool Ui::apply(const std::function<bool(session::Set*, std::string*)>& change, c
       // A drag, or the same control again at once: one step, back to where it started.
       if (!undo_.empty() && redo_.empty() && key == stepKey_ && (held || now - stepAt_ < 1.0)) {
         Step& last = undo_.back();
-        if (textOf(last.set) == textOf(after)) {   // and back again: there is nothing to take back
+        if (last.text.empty()) last.text = textOf(last.set);
+        if (last.text == is) {   // and back again: there is nothing to take back
           undo_.pop_back();
           steps_--;
           stepKey_.clear();
@@ -540,7 +543,7 @@ bool Ui::apply(const std::function<bool(session::Set*, std::string*)>& change, c
                             : kindOf == "grid" ? "grid size"
                             : kindOf == "quantize" ? "launch quantize"
                             : name.empty() ? kindOf : kindOf + " of " + name;
-        undo_.push_back({std::move(before), std::move(ids), std::move(label)});
+        undo_.push_back({std::move(before), std::move(ids), std::move(label), std::move(was)});
         if (undo_.size() > kMaxUndo) undo_.pop_front();
         if (steps_ < savedSteps_) savedSteps_ = -1;   // the saved one is on a branch that is gone
         steps_++;
@@ -893,7 +896,7 @@ void Ui::takeSongs() {
         const bool put = apply([&](session::Set* set, std::string*) {
           applyStems(set->clip(job.clip), state.stemKey, state.layers);
           return true;
-        }, "stems", Change::App, nullptr);
+        }, "stems", Change::Render, nullptr);
         fold(job.of, [&](session::Set* set, int index) {
           session::Clip* c = set->clip(index);
           if (c->song == job.song && c->songKey == state.key && !c->stemGroups.empty() && state.stemKey == stemsKey(state.key, c->stemGroups))
@@ -917,7 +920,7 @@ void Ui::takeSongs() {
         const bool put = apply([&](session::Set* set, std::string*) {
           applySong(set->clip(job.clip), state.key, state.song);
           return true;
-        }, "song", Change::App, nullptr);
+        }, "song", Change::Render, nullptr);
         if (put) {
           fileCheckFor_.clear();
           const session::Clip* now = perform_.set().clip(job.clip);
@@ -969,10 +972,15 @@ void Ui::takeSongs() {
   if (!songJobs_.empty()) return;
   // All there: what this set plays stays, and of the rest only the newest few gigabytes.
   std::set<std::string> keep;
-  for (const session::Clip& clip : perform_.set().clips) {
-    if (!clip.songKey.empty()) keep.insert(clip.songKey);
-    if (!clip.stemKey.empty()) keep.insert(clip.stemKey);
-  }
+  const auto kept = [&keep](const session::Set& set) {
+    for (const session::Clip& clip : set.clips) {
+      if (!clip.songKey.empty()) keep.insert(clip.songKey);
+      if (!clip.stemKey.empty()) keep.insert(clip.stemKey);
+    }
+  };
+  kept(perform_.set());
+  for (const std::deque<Step>* list : {&undo_, &redo_})   // UNDO and REDO bring these back without rendering
+    for (const Step& step : *list) kept(step.set);
   songs_->prune(kSongCacheBytes, std::move(keep));
 }
 
@@ -1468,6 +1476,11 @@ bool Ui::filePicked(FilePurpose purpose, const std::string& path, const std::str
     if (ask_ != Ask::None) answer(Answer::Save);
     return true;
   }
+  if (purpose == FilePurpose::KeepSet) {   // the copy is made
+    note("set: a copy is kept");
+    if (ask_ == Ask::Open) openAsked();
+    return true;
+  }
   if (!loadSet(path)) return false;
   forgetAutosave();
   return true;
@@ -1552,6 +1565,7 @@ bool Ui::saveTo(const std::string& path, std::string* error) {
         clip.audio = session::setRelativePath(folder, file);
       }
     }
+    std::vector<std::pair<size_t, std::string>> songsAt;   // jobs that follow their song, once the move has worked
     // A song goes into the set's own media folder, so the set can be rendered again wherever it is opened.
     for (size_t i = 0; i < copy.clips.size(); i++) {
       session::Clip& clip = copy.clips[i];
@@ -1562,13 +1576,18 @@ bool Ui::saveTo(const std::string& path, std::string* error) {
         note("song: '" + clip.name + "' was not copied into the set: " + whyNot);
         stored = file;
       }
-      for (SongJob& job : songJobs_)
-        if (job.clip == (int)i && job.song == clip.song) job.song = stored;
+      for (size_t j = 0; j < songJobs_.size(); j++)
+        if (songJobs_[j].clip == (int)i && songJobs_[j].song == clip.song) songsAt.push_back({j, stored});
       clip.song = stored;
     }
+    // An edit like any other: the same files under other names, so what plays goes on.
+    std::string why;
+    if (!perform_.moveTo(copy, folder, &why)) return failSet(why.empty() ? "the set did not reopen next to its new file" : why, error);
+    for (const auto& moved : songsAt) songJobs_[moved.first].song = moved.second;
     // The history names its files from the same folder.
     for (std::deque<Step>* list : {&undo_, &redo_})
-      for (Step& step : *list)
+      for (Step& step : *list) {
+        step.text.clear();
         for (session::Clip& clip : step.set.clips) {
           if (!clip.audio.empty() && !setFolder_.empty())
             clip.audio = session::setRelativePath(folder, session::resolveSetPath(setFolder_, clip.audio));
@@ -1577,9 +1596,7 @@ bool Ui::saveTo(const std::string& path, std::string* error) {
           std::string stored, whyNot;
           clip.song = keepSong(folder, file, &stored, &whyNot) ? stored : file;
         }
-    // An edit like any other: the same files under other names, so what plays goes on.
-    std::string why;
-    if (!perform_.moveTo(copy, folder, &why)) return failSet(why.empty() ? "the set did not reopen next to its new file" : why, error);
+      }
     setFolder_ = folder;
     fileCheckFor_.clear();
   }
@@ -1814,6 +1831,10 @@ void Ui::pump() {
   takeSongs();
   noteStems();
   if (const std::string why = perform_.takeStretchNote(); !why.empty()) note("pad: " + why);
+  if (!startNote_.empty()) {   // said here: what was opened after the start must not have covered it
+    error_ = std::exchange(startNote_, std::string());
+    note("set: " + error_);
+  }
   if (autosaveEvery_ > 0.0 && !quitting_ && now - autosavedAt_ >= autosaveEvery_) {
     autosavedAt_ = now;
     if (checkUnsaved(false)) autosaveNow();
@@ -3247,17 +3268,21 @@ void Ui::askPanel(const ImVec2& at, float width, float height) {
   dl->AddRectFilled(at, ImVec2(at.x + width, at.y + h), kPanel);
   dl->AddRect(ImVec2(at.x + S(1), at.y + S(1)), ImVec2(at.x + width - S(1), at.y + h - S(1)), kPink, 0.0f, 0, frame);
   const float inner = width - 2.0f * pad;
+  const bool copy = openReplaces_ && !quit, dirty = !copy || checkUnsaved(true);
+  const std::string head = copy ? "Keep a copy of \"" : "Save \"";
   const std::string tail = quit ? "\" before quitting?" : "\" before opening another?";
-  const float tailW = gBold->CalcTextSizeA(body, FLT_MAX, 0.0f, ("Save \"" + tail).c_str()).x;
-  const std::string title = "Save \"" + fit(perform_.set().name, gBold, body, inner - tailW) + tail;
+  const float tailW = gBold->CalcTextSizeA(body, FLT_MAX, 0.0f, (head + tail).c_str()).x;
+  const std::string title = head + fit(perform_.set().name, gBold, body, inner - tailW) + tail;
   dl->AddText(gBold, body, ImVec2(at.x + pad, at.y + S(9)), kInk, fit(title, gBold, body, inner).c_str());
   const int changes = savedSteps_ >= 0 ? std::abs(steps_ - savedSteps_) : 0;
   char count[64] = "Changes are not saved.";
   if (changes) std::snprintf(count, sizeof count, changes == 1 ? "%d change is not saved." : "%d changes are not saved.", changes);
-  const std::string about = std::string(count) + (quit ? " The music stops when the app quits." : " The music stops when a set opens.");
+  const std::string about = copy ? (dirty ? std::string(count) + " " : std::string()) + "OPEN replaces the set on this phone."
+                                 : std::string(count) + (quit ? " The music stops when the app quits." : " The music stops when a set opens.");
   dl->AddText(gFont, small, ImVec2(at.x + pad, at.y + S(29)), kMuted, fit(about, gFont, small, inner).c_str());
 
-  const char* const labels[3] = {quit ? "SAVE AND QUIT" : "SAVE, THEN OPEN", quit ? "QUIT WITHOUT SAVING" : "OPEN WITHOUT SAVING", "CANCEL"};
+  const char* const labels[3] = {quit ? "SAVE AND QUIT" : copy ? "KEEP A COPY, THEN OPEN" : "SAVE, THEN OPEN",
+                                 quit ? "QUIT WITHOUT SAVING" : dirty ? "OPEN WITHOUT SAVING" : "OPEN", "CANCEL"};
   const float y = at.y + S(48);
   ImVec2 where[3], size[3];
   if (wide) {

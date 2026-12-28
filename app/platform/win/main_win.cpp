@@ -211,7 +211,9 @@ LRESULT WINAPI wndProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
       if ((wparam & 0xfff0) == SC_KEYMENU) return 0;   // no ALT menu
       break;
     case WM_CLOSE:
-      // Work that is not saved: the window asks first, and closes later (Ui::quitting).
+      // Work that is not saved: the window asks first, and closes later (Ui::quitting). Kept at once: whoever closes may
+      // not wait for the answer.
+      if (g_ui) g_ui->autosaveNow();
       if (g_ui && !g_ui->askQuit()) {
         if (IsIconic(hwnd)) ShowWindow(hwnd, SW_RESTORE);
         SetForegroundWindow(hwnd);

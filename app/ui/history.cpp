@@ -4,6 +4,7 @@
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <functional>
 
@@ -52,6 +53,7 @@ void Ui::fold(uint32_t id, const std::function<void(session::Set*, int)>& f) {
       for (size_t i = 0; i < step.ids.size() && i < step.set.clips.size(); i++)
         if (step.ids[i] == id) {
           f(&step.set, (int)i);
+          step.text.clear();
           break;
         }
 }
@@ -152,12 +154,12 @@ bool Ui::travel(std::deque<Step>& from, std::deque<Step>& to, const char* said) 
     for (int id = 0; id < session::kStemIds; id++) perform_.setStemFader(i, id, next.clips[(size_t)i].faders[id]);
   // A clip that is gone from its track stops as a cleared one does.
   for (int t = 0; t < had && t < next.trackCount(); t++) {
-    const int p = playing[(size_t)t], q = queued[(size_t)t];
-    if (p >= 0 && holds(prior, t, p) && !holds(next, t, p) && !(q >= 0 && holds(next, t, q))) perform_.stopTrack(t, true);
+    const int p = playing[(size_t)t];
+    if (p >= 0 && holds(prior, t, p) && !holds(next, t, p)) perform_.stopTrack(t, true);   // a queued clip ends it first
   }
   if (perform_.cuedClip() >= 0 && !next.clipInUse(perform_.cuedClip())) perform_.stopCue();
 
-  to.push_back({std::move(current), ids_, label});
+  to.push_back({std::move(current), ids_, label, std::string()});
   if (to.size() > kMaxUndo) to.pop_front();
   from.pop_back();
   ids_ = std::move(ids);
@@ -246,10 +248,10 @@ uint64_t Ui::faderSignature() const {
 // while a fader is dragged.
 bool Ui::checkUnsaved(bool throttled) {
   const uint64_t signature = faderSignature();
-  if (revision_ == checkedRevision_) {
-    if (signature == checkedSignature_) return unsavedNow_;
-    if (throttled && seconds() - checkedAt_ < 0.2) return unsavedNow_;
-  }
+  if (revision_ == checkedRevision_ && signature == checkedSignature_) return unsavedNow_;
+  // While a finger or the mouse drags, an edit is as frequent as a fader move.
+  const bool dragging = ImGui::GetCurrentContext() && ImGui::IsMouseDown(0);
+  if (throttled && seconds() - checkedAt_ < 0.2 && (revision_ == checkedRevision_ || dragging)) return unsavedNow_;
   checkedRevision_ = revision_;
   checkedSignature_ = signature;
   checkedAt_ = seconds();
@@ -260,7 +262,8 @@ bool Ui::checkUnsaved(bool throttled) {
 // ---- the question -----------------------------------------------------------------------------------------------------
 
 void Ui::requestOpen() {
-  if (chooser_ && checkUnsaved(false)) {
+  // Where OPEN replaces the one set file, a saved set is asked about too; the starter set nobody touched is not.
+  if (chooser_ && (checkUnsaved(false) || (openReplaces_ && !setPath_.empty()))) {
     setMapping(false);
     closeGroups();
     ask_ = Ask::Open;
@@ -291,20 +294,81 @@ void Ui::answer(Answer what) {
     return;
   }
   std::string why;
-  if (what == Answer::Save && !save(&why)) return;   // cancelled, failed, or its dialog answers later: still asking
-  ask_ = Ask::None;
+  if (what == Answer::Save) {
+    if (!save(&why)) return;   // cancelled, failed, or its dialog answers later: still asking
+    if (openReplaces_ && asked == Ask::Open) {
+      keepCopy();
+      return;
+    }
+  }
   if (asked == Ask::Quit) {
+    ask_ = Ask::None;
     forgetAutosave();
     quitting_ = true;
     return;
   }
+  openAsked();
+}
+
+void Ui::openAsked() {
+  ask_ = Ask::None;
+  std::string why;
   openSet(&why);
+}
+
+namespace {
+// The set's name as a file's: nothing a file system refuses, and nothing Java's strings cannot take as it is.
+std::string copyName(const std::string& name) {
+  std::string out;
+  for (size_t i = 0; i < name.size() && out.size() < 80;) {
+    const unsigned char c = (unsigned char)name[i];
+    const size_t n = c < 0x80 ? 1 : (c >> 5) == 6 ? 2 : (c >> 4) == 14 ? 3 : 0;
+    bool whole = n > 0 && i + n <= name.size();
+    for (size_t k = 1; whole && k < n; k++) whole = ((unsigned char)name[i + k] >> 6) == 2;
+    if (!whole) {
+      i++;
+      continue;
+    }
+    if (n > 1) out.append(name, i, n);
+    else if (c >= 0x20 && c != 0x7f) out += std::strchr("/\\:*?\"<>|", c) ? '-' : (char)c;
+    i += n;
+  }
+  while (!out.empty() && (out.back() == ' ' || out.back() == '.')) out.pop_back();
+  while (!out.empty() && (out.front() == ' ' || out.front() == '.')) out.erase(out.begin());
+  return (out.empty() ? std::string("performance") : out) + ".tpset";
+}
+}  // namespace
+
+void Ui::keepCopy() {
+  FileRequest request;
+  request.purpose = FilePurpose::KeepSet;
+  request.title = "Keep a copy of the set";
+  request.suggested = copyName(perform_.set().name);
+  request.folder = setFolder_;
+  request.source = setPath_;
+  std::string path, why;
+  if (chooser_(chooserUser_, request, &path, &why)) openAsked();
+  else if (!why.empty()) failSet(why, nullptr);   // and a shell that answers later does so through filePicked
 }
 
 // ---- the autosave -----------------------------------------------------------------------------------------------------
 
 namespace {
 std::string ownerFile(const std::string& autosave) { return autosave + ".of"; }   // the set's own file
+// "autosave.tpset" and "-old": "autosave-old.tpset".
+std::string named(const std::string& path, const std::string& suffix) {
+  const size_t dot = path.rfind(".tpset");
+  return dot == std::string::npos ? path + suffix : path.substr(0, dot) + suffix + path.substr(dot);
+}
+bool there(const std::string& path) {
+  std::error_code failed;
+  return std::filesystem::exists(std::filesystem::path(path), failed);
+}
+bool renamed(const std::string& from, const std::string& to) {
+  std::error_code failed;
+  std::filesystem::rename(std::filesystem::path(from), std::filesystem::path(to), failed);
+  return !failed;
+}
 }  // namespace
 
 bool Ui::autosave(const std::string& path, std::string* error) const {
@@ -325,37 +389,75 @@ bool Ui::autosave(const std::string& path, std::string* error) const {
   return session::saveSet(copy.compacted(), path, error);
 }
 
+// The first instance has the name asked for; one started beside it has "-2", and so on: none touches another's.
 void Ui::setAutosave(const std::string& path, double everySeconds) {
-  autosavePath_ = path;
+  autosaveLock_.release();
+  autosavePath_.clear();
+  autosaved_ = false;
+  for (int n = 1; n <= 8 && !path.empty() && autosavePath_.empty(); n++) {
+    const std::string mine = n == 1 ? path : named(path, "-" + std::to_string(n));
+    if (autosaveLock_.take(mine + ".lock")) autosavePath_ = mine;
+  }
   autosaveEvery_ = everySeconds;
   autosavedAt_ = seconds();
 }
 
+std::string Ui::keepAside(const std::string& file) {
+  for (int n = 1; n < 1000; n++) {
+    const std::string to = named(autosavePath_, n == 1 ? std::string("-old") : "-old" + std::to_string(n));
+    if (there(to)) continue;
+    if (!renamed(file, to)) break;
+    std::error_code ignored;
+    std::filesystem::copy_file(ownerFile(autosavePath_), ownerFile(to), ignored);
+    return to;
+  }
+  return std::string();
+}
+
 void Ui::autosaveNow() {
   if (autosavePath_.empty() || quitting_ || !checkUnsaved(false)) return;
+  // A file this run neither wrote nor brought back is someone's work: it is moved away, never written over.
+  if (!autosaved_ && there(autosavePath_) && keepAside(autosavePath_).empty()) {
+    note("autosave: an older one is in the way and cannot be moved");
+    return;
+  }
   std::string why;
   if (session::writeFileWhole(ownerFile(autosavePath_), setPath_, &why) && autosave(autosavePath_, &why)) autosaved_ = true;
   else note("autosave: " + why);
 }
 
 void Ui::forgetAutosave() {
+  if (!autosaved_) return;
   autosaved_ = false;
-  if (autosavePath_.empty()) return;
   std::error_code ignored;
   std::filesystem::remove(std::filesystem::path(autosavePath_), ignored);
   std::filesystem::remove(std::filesystem::path(ownerFile(autosavePath_)), ignored);
 }
 
-bool Ui::restoreAutosave(std::string* error) {
-  std::error_code failed;
-  if (autosavePath_.empty() || !std::filesystem::exists(std::filesystem::path(autosavePath_), failed)) return false;
+bool Ui::restoreAutosave(std::string* error, const std::string* setFile) {
+  if (autosavePath_.empty()) return false;
+  // It goes by another name while it is read: an app that dies reading it does not try again at every start.
+  const std::string trying = named(autosavePath_, ".trying");
+  const auto kept = [](const std::string& to) { return std::filesystem::path(to).filename().string(); };
+  if (there(trying)) {
+    if (const std::string to = keepAside(trying); !to.empty()) startNote_ = "unsaved work did not open last time; it is in " + kept(to);
+  }
+  if (!there(autosavePath_)) return false;
   std::string owner;
-  if (std::FILE* f = std::fopen(ownerFile(autosavePath_).c_str(), "rb")) {
+  if (setFile) {
+    owner = *setFile;
+  } else if (std::FILE* f = std::fopen(ownerFile(autosavePath_).c_str(), "rb")) {
     char b[4096];
     owner.assign(b, std::fread(b, 1, sizeof b, f));
     std::fclose(f);
   }
-  if (!restore(autosavePath_, owner, error)) return false;
+  const bool moved = renamed(autosavePath_, trying);
+  const std::string from = moved ? trying : autosavePath_;
+  if (!restore(from, owner, error)) {
+    if (const std::string to = keepAside(from); !to.empty()) startNote_ = "unsaved work would not open; it is in " + kept(to);
+    return false;
+  }
+  if (moved) renamed(trying, autosavePath_);
   autosaved_ = true;
   note("set: brought back what was not saved");
   return true;
