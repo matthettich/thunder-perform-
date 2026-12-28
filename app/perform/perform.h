@@ -142,7 +142,7 @@ class EnginePads final : public PadOutput, public PadRender {
   // The pads with audio the last loadPads() left in the engine.
   int loadedPads() const { return loaded_; }
   // Whether the engine has samples for `pad`, and whether the last loadPads() could not give it those of `path`.
-  bool holds(int pad) const { return pad >= 0 && pad < kEnginePads && hasAudio_[pad]; }
+  bool holds(int pad, const std::string& path) const { return pad >= 0 && pad < kEnginePads && hasAudio_[pad] && padPath_[pad] == path; }
   bool failed(int pad, const std::string& path) const { return pad >= 0 && pad < kEnginePads && !path.empty() && failedPath_[pad] == path; }
   // Control thread, while it plays: every clip that keeps its pitch gets samples made for `bpm`, on a worker thread.
   // Until they are in, it plays what it has at another speed. Does nothing for the clips that have them.
@@ -241,6 +241,7 @@ class EnginePads final : public PadOutput, public PadRender {
   };
   std::shared_ptr<Workshop> workshop_ = std::make_shared<Workshop>();   // shared with the worker, which may outlive this
   std::string failedPath_[kEnginePads];       // the file loadPads() could not give the pad
+  std::string padPath_[kEnginePads];          // the clip's file the pad's samples came from
   bool hasAudio_[kEnginePads] = {};   // the pads loadPads() gave samples to (a clip that lost its file must lose its pad)
   int loaded_ = 0;
   std::atomic<bool> stopAll_{false};  // the UI asked for it: the audio thread's next block stops the engine's voices

@@ -146,7 +146,8 @@ void run(Ui& ui, double seconds) {
 }
 
 bool heard(Ui& ui) {
-  for (int i = 0; i < 2000 && ui.detecting(); i++) {
+  const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+  while (ui.detecting() && std::chrono::steady_clock::now() < end) {
     std::this_thread::sleep_for(std::chrono::milliseconds(5));
     ui.pump();
   }
@@ -2174,12 +2175,14 @@ struct FakeInput : tp::midi::Input {
   void send(int status, int number, int value) { queue_.push({(uint8_t)status, (uint8_t)number, (uint8_t)value}); }
 };
 
-// pumpAway() as the phone calls it, with no ImGui context, for as long as `done` is false (two seconds at most).
+// pumpAway() as the phone calls it, with no ImGui context, until `done`. The cap is far over what is waited for (two seconds
+// of audio at the most): a loaded runner is slow, not wrong.
 bool awayUntil(Ui& ui, const std::function<bool()>& done) {
   ImGuiContext* context = ImGui::GetCurrentContext();
   ImGui::SetCurrentContext(nullptr);
   bool ok = false;
-  for (int i = 0; i < 200 && !ok; i++) {
+  const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(15);
+  while (!ok && std::chrono::steady_clock::now() < end) {
     ui.pumpAway();
     ok = done();
     if (!ok) std::this_thread::sleep_for(std::chrono::milliseconds(10));
@@ -2536,7 +2539,7 @@ void news(tp::HostCore& host) {
   const std::string held = ui.news();
   check(held.find("Hz") == std::string::npos, "news, PLAY says nothing of the device: " + held);
   ui.perform().press(1, 1);
-  for (int i = 0; i < 600 && !ui.perform().trackPlaying(1); i++) {
+  for (const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(15); !ui.perform().trackPlaying(1) && std::chrono::steady_clock::now() < end;) {
     std::this_thread::sleep_for(std::chrono::milliseconds(5));
     frame(ui);
   }
@@ -2571,7 +2574,7 @@ void news(tp::HostCore& host) {
   ui.select(1, 1);
   check(ui.importSelected((dir / "clicks.wav").string(), &why), "news: an import " + why);
   said("imported Supercalifragilistic", "IMPORT");
-  for (int i = 0; i < 2000 && ui.detecting(); i++) {
+  for (const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(30); ui.detecting() && std::chrono::steady_clock::now() < end;) {
     std::this_thread::sleep_for(std::chrono::milliseconds(5));
     frame(ui);
   }
@@ -2596,7 +2599,7 @@ void wrong(tp::HostCore& host) {
   in.AddMousePosEvent(-1.0f, -1.0f);
   std::string why;
   const auto wait = [](Ui& ui, const std::function<bool()>& done) {
-    for (int i = 0; i < 1200; i++) {
+    for (const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(15); std::chrono::steady_clock::now() < end;) {
       if (done()) return true;
       std::this_thread::sleep_for(std::chrono::milliseconds(10));
       frame(ui);
@@ -2716,6 +2719,83 @@ void wrong(tp::HostCore& host) {
     }
     const auto times = [&](const std::string& line) { return std::count(ui.log().begin(), ui.log().end(), line); };
     check(times(lost) == 1 && times("the sound is back") == 1, "sound: each once");
+    ui.stopGrid();
+  }
+
+  // A file that goes after it was loaded: the engine still has it, through an edit too.
+  host.stop();
+  {
+    writeClicks((dir / "goes.wav").string(), 8, 120.0);
+    tp::session::Set set = make(2, 2);
+    tp::session::Clip* c = set.clip(set.clipAt(0, 0));
+    c->audio = "goes.wav", c->rate = 48000, c->frames = 192000;
+    check(tp::session::saveSet(set, (dir / "goes.tpset").string(), &why), "gone later: a set " + why);
+    Ui ui(host, make(2, 2));
+    check(ui.loadSet((dir / "goes.tpset").string(), &why), "gone later: it opens " + why);
+    ui.start();
+    frame(ui, 3);
+    ui.stopGrid();
+    fs::remove(dir / "goes.wav", ec);
+    std::string e;
+    check(ui.perform().press(0, 0, &e) >= 0, "gone later: still pressed: " + e);
+    ui.stopGrid();
+    ui.edit([](tp::session::Set* s, std::string*) { s->quantize = tp::session::Quantize::Quarter; return true; }, "quantize");
+    frame(ui, 2);
+    e.clear();
+    check(ui.perform().press(0, 0, &e) >= 0 && ui.perform().deadClip(ui.perform().set().clipAt(0, 0)).empty(), "gone later: and after an edit: " + e);
+    ui.stopGrid();
+  }
+
+  // A dismissed error is off the line; what the app says by itself does not take a standing one's place.
+  in.DisplaySize = ImVec2(1280, 800);
+  {
+    Ui ui(host, make(2, 2));
+    ui.start();
+    frame(ui, 2);
+    ui.select(0, 0);
+    ui.importSelected((dir / "no.wav").string());
+    frame(ui, 2);
+    const std::string error = ui.error();
+    struct Plugged : away_tests::FakeInput {
+      unsigned count = 1;
+      unsigned generation() const override { return count; }
+    } keys;
+    ui.setMidiInput(&keys);
+    frame(ui, 2);
+    keys.count++;
+    frame(ui, 3);
+    check(!error.empty() && ui.news() == "controller: fake" && ui.error() == error && ui.errorBox().valid, "standing: a controller leaves it: " + ui.news());
+    click(ui, ui.errorBox());
+    check(!ui.errorBox().valid && ui.news() != error, "dismissed: the line no longer says it: " + ui.news());
+    ui.setMidiInput(nullptr);
+    ui.importSelected((dir / "no.wav").string());
+    frame(ui, 2);
+    click(ui, ui.errorBox());
+    check(!ui.errorBox().valid && ui.news().empty(), "dismissed: an error that was the news leaves nothing: " + ui.news());
+
+    // A lost output that cannot be opened: its error stays under what a person does, and across another set.
+    const std::string lost = "the sound output is gone: trying again";
+    const bool runs = wait(ui, [&] { return host.frames() > 4800; });
+    host.closeOutputForTest(true);
+    const bool said = wait(ui, [&] { return ui.error() == lost; });
+    ui.storeMidi();
+    frame(ui, 2);
+    check(runs && said && ui.error() == lost && ui.errorBox().valid, "lost: stays under a person's news: " + ui.news());
+    check(ui.loadSet((dir / "goes.tpset").string(), &why), "lost: a set opens " + why);
+    const bool kept = wait(ui, [&] { return ui.error() == lost; });
+    frame(ui, 2);
+    check(kept && ui.errorBox().valid && ui.news() != "the sound is back", "lost: and is still said: " + ui.error());
+    host.mendOutputForTest();
+    const bool back = wait(ui, [&] { return ui.news() == "the sound is back"; });
+    check(back && ui.error().empty(), "lost: back after a set opened meanwhile: " + ui.news());
+    host.closeOutputForTest(true);
+    const bool again = wait(ui, [&] { return ui.error() == lost; });
+    frame(ui, 2);
+    click(ui, ui.errorBox());
+    for (int i = 0; i < 20; i++) frame(ui);
+    check(again && !ui.errorBox().valid, "lost: the next loss is said, and a click puts it away for good");
+    host.mendOutputForTest();
+    wait(ui, [&] { return ui.news() == "the sound is back"; });
     ui.stopGrid();
   }
 

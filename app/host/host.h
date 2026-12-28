@@ -79,7 +79,10 @@ class HostCore {
   // they were made for. revive() does it only for an output that has died. True when it was opened.
   bool reopenOutput();
   bool revive();
-  void closeOutputForTest();   // an output that asks for nothing any more, under a host that runs
+  // An output that asks for nothing any more, under a host that runs; `forGood`: nor can one be opened again until
+  // mendOutputForTest().
+  void closeOutputForTest(bool forGood = false);
+  void mendOutputForTest() { brokenForTest_ = false; }
   bool running() const { return running_.load(std::memory_order_acquire); }
 
   int sampleRate() const { return sampleRate_.load(std::memory_order_acquire); }
@@ -135,6 +138,7 @@ class HostCore {
   static ToneResult selfTest(double seconds = 1.0);
 
  private:
+  std::atomic<bool> brokenForTest_{false};
   static void audioCallback(float* interleaved, int frames, int channels, void* user);
   void onAudio(float* interleaved, int frames, int channels);
   void resetMeters();

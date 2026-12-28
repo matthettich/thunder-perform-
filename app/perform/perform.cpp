@@ -286,7 +286,7 @@ std::string Perform::deadClip(int clip) const {
   if (!c || c->audio.empty()) return std::string();
   const std::string path = session::resolveSetPath(mediaFolder_, c->audio);
   const bool failed = enginePads_.failed(clip, path);
-  if (!failed && enginePads_.holds(clip)) return std::string();   // in the engine, whatever became of the file since
+  if (enginePads_.holds(clip, path)) return std::string();   // in the engine, whatever became of the file since
   FILE* f = std::fopen(path.c_str(), "rb");
   if (f) std::fclose(f);
   if (!f) return "its file is missing";

@@ -524,9 +524,14 @@ class Ui {
   // The pads that cannot play what they hold (Perform::deadClip), as one line, or "".
   std::string deadPads() const;
   std::string deadSaid_;
-  // The news line shows the newer of the error and the news; a click hides the error.
+  // What the app says by itself. tell() is a person's action's, and news of that kind takes a standing error's place.
+  void say(const std::string& text);
+  // The news line shows the error until a person's news or a newer error; a click hides it.
   bool errorShown() const;
-  unsigned toldOver_ = 0;       // errorSerial_ at the last tell()
+  unsigned errorPassed_ = 0;    // the errorSerial_ that tell() has taken the place of
+  bool goneDismissed_ = false;  // the lost output's error was put away
+  bool autosaveFailed_ = false;
+  void autosaveWrong(const std::string& why);
   bool soundLost_ = false;      // said that the output is gone, not yet that it is back
   int64_t lostFrames_ = 0;
   void setMute(int track, bool on);   // and say it, when it changes

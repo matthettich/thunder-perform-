@@ -372,6 +372,7 @@ bool EnginePads::loadPads(const session::Set& set, const std::string& setFolder,
           padScale_[i].store(1.0, std::memory_order_release);
           padTried_[i] = clip.warped() ? 0.0 : 1.0;
           hasAudio_[i] = true;
+          padPath_[i] = path;
           padKey_[i] = key;
           loaded_++;
           continue;
@@ -386,7 +387,9 @@ bool EnginePads::loadPads(const session::Set& set, const std::string& setFolder,
     session::AudioFileInfo info;
     std::string why;
     if (!session::readAudioSamples(path, &left, &right, &info, &why)) {
-      failedPath_[i] = path;
+      // What the engine still holds of this very file plays on: the pad is not dead.
+      if (holds(i, path)) loaded_++;
+      else failedPath_[i] = path;
       fail(why.empty() ? clip.audio + ": the samples did not load" : why);
       continue;
     }
@@ -394,7 +397,8 @@ bool EnginePads::loadPads(const session::Set& set, const std::string& setFolder,
     const int rc = thunder_live_pad_set(L, i, left.data(), right.empty() ? nullptr : right.data(), (int64_t)left.size(),
                                         (double)info.rate);
     if (rc != THUNDER_LIVE_OK) {
-      failedPath_[i] = path;
+      if (holds(i, path)) loaded_++;
+      else failedPath_[i] = path;
       fail(clip.audio + ": the engine refused the pad (" + std::to_string(rc) + ")");
       continue;
     }
@@ -403,6 +407,7 @@ bool EnginePads::loadPads(const session::Set& set, const std::string& setFolder,
     padScale_[i].store(1.0, std::memory_order_release);   // as recorded, until stretchFor()'s are in
     padTried_[i] = clip.warped() ? 0.0 : 1.0;   // a warped clip is stretched even at its own tempo: its pitch wavers until then
     hasAudio_[i] = true;
+    padPath_[i] = path;
     padKey_[i] = key;
     loaded_++;
   }

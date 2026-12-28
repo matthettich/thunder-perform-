@@ -54,6 +54,8 @@ double nowSeconds() {
   return std::chrono::duration<double>(clk::now().time_since_epoch()).count();
 }
 
+const char* const kGone = "the sound output is gone: trying again";
+
 bool fileExists(const char* path) {
   FILE* f = std::fopen(path, "rb");
   if (!f) return false;
@@ -556,10 +558,14 @@ Ui::Ui(HostCore& host, session::Set set, std::string setFolder)
   else tell("press a pad or PLAY");
 }
 
-void Ui::tell(const std::string& text) {
+void Ui::say(const std::string& text) {
   news_ = text;
-  toldOver_ = errorSerial_;
   note(text);
+}
+
+void Ui::tell(const std::string& text) {
+  say(text);
+  if (text != error_) errorPassed_ = errorSerial_;
 }
 
 void Ui::refuse(const std::string& why) {
@@ -569,7 +575,8 @@ void Ui::refuse(const std::string& why) {
 }
 
 bool Ui::errorShown() const {
-  return !error_.empty() && stripGone_ != errorSerial_ && !(toldOver_ == errorSerial_ && news_ != error_);
+  // A lost output is a state: its error stays until the output is back or it is dismissed.
+  return !error_.empty() && stripGone_ != errorSerial_ && (error_ == kGone || errorPassed_ != errorSerial_);
 }
 
 std::string Ui::deadPads() const {
@@ -715,7 +722,7 @@ bool Ui::apply(const std::function<bool(session::Set*, std::string*)>& change, c
       stepPress_ = presses_;
     }
   }
-  error_.clear();
+  if (kind == Change::Step || kind == Change::Aside) error_.clear();   // what arrives by itself leaves a message standing
   if (error) error->clear();
   return true;
 }
@@ -1056,7 +1063,6 @@ void Ui::takeSongs() {
         bool same = clip->stemKey == state.stemKey && clip->layers.size() == state.layers.size();
         for (size_t k = 0; same && k < state.layers.size(); k++) same = clip->layers[k].file == state.layers[k].file;
         // Even the same layers are applied: their files may have just been made again, and the pad reads them then.
-        const std::string said = error_;
         const bool put = apply([&](session::Set* set, std::string*) {
           applyStems(set->clip(job.clip), state.stemKey, state.layers);
           return true;
@@ -1066,11 +1072,10 @@ void Ui::takeSongs() {
           if (c->song == job.song && c->songKey == state.key && !c->stemGroups.empty() && state.stemKey == stemsKey(state.key, c->stemGroups))
             applyStems(c, state.stemKey, state.layers);
         });
-        if (put) error_ = said;   // what arrives by itself does not take a message off the screen
-        if (put && !same) tell(name + ": its stems are ready");
+        if (put && !same) say(name + ": its stems are ready");
       } else if (state.status == SongStatus::Failed) {
         stemFail_[job.clip] = state.message.empty() ? "the stems could not be rendered" : state.message;
-        tell(name + ": " + stemFail_[job.clip]);
+        say(name + ": " + stemFail_[job.clip]);
       }
       songs_->forget(job.id);
       continue;
@@ -1092,7 +1097,7 @@ void Ui::takeSongs() {
           const int beats = (int)std::lround(now->beats());
           if (now->bpm > 0.0) std::snprintf(b, sizeof b, "%s is ready: %d beats at %.0f BPM", name.c_str(), beats, now->bpm);
           else std::snprintf(b, sizeof b, "%s is ready", name.c_str());
-          tell(std::string(b) + (now->songNotes.empty() ? "" : ". SONG lists what is missing"));
+          say(std::string(b) + (now->songNotes.empty() ? "" : ". SONG lists what is missing"));
         }
       }
     } else {
@@ -1128,7 +1133,7 @@ void Ui::takeSongs() {
         // What it goes back to may be a song that was not ready either.
         if (!job.fresh && job.before.fromSong()) askSong(job.clip, SongJob());
       }
-      tell(name + " did not render: " + why);
+      say(name + " did not render: " + why);
     }
     songs_->forget(job.id);
     if (state.status == SongStatus::Ready) askStems(job.clip);
@@ -1249,7 +1254,7 @@ void Ui::takeTempos() {
     if (!byItself && !perform_.set().clipInUse(index)) continue;
     if (f.bpm <= 0.0) {
       // A person asked: on a phone, which has no line of news, that is said over the track heads.
-      if (byItself) tell("imported " + clip->name + ": no tempo found");
+      if (byItself) say("imported " + clip->name + ": no tempo found");
       else refuse("no tempo found in " + clip->name);
       continue;
     }
@@ -1269,7 +1274,8 @@ void Ui::takeTempos() {
       std::snprintf(b, sizeof b, "imported %s: %g beat%s at %g BPM", name, beats, beats == 1.0 ? "" : "s", std::round(heard->bpm * 100.0) / 100.0);
     else
       std::snprintf(b, sizeof b, "%s is %g BPM", name, std::round(heard->bpm * 100.0) / 100.0);
-    tell(b);
+    if (byItself) say(b);
+    else tell(b);
   }
 }
 
@@ -2221,7 +2227,6 @@ Ui::PadMarks Ui::padMarks(int track, int scene) const {
 // An output that a change of route took away and that could not be opened again at once, or one that says it runs and asks
 // for nothing (decision 70). A new one has longer for its first block.
 void Ui::watchOutput(double now) {
-  static const char* const kGone = "the sound output is gone: trying again";
   const bool looked = now - watchedAt_ < 0.5;   // else there was no watching: the host was off, or this thread was busy
   watchedAt_ = now;
   const int64_t frames = host_.frames();
@@ -2231,15 +2236,19 @@ void Ui::watchOutput(double now) {
     if (!host_.running()) watchedAt_ = -10.0;
   }
   // Said once when it goes, and once when blocks are asked for again: an output that opens may still ask for none.
+  if (soundLost_ && frames < lostFrames_) lostFrames_ = frames;   // a set opened meanwhile counts from nothing again
   if (soundLost_ && (!host_.running() || frames > lostFrames_)) {
     soundLost_ = false;
     if (error_ == kGone) error_.clear();
-    if (host_.running()) tell("the sound is back");
+    if (host_.running()) say("the sound is back");
   }
+  // Something else cleared or replaced it and is gone itself: the output still is.
+  if (soundLost_ && !goneDismissed_ && !errorShown()) errorSerial_++, error_ = kGone;
   if (!host_.running()) return;
   const auto lost = [&] {
     if (soundLost_) return;
     soundLost_ = true;
+    goneDismissed_ = false;
     lostFrames_ = frames;
     errorSerial_++, error_ = kGone;
     tell(error_);
@@ -2292,7 +2301,7 @@ void Ui::pump() {
   takeTempos();
   takeSongs();
   noteStems();
-  if (const std::string why = perform_.takeStretchNote(); !why.empty()) tell(why);
+  if (const std::string why = perform_.takeStretchNote(); !why.empty()) say(why);
   tickTrying();
   if (!startNote_.empty()) {   // said here: what was opened after the start must not have covered it
     errorSerial_++, error_ = std::exchange(startNote_, std::string());
@@ -2319,11 +2328,15 @@ void Ui::frame() {
     padErrorSaid_ = perform_.padError();
     if (!padErrorSaid_.empty()) {
       if (const std::string dead = deadPads(); dead.empty()) {
-        tell(padErrorSaid_);
+        say(padErrorSaid_);
       } else {
         note(padErrorSaid_);
         // A press that made the pads load has said why already: that stays.
-        if (dead != deadSaid_ && (refusal_.empty() || ImGui::GetTime() - refusalAt_ > 0.5)) refuse(deadSaid_ = dead);
+        if (dead != deadSaid_ && (refusal_.empty() || ImGui::GetTime() - refusalAt_ > 0.5)) {
+          say(deadSaid_ = dead);   // found by the app, not asked for
+          refusal_ = dead;
+          refusalAt_ = ImGui::GetTime();
+        }
       }
     }
   }
@@ -2966,6 +2979,8 @@ void Ui::topBar(const ImVec2& origin, float width, float height, bool mapping) {
 }
 
 void Ui::dismissStrip() {
+  if (error_ == kGone) goneDismissed_ = true;
+  if (news_ == error_) news_.clear();   // else the line would go on saying it
   stripGone_ = stripSerial_;
   refusal_.clear();
 }
@@ -5291,7 +5306,7 @@ void Ui::readMidi() {
     const std::vector<std::string> names = midi_->devices();
     std::string all;
     for (const std::string& n : names) all += (all.empty() ? "" : ", ") + n;
-    tell(all.empty() ? std::string("no controller is plugged in") : "controller: " + all);
+    say(all.empty() ? std::string("no controller is plugged in") : "controller: " + all);
   }
   session::MidiMessage m;
   // No more than the queue holds, so a controller that never stops talking cannot keep the window from drawing.

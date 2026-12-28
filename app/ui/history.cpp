@@ -437,6 +437,13 @@ void Ui::tickTrying() {
   else if (++settleFrames_ >= 30 && seconds() >= settleAt_) settleTrying();
 }
 
+// Said as an error when it starts to fail, and again only if something cleared it: not at every try.
+void Ui::autosaveWrong(const std::string& why) {
+  if (std::exchange(autosaveFailed_, true) && !error_.empty()) return;
+  errorSerial_++, error_ = why;
+  say(why);
+}
+
 void Ui::autosaveNow() {
   settleTrying();
   if (autosavePath_.empty() || quitting_ || !checkUnsaved(false)) return;
@@ -444,16 +451,18 @@ void Ui::autosaveNow() {
   if (!autosaved_ && there(autosavePath_)) {
     const std::string to = keepAside(autosavePath_, autosavePath_);
     if (to.empty()) {
-      tell("unsaved work is not being kept: an older copy is in the way");
+      autosaveWrong("unsaved work is not being kept: an older copy is in the way");
       return;
     }
     sayAtStart("older unsaved work was not written over: it is " + keptAs(to));
   }
   std::string why;
-  if (session::writeFileWhole(ownerFile(autosavePath_), setPath_, &why) && autosave(autosavePath_, &why)) autosaved_ = true;
-  else {
+  if (session::writeFileWhole(ownerFile(autosavePath_), setPath_, &why) && autosave(autosavePath_, &why)) {
+    autosaved_ = true;
+    if (std::exchange(autosaveFailed_, false) && error_.rfind("unsaved work ", 0) == 0) error_.clear();
+  } else {
     note("autosave: " + why);
-    news_ = "unsaved work could not be kept: press SAVE";
+    autosaveWrong("unsaved work could not be kept: press SAVE");
   }
 }
 
@@ -522,7 +531,7 @@ bool Ui::restoreAutosave(std::string* error, const std::string* setFile) {
   settleAt_ = 0.0;
   settleFrames_ = 0;
   autosaved_ = true;
-  tell("brought back what was not saved");
+  say("brought back what was not saved");
   return true;
 }
 

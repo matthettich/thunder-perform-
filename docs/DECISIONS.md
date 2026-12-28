@@ -1338,8 +1338,9 @@ the CUE button was a little cut off on the cover.
 - **The news line says what changed** (`Ui::tell`, in the log too); `Ui::note` is the log's alone: the device's rate, the
   host's and the audio library's own words, launches and stops. A launch leaves the line as it is. No prefixes. The host's
   and the output's errors are said in plain words with what to do; the original is in the log.
-  A launch does take "press a pad" away. A desk's line shows the newer of the error and the news; a click hides the
-  error. Mute and solo say so from the mouse, a second finger and the controller alike.
+  A launch does take "press a pad" away. A desk's line shows the error until a person's action says something, or
+  a newer error comes: what the app says by itself does not take its place. A click hides it. A lost output's error stays
+  until the output is back or it is clicked away. A failed autosave is an error. Mute and solo say so from the mouse, a second finger and the controller alike.
 - **What did nothing, or went wrong, is seen** (`Ui::refuse`: the line, and on a phone the strip): a failed CUE, MIDI
   STORE or RECALL, and a SAVE that left a song behind ("saved b.tpset, but NAME was not copied").
 - **A pad whose file is missing or did not load** (`Perform::deadClip`) is said when the set opens (one line, with how
