@@ -445,7 +445,7 @@ void all(const std::filesystem::path& root) {
     check(!at(ui, 0, 0)->loop, where + "Ctrl+Y");
 
     // ---- the mark and the OPEN question
-    ui.setEditing(size.y < 480);   // a phone on its side has the panel only while it is used
+    ui.setEditing(size.x < 1100);   // a phone's panel comes with EDIT
     ui.showSet(true);
     frame(ui, 3);
     const Box mark = ui.unsavedBox();
@@ -470,7 +470,7 @@ void all(const std::filesystem::path& root) {
     tp::session::Set back;
     check(tp::session::loadSet(setFile, &back, &why) && back.clips[0].loop, where + "and nothing was written");
     change(ui, "loop", [](tp::session::Set* s) { s->clips[0].loop = false; });
-    ui.setEditing(size.y < 480);
+    ui.setEditing(size.x < 1100);
     ui.showSet(true);
     frame(ui, 2);
     dialog.next = setFile;
@@ -799,6 +799,266 @@ void all(const std::filesystem::path& root) {
 }
 
 }  // namespace undo_tests
+
+// ---- the phone's layout while it plays (decision 68) ----------------------------------------------------------------------
+namespace phone_tests {
+
+using tp::ui::Ui;
+using Box = tp::ui::Ui::Box;
+using Mix = tp::ui::Ui::MixControl;
+using Target = tp::session::MidiTarget;
+using Touch = tp::ui::Ui::Touch;
+
+tp::session::Set make(int tracks, int scenes) {
+  tp::session::Set set;
+  set.reset(tracks, scenes);
+  static const char* const kNames[4] = {"Rolling Bass", "Kick", "Supercalifragilistic", "Warm Analog Pad In D"};
+  for (int s = 0; s < scenes; s++)
+    for (int t = 0; t < tracks; t++) {
+      tp::session::Clip c;
+      c.name = kNames[(s + t) % 4];
+      set.addClip(t, s, c);
+    }
+  return set;
+}
+
+ImVec2 mid(const Box& b) { return ImVec2((b.min.x + b.max.x) * 0.5f, (b.min.y + b.max.y) * 0.5f); }
+float high(const Box& b) { return b.valid ? b.max.y - b.min.y : 0.0f; }
+bool over(const Box& a, const Box& b) {   // more than the border two neighbours share
+  return a.valid && b.valid && std::min(a.max.x, b.max.x) - std::max(a.min.x, b.min.x) > 1.5f &&
+         std::min(a.max.y, b.max.y) - std::max(a.min.y, b.min.y) > 1.5f;
+}
+bool same(const Box& a, const Box& b) { return a.valid == b.valid && a.min.x == b.min.x && a.min.y == b.min.y && a.max.x == b.max.x && a.max.y == b.max.y; }
+
+void click(Ui& ui, const Box& box, int button = 0) {
+  ImGuiIO& in = ImGui::GetIO();
+  in.AddMousePosEvent(mid(box).x, mid(box).y);
+  frame(ui);
+  in.AddMouseButtonEvent(button, true);
+  frame(ui);
+  in.AddMouseButtonEvent(button, false);
+  frame(ui, 2);
+}
+
+int tracksShown(const Ui& ui, int of) { int n = 0; for (int t = 0; t < of; t++) n += ui.cellBox(t, 0).valid; return n; }
+int scenesShown(const Ui& ui, int of) { int n = 0; for (int s = 0; s < of; s++) n += ui.cellBox(0, s).valid; return n; }
+
+// Every control that is drawn: inside the window, and none on another.
+bool clear(const Ui& ui, int tracks, int scenes, ImVec2 size) {
+  std::vector<Box> boxes = ui.barCells();
+  for (int t = 0; t < tracks; t++) {
+    for (int s = 0; s < scenes; s++) boxes.push_back(ui.cellBox(t, s));
+    boxes.push_back(ui.stopBox(t));
+    for (Mix c : {Mix::Volume, Mix::Pan, Mix::Mute, Mix::Solo, Mix::Assign, Mix::Low, Mix::Mid, Mix::High, Mix::Filter, Mix::Repeat, Mix::Delay, Mix::Reverb, Mix::Echo})
+      boxes.push_back(ui.mixBox(t, c));
+  }
+  for (int s = 0; s < scenes; s++) boxes.push_back(ui.targetBox(Target::Scene, 0, s));
+  for (int i = 0; i < 4; i++) boxes.push_back(ui.mixBox(i, Mix::Page));
+  for (int id = 0; id <= 8; id++) {
+    boxes.push_back(ui.mixBox(id, Mix::StemName));
+    boxes.push_back(ui.mixBox(id, Mix::StemLevel));
+  }
+  for (const Box& b : {ui.stopAllBox(), ui.scenePageBox(), ui.trackPageBox(), ui.mixBox(0, Mix::Crossfader), ui.mixBox(0, Mix::Curve), ui.mixBox(0, Mix::StemLow),
+                       ui.mixBox(0, Mix::StemHigh), ui.stemBox(Ui::StemSpot::Groups), ui.waveBox(), ui.loopBox(), ui.saveBox(), ui.undoRedoBox(false), ui.panelTab(0), ui.panelTab(1)})
+    boxes.push_back(b);
+  bool fine = true;
+  for (size_t i = 0; i < boxes.size(); i++) {
+    const Box& a = boxes[i];
+    if (!a.valid) continue;
+    fine = fine && a.min.x >= -0.5f && a.min.y >= -0.5f && a.max.x <= size.x + 0.5f && a.max.y <= size.y + 0.5f && a.max.x > a.min.x && a.max.y > a.min.y;
+    for (size_t j = i + 1; j < boxes.size() && fine; j++)
+      if (over(a, boxes[j])) {
+        std::printf("      %zu (%g %g %g %g) on %zu (%g %g %g %g)\n", i, a.min.x, a.min.y, a.max.x, a.max.y, j, boxes[j].min.x, boxes[j].min.y, boxes[j].max.x, boxes[j].max.y);
+        fine = false;
+      }
+  }
+  return fine;
+}
+
+void all(tp::HostCore& host) {
+  ImGuiIO& in = ImGui::GetIO();
+  const ImVec2 was = in.DisplaySize;
+  in.AddMousePosEvent(-1.0f, -1.0f);
+
+  // ---- what the two sizes of the Fold show while playing, and how large
+  for (const bool folded : {false, true}) {
+    const ImVec2 size = folded ? ImVec2(475, 694) : ImVec2(843, 543);
+    in.DisplaySize = size;
+    const std::string at = folded ? "phone folded: " : "phone unfolded: ";
+    Ui ui(host, make(8, 8));
+    frame(ui, 3);
+    check(tracksShown(ui, 8) == (folded ? 4 : 8) && scenesShown(ui, 8) == (folded ? 6 : 5),
+          at + std::to_string(tracksShown(ui, 8)) + " tracks, " + std::to_string(scenesShown(ui, 8)) + " scenes");
+    check(!ui.loopBox().valid && !ui.panelTab(0).valid && !ui.undoRedoBox(false).valid && !ui.saveBox().valid, at + "no panel while it plays");
+    check(high(ui.cellBox(0, 0)) >= 47.5f && high(ui.mixBox(0, Mix::Volume)) >= 44.0f && high(ui.mixBox(0, Mix::Crossfader)) >= 44.0f &&
+              high(ui.mixBox(0, Mix::Mute)) >= 36.0f && high(ui.stopBox(0)) >= 32.0f && high(ui.stopAllBox()) >= 32.0f && high(ui.mixBox(0, Mix::Page)) >= 36.0f,
+          at + "pad " + std::to_string((int)high(ui.cellBox(0, 0))) + ", fader " + std::to_string((int)high(ui.mixBox(0, Mix::Volume))) + ", crossfader " +
+              std::to_string((int)high(ui.mixBox(0, Mix::Crossfader))) + ", tab " + std::to_string((int)high(ui.mixBox(0, Mix::Page))) + ", stop " +
+              std::to_string((int)high(ui.stopBox(0))));
+    check(ui.mixBox(0, Mix::Curve).max.x <= ui.mixBox(0, Mix::Crossfader).min.x, at + "CURVE is left of the crossfader");
+
+    // Two lines where one is too short, inside the pad.
+    const Ui::PadMarks two = ui.padMarks(0, 0), one = ui.padMarks(1, 0);
+    check(high(two.name) > 1.6f * high(one.name) || folded, at + "a name that is too long for a line takes two");
+    bool inside = true;
+    for (int t = 0; t < 8; t++)
+      for (int s = 0; s < 8; s++) {
+        const Box cell = ui.cellBox(t, s), name = ui.padMarks(t, s).name;
+        if (cell.valid) inside = inside && name.valid && name.min.x >= cell.min.x && name.max.x <= cell.max.x && name.min.y >= cell.min.y && name.max.y <= cell.max.y;
+      }
+    check(inside, at + "and no name leaves its pad");
+
+    // The tabs are in one place, and PAN is on the EQ page.
+    Box tabs[4];
+    for (int i = 0; i < 4; i++) tabs[i] = ui.mixBox(i, Mix::Page);
+    check(ui.mixBox(0, Mix::Volume).valid && !ui.mixBox(0, Mix::Pan).valid && !ui.targetBox(Target::Pan, 0, 0).valid, at + "no PAN on MIX");
+    for (int page : {1, 2, 3, 4}) {
+      ui.setMixPage(page);
+      frame(ui, 2);
+      bool still = true;
+      for (int i = 0; i < 4; i++) still = still && same(tabs[i], ui.mixBox(i, Mix::Page));
+      check(still && clear(ui, 8, 8, size), at + "page " + std::to_string(page) + ": the tabs stay, nothing on anything");
+    }
+    check(scenesShown(ui, 8) >= 3, at + "three scenes above STEMS");
+    ui.setMixPage(1);
+    frame(ui, 2);
+    const Box pan = ui.mixBox(1, Mix::Pan), filter = ui.mixBox(1, Mix::Filter);
+    check(pan.valid && filter.valid && filter.max.x <= pan.min.x && filter.min.y == pan.min.y && pan.min.y >= ui.mixBox(1, Mix::Low).max.y && high(pan) >= 36.0f,
+          at + "FILTER and PAN side by side under the bands");
+    tp::session::MixerState& mix = ui.perform().mixer();
+    const int centre = tp::session::MixerState::kCentrePan;
+
+    // The mouse: a press jumps nothing, a drag moves it from where it was, a double click is the middle.
+    frame(ui, 30);
+    in.AddMousePosEvent(pan.min.x + 3.0f, mid(pan).y);
+    frame(ui);
+    in.AddMouseButtonEvent(0, true);
+    frame(ui);
+    check(mix.pan(1) == centre, at + "a press on PAN moves nothing");
+    in.AddMousePosEvent(pan.min.x + 43.0f, mid(pan).y);
+    frame(ui, 2);
+    in.AddMouseButtonEvent(0, false);
+    frame(ui, 2);
+    check(mix.pan(1) > centre + 30 && mix.pan(1) < centre + 90, at + "a drag does: " + std::to_string(mix.pan(1)));
+    frame(ui, 30);
+    for (int i = 0; i < 2; i++) click(ui, pan);
+    check(mix.pan(1) == centre, at + "a double click centres it");
+
+    // A second finger, the same way.
+    ui.finger(1, Touch::Down, pan.min.x + 3.0f, mid(pan).y);
+    check(mix.pan(1) == centre, at + "a finger's touch moves nothing");
+    ui.finger(1, Touch::Move, pan.min.x - 37.0f, mid(pan).y);
+    ui.finger(1, Touch::Up, 0.0f, 0.0f);
+    check(mix.pan(1) < centre - 30 && mix.pan(1) > centre - 90, at + "and its drag does: " + std::to_string(mix.pan(1)));
+    ui.finger(2, Touch::Down, mid(filter).x, mid(filter).y);
+    ui.finger(2, Touch::Move, mid(filter).x + 40.0f, mid(filter).y);
+    ui.finger(2, Touch::Up, 0.0f, 0.0f);
+    check(mix.filter(1) > 300 && mix.filter(1) < 700, at + "FILTER too: " + std::to_string(mix.filter(1)));
+
+    // The menu, and a controller, which goes on moving it from another page.
+    frame(ui, 30);
+    click(ui, pan, 1);
+    check(ui.menuItem(0).valid && ui.menuItem(1).valid, at + "PAN's right-click menu");
+    click(ui, ui.menuItem(0));
+    check(mix.pan(1) == centre, at + "and its RESET");
+    in.AddMousePosEvent(-1.0f, -1.0f);
+    ui.setMapping(true);
+    ui.setMixPage(0);
+    frame(ui, 2);
+    check(ui.pickAt(mid(ui.mixBox(1, Mix::Page)).x, mid(ui.mixBox(1, Mix::Page)).y), at + "a tab while mapping");
+    frame(ui, 2);
+    check(ui.pickAt(mid(ui.mixBox(1, Mix::Pan)).x, mid(ui.mixBox(1, Mix::Pan)).y) && ui.picked() && ui.picked()->target == Target::Pan, at + "PAN is picked");
+    ui.midiMessage({0xb0, 30, 64});
+    ui.setMapping(false);
+    ui.setMixPage(0);
+    frame(ui, 2);
+    ui.midiMessage({0xb0, 30, 64});
+    ui.midiMessage({0xb0, 30, 127});
+    check(mix.pan(1) == 255, at + "and the knob moves it with its page away: " + std::to_string(mix.pan(1)));
+
+    // EDIT, CUE, MIDI and a question bring the panel.
+    ui.select(0, 0);
+    ui.setEditing(true);
+    frame(ui, 2);
+    check(ui.loopBox().valid && ui.panelTab(1).valid && ui.undoRedoBox(false).valid && clear(ui, 8, 8, size), at + "EDIT brings the panel");
+    check(scenesShown(ui, 8) >= 3, at + "with three scenes left");
+    ui.setEditing(false);
+    frame(ui, 2);
+    check(!ui.loopBox().valid && !ui.panelTab(1).valid, at + "and it goes with it");
+    ui.showSet(true);
+    ui.setCueing(true);
+    frame(ui, 2);
+    check(ui.cueOutBox(0).valid && ui.panelTab(1).valid == false, at + "CUE brings it");
+    ui.setCueing(false);
+    ui.setMapping(true);
+    frame(ui, 2);
+    check(ui.midiModeBox().valid, at + "so does MIDI");
+    ui.setMapping(false);
+    ui.showSet(false);
+    frame(ui, 2);
+    check(!ui.midiModeBox().valid || !ui.loopBox().valid, at + "and it goes again");
+    ui.edit([](tp::session::Set* s, std::string*) { s->name = "Changed"; return true; }, "test");
+    ui.askQuit();
+    frame(ui, 2);
+    check(ui.askBox(Ui::Answer::Cancel).valid && ui.unsavedBox().valid, at + "a question opens it by itself");
+    ui.answer(Ui::Answer::Cancel);
+    frame(ui, 2);
+    check(!ui.askBox(Ui::Answer::Cancel).valid && !ui.unsavedBox().valid, at + "and closes it");
+
+    // An error lies over the bottom edge and moves nothing.
+    const Box pad = ui.cellBox(0, 0), fade = ui.mixBox(0, Mix::Crossfader);
+    check(!ui.errorBox().valid, at + "no error, nothing at the edge");
+    ui.importSelected("/no/such/file.wav");
+    frame(ui, 2);
+    check(!ui.error().empty() && ui.errorBox().valid && ui.errorBox().max.y <= size.y && ui.errorBox().min.y >= fade.max.y - 8.0f,
+          at + "an error is shown at the bottom");
+    check(same(pad, ui.cellBox(0, 0)) && same(fade, ui.mixBox(0, Mix::Crossfader)), at + "and nothing moves for it");
+  }
+
+  // ---- a set of four scenes fills the room with taller pads
+  {
+    in.DisplaySize = ImVec2(475, 694);
+    Ui ui(host, make(4, 4));
+    frame(ui, 3);
+    check(scenesShown(ui, 4) == 4 && high(ui.cellBox(0, 0)) > 60.0f && !ui.scenePageBox().valid && !ui.trackPageBox().valid, "phone: four scenes, taller pads");
+  }
+
+  // ---- many sizes and set shapes: nothing on anything, nothing outside, sizes a finger can hit
+  const ImVec2 sizes[] = {{475, 694}, {843, 543}, {344, 882}, {373, 900}, {412, 900}, {600, 900}, {694, 475}, {800, 380}, {900, 373},
+                          {716, 700}, {840, 720}, {1000, 600}, {1060, 700}, {1084, 700}, {475, 560}, {1280, 800}};
+  for (const ImVec2& size : sizes) {
+    in.DisplaySize = size;
+    in.AddMousePosEvent(-1.0f, -1.0f);
+    const bool phone = size.x <= 1084.0f, folded = size.x <= 724.0f;
+    std::string bad;
+    for (const int n : {1, 4, 8, 16}) {
+      Ui ui(host, make(n, n));
+      for (int state = 0; state < 9; state++) {
+        ui.setEditing(state == 4);
+        ui.setCueing(state == 5);
+        ui.setMapping(state == 6);
+        ui.showSet(state == 7);
+        if (state == 7) ui.setEditing(true);
+        ui.setMixPage(state < 4 ? state : state == 8 ? 4 : 0);
+        frame(ui, 2);
+        const std::string where = " " + std::to_string(n) + "x" + std::to_string(n) + "/" + std::to_string(state);
+        bool fine = clear(ui, n, n, size) && ui.cellBox(0, 0).valid;
+        if (phone) fine = fine && high(ui.cellBox(0, 0)) >= 39.5f && tracksShown(ui, n) <= (folded ? 4 : 8);
+        if (phone && state < 4) {
+          fine = fine && !ui.panelTab(0).valid && high(ui.mixBox(0, Mix::Crossfader)) >= 44.0f && high(ui.stopBox(0)) >= 32.0f &&
+                 high(ui.mixBox(0, Mix::Page)) >= 36.0f;
+          if (state == 0) fine = fine && high(ui.mixBox(0, Mix::Volume)) >= 44.0f && high(ui.mixBox(0, Mix::Mute)) >= 36.0f;
+          if (folded) fine = fine && tracksShown(ui, n) == std::min(n, 4);
+        }
+        if (!fine) bad += where;
+      }
+    }
+    check(bad.empty(), "layout " + std::to_string((int)size.x) + " x " + std::to_string((int)size.y) + ": every state and shape" + (bad.empty() ? std::string() : " but" + bad));
+  }
+  in.DisplaySize = was;
+}
+
+}  // namespace phone_tests
 
 int main() {
   tp::HostOptions options;
@@ -1846,6 +2106,7 @@ int main() {
         const size_t mine = desk ? 12 : cells.size() - 1;   // SET, EDIT, CUE, MIDI on a desk
         check(edit.valid && cells.size() > mine && edit.min.x == cells[mine].min.x && edit.min.y == cells[mine].min.y, at + "EDIT is in the bar");
         ui.showSet(true);
+        ui.setEditing(!desk);   // a phone's panel comes with EDIT
         frame(ui, 2);
         const Box master = ui.masterBox();
         check(master.valid && master.max.x <= z.w && master.max.y <= z.h && !over(master, ui.saveBox()), at + "MASTER is there with SET open");
@@ -1974,6 +2235,7 @@ int main() {
       in.AddMousePosEvent(-1.0f, -1.0f);
       tp::ui::Ui ui(host);
       ui.showSet(true);
+      ui.setEditing(true);
       frame(ui, 2);
       ui.perform().mixer().setMasterVolume(100);
       in.AddMousePosEvent(mid(ui.masterBox()).x, mid(ui.masterBox()).y);
@@ -2051,16 +2313,19 @@ int main() {
       const auto inside = [&](const tp::ui::Ui::Box& b) { return b.valid && b.min.x >= 0.0f && b.min.y >= 0.0f && b.max.x <= z.w + 0.5f && b.max.y <= z.h; };
       frame(ui, 2);
       const bool side = z.h < 480.0f;   // a phone on its side: no panel until it is asked for
+      const bool phone = z.w <= 1084.0f;   // ... and on a phone none at all while it plays
       check(inside(ui.midiBox()) && inside(ui.cueBox()) && inside(ui.editBox()), at + "the bar is inside the window");
-      if (!side) check(inside(ui.loopBox()) && inside(ui.syncBox()) && inside(ui.panelTab(1)), at + "and the panel");
-      if (!side) check(ui.loopBox().min.y >= ui.panelTab(1).max.y && ui.panelTab(1).min.y >= ui.mixBox(0, Mix::Crossfader).max.y, at + "below the mixer");
+      if (!side && !phone) check(inside(ui.loopBox()) && inside(ui.syncBox()) && inside(ui.panelTab(1)), at + "and the panel");
+      if (!side && !phone) check(ui.loopBox().min.y >= ui.panelTab(1).max.y && ui.panelTab(1).min.y >= ui.mixBox(0, Mix::Crossfader).max.y, at + "below the mixer");
+      if (phone) check(!ui.loopBox().valid && !ui.panelTab(1).valid, at + "no panel while it plays");
       int seenTracks = 0, seenScenes = 0;
       bool ok = true;
       for (int t = 0; t < z.tracks; t++) {
         if (!ui.cellBox(t, 0).valid) continue;
         seenTracks++;
         ok = ok && inside(ui.stopBox(t)) && ui.stopBox(t).max.y <= ui.mixBox(t, Mix::Volume).min.y;
-        for (Mix c : {Mix::Volume, Mix::Pan, Mix::Mute, Mix::Solo, Mix::Assign}) ok = ok && inside(ui.mixBox(t, c)) && ui.mixBox(t, c).max.x <= ui.cellBox(t, 0).max.x + 1.0f;
+        for (Mix c : {Mix::Volume, Mix::Pan, Mix::Mute, Mix::Solo, Mix::Assign})
+          if (!phone || c != Mix::Pan) ok = ok && inside(ui.mixBox(t, c)) && ui.mixBox(t, c).max.x <= ui.cellBox(t, 0).max.x + 1.0f;
       }
       for (int s = 0; s < z.scenes; s++) {
         if (!ui.cellBox(0, s).valid) continue;
@@ -2080,15 +2345,18 @@ int main() {
       }
       ui.showSet(true);
       frame(ui, 2);
-      if (side) {
-        check(!ui.saveBox().valid, at + "no panel until it is asked for");
+      if (side || phone) check(!ui.saveBox().valid, at + "no panel until it is asked for");
+      if (side || phone) {
         ui.showSet(false);
         ui.setEditing(true);
         frame(ui, 2);
-        check(inside(ui.loopBox()) && ui.cellBox(0, 0).valid && ui.stopBox(0).max.y <= ui.loopBox().min.y, at + "and then it takes the mixer's place");
-      } else {
-        check(inside(ui.saveBox()), at + "and SAVE");
+        const int shown = seenTracks < z.tracks ? seenTracks : 0;   // the page was turned above
+        check(inside(ui.loopBox()) && inside(ui.syncBox()) && inside(ui.panelTab(1)) && ui.cellBox(shown, 0).valid && ui.stopBox(shown).max.y <= ui.loopBox().min.y,
+              at + "and with EDIT it is under the grid");
+        ui.showSet(true);
+        frame(ui, 2);
       }
+      check(inside(ui.saveBox()), at + "and SAVE");
     }
     in.DisplaySize = was;
 
@@ -2996,6 +3264,8 @@ int main() {
     undo_tests::all(root);
     std::filesystem::remove_all(root, ec);
   }
+
+  phone_tests::all(host);
 
   tp::ui::shutdown();
 

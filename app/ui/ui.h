@@ -304,6 +304,7 @@ class Ui {
   // LAUNCH, OUT; then MASTER, SET, EDIT, CUE, MIDI on a desk and CUE, MIDI, EDIT on a phone (decisions 64, 66).
   const std::vector<Box>& barCells() const { return barCells_; }
   Box outBox() const { return outBox_; }         // the bar's OUT meter
+  Box errorBox() const { return errorBox_; }     // where error() is shown: the line of news, or a playing phone's bottom edge
   Box masterBox() const { return masterBox_; }   // MASTER: in the bar on a desk, else in the SET panel
   Box setBox() const { return setBox_; }         // the desk's SET
   void setMixPage(int page) { mixPage_ = page; }   // 0 MIX, 1 EQ, 2 and 3 FX, 4 STEMS
@@ -418,6 +419,17 @@ class Ui {
   // row). Cleared at the top of every band, so a track the set has not got answers with no box.
   int mixPage_ = 0;   // 0 volume, pan and M / S / side; 1 EQ and filter; 2 beat repeat; 3 delay and reverb; 4 stems
   void pressTab(int tab);
+  // The phone's layout (decision 68): a window no wider than the desk's bar. folded_: its cover, under 700. compact_: too
+  // low for the usual heights.
+  bool phone_ = false, folded_ = false, compact_ = false;
+  float gridHead() const;
+  float gridStop() const;
+  float gridRoom(int scenes) const;
+  float mixerHeight(float row, float buttons) const;
+  void phoneTabs(float left, float top, float width, float row, float buttons);
+  int cellHeld_ = 0;   // the phone's FILT or PAN the mouse drags: 1 + 2 * track, + 1 for PAN; 0 none
+  float cellDrag_ = 0.0f;
+  Box errorBox_;
   int fxPage_ = 2;    // the one of the two the FX tab opens
   // A finger beyond the first and what it came down on. A pad is held by it, a slider follows it, a repeat lasts as long.
   struct Finger {
@@ -427,6 +439,7 @@ class Ui {
     bool pad = false;
     bool slider = false;
     bool master = false;             // MASTER is dragged, not placed: a touch must not jump the output
+    bool relative = false;           // as is a phone's FILT and PAN
     float x0 = 0.0f, from = 0.0f;    // ... from where the finger came down, and the value then
     MixControl control = MixControl::Volume;
     double repeat = 0.0;
@@ -465,7 +478,7 @@ class Ui {
   void forgetStems();
   bool stemClipOn(int clip, int track) const;     // a stem clip that a pad of that track holds
   bool hasGroup(int clip, int id) const;
-  void stemsBand(float left, float top, float width, float height);
+  void stemsBand(float left, float top, float width, float height, float mixH, float row, float buttons);
   double stemPlace(int clip, session::MidiTarget target, int id) const;   // where its fader is, 0 .. 1
   void stemPut(int clip, session::MidiTarget target, int id, double place);
   // The group editor.
@@ -608,7 +621,7 @@ class Ui {
   Box cueBox_, cueOutBox_[3];
   // The window's parts, from the top (decision 48).
   void topBar(const ImVec2& origin, float width, float height, bool mapping);
-  void gridAndMixer(const ImVec2& origin, float width, float mixY, float mixRowH, float mixBtnH, float bandH, bool mixer);
+  void gridAndMixer(const ImVec2& origin, float width, float mixY, float mixRowH, float mixBtnH, float mixH, float bandH, bool mixer);
   void pageTab(int tab, const ImVec2& at, const ImVec2& size);
   void clipPanel(const ImVec2& at, float width, float cellH);
   void setPanel(const ImVec2& at, float width, float cellH, float bottom);

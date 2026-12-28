@@ -10,6 +10,10 @@ shot sends --grid 8 8 --playing --seconds 3 --sends
 shot midi --grid 8 8 --midi
 shot cue --grid 8 8 --cue
 shot set --grid 8 8 --set-panel
+shot edit-on --grid 8 8 --playing --seconds 3 --edit-on
+shot error --grid 8 8 --playing --seconds 3 --error
+shot long --grid 8 8 --playing --seconds 3 --queue --long
+shot short --grid 4 4 --playing --seconds 3
 shot edit --grid 8 8 --import $W --seconds 1.5
 shot unsaved --grid 8 8 --playing --seconds 3 --unsaved
 shot ask-open --grid 8 8 --playing --seconds 3 --ask-open
@@ -17,6 +21,10 @@ shot ask-quit --grid 8 8 --playing --seconds 3 --ask-quit
 shot ask-phone --grid 8 8 --playing --seconds 3 --ask-open --one-set
 shot ask-phone-saved --grid 8 8 --playing --seconds 3 --ask-open --one-set --saved
 shot stems --grid 8 8 --stems x.thunder
+# A phone on its side, and sizes between: phone layout up to 1060 of content.
+for z in "694 475" "800 380" "600 900" "1000 600" "1060 700"; do set -- $z
+  for s in "play --grid 8 8 --playing --seconds 3" "edit-on --grid 8 8 --edit-on" "eq --grid 8 8 --eq" "stems --grid 8 8 --stems x.thunder"; do
+    n=${s%% *}; $S --home $O/home --out $O/$1x$2-$n.ppm --size $1 $2 ${s#* } >/dev/null || echo "FAILED $1x$2-$n"; done; done
 shot queue --grid 8 8 --playing --seconds 3 --queue
 shot queue4 --playing --seconds 3 --queue
 shot miditags --grid 8 8 --midi --playing --seconds 3 --queue
