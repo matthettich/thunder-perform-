@@ -52,6 +52,14 @@ bool Perform::setSet(const session::Set& set, std::string* error) {
   clockReady_.store(false, std::memory_order_release);
   pads_->allPadsStopped();
   cue_.stop();
+  // A stopped engine never lets the old set's pads go, so they would take the new set's room: a fresh engine, at once, so
+  // that a set opened with the audio off is loaded too.
+  if (pads_ == &enginePads_ && enginePads_.ready()) {
+    const int at = wasRunning ? rate : enginePads_.sampleRate();
+    enginePads_.close();
+    std::string why;
+    if (!enginePads_.open(at, &why)) padError_ = why.empty() ? "the pad engine did not open" : why;
+  }
   launcher_.setSet(set);
   mixer_.load(set);   // the new set's fader positions: its file is the truth a swap brings in
   takeStemFaders(set, nullptr);
@@ -291,6 +299,7 @@ std::string Perform::deadClip(int clip) const {
   if (!c || c->audio.empty()) return std::string();
   const std::string path = session::resolveSetPath(mediaFolder_, c->audio);
   const bool failed = enginePads_.failed(clip, path);
+  if (failed && !enginePads_.noRoom(clip).empty() && !enginePads_.holds(clip, path)) return enginePads_.noRoom(clip);
   if (enginePads_.holds(clip, path)) return std::string();   // in the engine, whatever became of the file since
   FILE* f = std::fopen(path.c_str(), "rb");
   if (f) std::fclose(f);

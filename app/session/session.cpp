@@ -520,6 +520,7 @@ std::string toJson(const Set& set) {
       o.set("warp", std::move(marks));
     }
     if (!c.song.empty()) o.set("song", json::Value::of(c.song));
+    if (!c.songFrom.empty()) o.set("songFrom", json::Value::of(c.songFrom));
     if (!c.songKey.empty()) o.set("songKey", json::Value::of(c.songKey));
     if (!c.songNotes.empty()) {
       json::Value notes = json::Value::arrayOf();
@@ -720,6 +721,7 @@ bool fromJson(const std::string& text, Set* out, std::string* error) {
         c.rewarp();
       }
       c.song = textOr(o.find("song"), "");
+      c.songFrom = cutUtf8(textOr(o.find("songFrom"), ""), 4096);
       c.songKey = textOr(o.find("songKey"), "");
       if (const json::Value* notes = o.find("songNotes"); notes && notes->isArray()) {
         for (const json::Value& v : notes->array) {

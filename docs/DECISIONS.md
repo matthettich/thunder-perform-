@@ -1136,8 +1136,9 @@ there is no copy in this repository.
 - **The clip follows the song.** When the file is rendered again or imported again over the clip, its groups are the new
   ones: faders of ids that stay are kept, the others dropped, new ones at 0 dB. Tracks picked in this app are not replaced.
   Imported again before the last import has landed, the faders are those of the last one that was ready.
-- **The same song** is one with the same file name (or the name the app numbered `-2` to keep it beside another). A
-  different song on the pad takes no fader by its group's number.
+- **The same song** is the same picked file: its full path, on Android the content URI, kept with the clip as `songFrom`
+  in the set (older builds ignore it). A clip saved without it counts as another song, so a different song on the pad takes
+  no fader by its group's number. UNDO and REDO also count the same stored copy as the same song.
 - **CLEAR turns it off for that clip** (`stemsOff` in the set), through later renders and imports of the same song, until
   MAKE. Importing a different song turns it on again.
 - **UNDO (decision 67):** stems a song makes by itself are no step. The history's copies of the clip follow the song too,
@@ -1148,7 +1149,9 @@ there is no copy in this repository.
   the pad it started on. The news line says so.
 - **Memory:** a stem pad is 4 bytes a frame a layer, so eight groups and REST are about 4.5 times the plain clip (a 3
   minute song: about 310 MB against 69). A clip's plain sound comes before any clip's stems: a song whose layers do not
-  fit plays as one file and says so, and a plain clip imported later takes its room, unless that pad is playing or queued.
+  fit plays as one file and says so, and a plain clip imported later takes its room, unless that pad is playing or queued
+  or the audio is off (nothing is freed then). A clip that gave up its stems stays one file until the set is opened again.
+  Opening a set starts a fresh pad engine, so the last set's pads take none of its room.
 - **Reading the layers** is on a worker thread when stems land, one layer at a time. Opening a set and editing a stem clip
   still read them on the window's thread.
 - **The group editor** of such a song offers SONG'S STEMS (first, unless the clip has picked tracks) or PICK TRACKS. A song

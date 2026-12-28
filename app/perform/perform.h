@@ -129,6 +129,10 @@ class EnginePads final : public PadOutput, public PadRender {
   // Reads and packs `clip`'s stem layers for pad `pad` on a worker thread, so that the loadPads() after it only hands
   // them over. True when there is nothing (more) to wait for; call again until then.
   bool prepareLayers(int pad, const session::Clip& clip, const std::string& setFolder);
+  // Nobody wants what prepareLayers() is making or has made: it is let go.
+  void dropPrepared();
+  // Why loadPads() had no room for pad `pad`, and what to do about it; "" when that was not it.
+  std::string noRoom(int pad) const { return pad >= 0 && pad < kEnginePads ? noRoom_[pad] : std::string(); }
   // ---- stem clips (decision 61) ------------------------------------------------------------------------------------
   // A clip with layers is one layered pad (live.h). Its faders are kept here by clip and group id (0: REST), apart from
   // the set as the mixer's faders are, and are sent again whenever the pad is replaced.
@@ -202,6 +206,9 @@ class EnginePads final : public PadOutput, public PadRender {
   static std::unique_ptr<Layers> readPacked(const session::Clip& clip, const std::string& setFolder, std::string* error,
                                             const std::atomic<bool>* stop = nullptr);
   int takeLayers(int pad, std::unique_ptr<Layers> layers);   // THUNDER_LIVE_OK or the engine's refusal
+  int publish();   // thunder_live_pads_publish, and what it showed the audio side is noted
+  bool shown_[kEnginePads] = {};     // the pad's buffer is in a published snapshot: only a running audio side lets it go
+  std::string noRoom_[kEnginePads];
   void sendStems(int pad);
 
   HostCore& host_;
@@ -248,7 +255,7 @@ class EnginePads final : public PadOutput, public PadRender {
     std::atomic<bool> stop{false};
     std::atomic<bool> busy{false};
     // prepareLayers(): what its thread made, under `lock`; `ready` names it (with no layers when they could not be read).
-    std::string ready;
+    std::string ready, wanted;   // `wanted`: what is being made is still asked for
     std::unique_ptr<Layers> prepared;
     std::atomic<bool> preparing{false};
   };
@@ -320,6 +327,7 @@ class Perform final : private BlockSink {
   void setStemFader(int clip, int id, const session::StemFader& fader) { enginePads_.setStemFader(clip, id, fader); }
   // Before an edit that gives `clip` its stem layers, `next` being the clip as it will be: false while they are still
   // being read on the side (EnginePads::prepareLayers), so that the window goes on.
+  void dropPreparedStems() { enginePads_.dropPrepared(); }
   bool prepareStems(int clip, const session::Clip& next) {
     return pads_ != &enginePads_ || !enginePads_.ready() || enginePads_.prepareLayers(clip, next, mediaFolder_);
   }

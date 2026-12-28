@@ -377,6 +377,60 @@ void testPlainBeforeStems(tp::HostCore& host, const fs::path& root) {
     check(heard(ui, 0) && heard(ui, 1) && heard(ui, 2) && !layered(ui), "plain imports win over its stems: " + ui.perform().padError());
     ui.perform().stop();
   }
+  const auto why_dead = [](const tp::ui::Ui& ui, int scene) { return ui.perform().deadClip(ui.perform().set().clipAt(0, scene)); };
+  const std::string plain = (shows / "plain.tpset").string();
+  for (const char* name : {"red", "green", "blue"}) writeAll(from / (std::string(name) + ".thunder"), std::string("{long ") + name + "}");
+  {
+    tp::ui::Ui ui(host, set, shows.string());
+    ui.perform().anchorClock(48000, 120.0);
+    ui.setSongRenderer(engine());
+    frame(ui);
+    import(ui, 0, "red");
+    import(ui, 1, "green");
+    import(ui, 2, "blue");
+    check(ui.perform().saveSet(plain, &why), "saved three plain songs " + why);
+  }
+  for (const bool running : {true, false}) {
+    tp::ui::Ui ui(host, set, shows.string());
+    ui.perform().enginePads()->setPadBudget(budget);
+    check(ui.perform().play(&why), "playing " + why);
+    ui.setSongRenderer(engine());
+    check(ui.loadSet(alone, &why) && until(ui, [&] { return idle(ui); }) && layered(ui), "big, layered " + why);
+    if (!running) host.stop();
+    check(ui.loadSet(plain, &why) && until(ui, [&] { return idle(ui); }), "another set opened over it " + why);
+    frame(ui, 3);
+    check(heard(ui, 0) && heard(ui, 1) && heard(ui, 2),
+          std::string("has all the room, the audio ") + (running ? "running: " : "off: ") + ui.perform().padError());
+    ui.perform().stop();
+  }
+  {
+    // With the audio off nothing is freed, so no stems are taken off to make room: that would lose both.
+    tp::ui::Ui ui(host, set, shows.string());
+    ui.perform().enginePads()->setPadBudget(budget);
+    check(ui.perform().play(&why), "playing " + why);
+    ui.setSongRenderer(engine());
+    check(ui.loadSet(alone, &why) && until(ui, [&] { return idle(ui); }) && layered(ui), "big, layered " + why);
+    host.stop();
+    import(ui, 1, "one");
+    frame(ui, 3);
+    check(layered(ui) && heard(ui, 0) && why_dead(ui, 1) == "there is no room for it. Clear a pad, then import it again",
+          "audio off: big keeps its stems and the import says why it is silent: " + why_dead(ui, 1));
+    ui.perform().stop();
+  }
+  {
+    tp::ui::Ui ui(host, set, shows.string());
+    ui.perform().enginePads()->setPadBudget(budget);
+    check(ui.perform().play(&why), "playing " + why);
+    ui.setSongRenderer(engine());
+    check(ui.loadSet(alone, &why) && until(ui, [&] { return idle(ui); }) && layered(ui), "big, layered " + why);
+    ui.perform().press(0, 0);
+    check(until(ui, [&] { return ui.perform().playingClip(0) == ui.perform().set().clipAt(0, 0); }), "big plays");
+    import(ui, 1, "one");
+    frame(ui, 3);
+    check(layered(ui) && heard(ui, 0) && why_dead(ui, 1) == "there is no room for it. Stop big, then import it again",
+          "a playing song is not cut, and the import says what to stop: " + why_dead(ui, 1));
+    ui.perform().stop();
+  }
 }
 
 // Faders and CLEAR belong to a song: another song has neither, the same one keeps both.
@@ -426,6 +480,38 @@ void testFadersAndSongs(tp::HostCore& host, const fs::path& root) {
   check(at(ui, 0, 0)->stemsOff && at(ui, 0, 0)->stemGroups.empty(), "it keeps CLEAR");
   import("other.thunder");
   check(landed() && !at(ui, 0, 0)->stemsOff && ids(at(ui, 0, 0)) == "135", "another song has its own stems");
+
+  // The same song is the same picked file, whatever the set's copy is called.
+  import("tune.thunder");
+  check(landed(), "tune again");
+  ui.perform().setStemFader(index(), 1, {0.5, 0.0, 0.0});
+  writeAll(from / "tune-2.thunder", stemsong::project(stemsong::effects(1, 2, 2)));
+  import("tune-2.thunder");
+  check(landed() && level(1) == 1.0, "a file called tune-2 is another song");
+  fs::create_directories(from / "b", ec);
+  writeAll(from / "b" / "tune.thunder", stemsong::project(stemsong::effects(1, 2, 3)));
+  import("tune.thunder");
+  check(landed(), "tune once more");
+  ui.perform().setStemFader(index(), 1, {0.5, 0.0, 0.0});
+  import("b/tune.thunder");
+  check(landed() && level(1) == 1.0, "so is the same name in another folder");
+
+  // Edited and imported again, the copy is tune-2 or later: still the same song, for the import and for UNDO.
+  import("tune.thunder");
+  check(landed(), "tune, before the edit");
+  const std::string before = at(ui, 0, 0)->song;
+  ui.perform().setStemFader(index(), 1, {0.5, 0.0, 0.0});
+  writeAll(from / "tune.thunder", stemsong::project(stemsong::effects(1, 2, 3), R"(["Kit"])"));
+  import("tune.thunder");
+  check(landed() && at(ui, 0, 0)->song != before && level(1) == 0.5, "the edited file keeps the faders: " + at(ui, 0, 0)->song);
+  ui.perform().setStemFader(index(), 1, {0.75, 0.0, 0.0});
+  check(ui.undo() && until(ui, [&] { return idle(ui); }) && at(ui, 0, 0)->song == before && level(1) == 0.75,
+        "UNDO of that import leaves the fader where it was moved");
+
+  const std::string saved = (shows / "from.tpset").string(), picked = at(ui, 0, 0)->songFrom;
+  check(!picked.empty() && ui.perform().saveSet(saved, &why) && ui.loadSet(saved, &why) && until(ui, [&] { return idle(ui); }) &&
+            at(ui, 0, 0)->songFrom == picked,
+        "the set file keeps where the song was picked from " + why);
 }
 
 }  // namespace

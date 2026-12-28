@@ -156,7 +156,8 @@ class Ui {
   // The footer's IMPORT: `path` into the clip on the pad picked last (a pad press selects it). An empty pad
   // gets a new clip named after the file. The audio goes on playing. The reason is in error() on
   // failure. This is the same call the footer's button and Enter key make.
-  bool importSelected(const std::string& path, std::string* error = nullptr);
+  // `source`: what the shell knows the picked file by, where `path` is only a copy of it (Android).
+  bool importSelected(const std::string& path, std::string* error = nullptr, const std::string& source = std::string());
   // Every change a person makes to the open set goes through here: `change` works on a copy, which the performance
   // adopts while it plays (Perform::editSet). `what` starts the log line of a refusal, and it is what UNDO takes back.
   bool edit(const std::function<bool(session::Set*, std::string*)>& change, const char* what, std::string* error = nullptr) {
@@ -193,7 +194,7 @@ class Ui {
   void forgetAutosave();
   // A Thunder Plus song (importSelected sends a file here that is one): the pad's clip is a render of it, made in the
   // background and kept in the app's own folder. Until it is ready a new clip is silent, and one that had a sound keeps it.
-  bool importSong(const std::string& path, std::string* error = nullptr);
+  bool importSong(const std::string& path, std::string* error = nullptr, const std::string& source = std::string());
   // How far the render for clip `index` is, 0 .. 1; -1 when none is being made.
   double songProgress(int index) const;
   // Asks for a song clip's stems (decision 61): the groups go on the clip, and once its plain render is there the layers
@@ -259,7 +260,8 @@ class Ui {
   bool openSet(std::string* error = nullptr);
   // A dialog that cannot answer at once (the phone's is another activity) returns false with no error, and its shell
   // brings the answer here on a later frame: what browseImport() and openSet() do with a path. `error`: why there is none.
-  bool filePicked(FilePurpose purpose, const std::string& path, const std::string& why);
+  bool filePicked(FilePurpose purpose, const std::string& path, const std::string& why,
+                  const std::string& source = std::string());
   // The phone can end the app whenever it is out of sight: the set as it is, into a file of its own. In another folder
   // than the set's, its files are named in full.
   bool autosave(const std::string& path, std::string* error = nullptr) const;

@@ -15,6 +15,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <filesystem>
 #include <cstring>
 #include <cstdlib>
 #include <cctype>
@@ -727,8 +728,8 @@ bool Ui::apply(const std::function<bool(session::Set*, std::string*)>& change, c
   return true;
 }
 
-bool Ui::importSelected(const std::string& path, std::string* error) {
-  if (looksLikeSong(path)) return importSong(path, error);
+bool Ui::importSelected(const std::string& path, std::string* error, const std::string& source) {
+  if (looksLikeSong(path)) return importSong(path, error, source);
   const int track = selectedTrack_, scene = selectedScene_;
   const bool done = edit([&](session::Set* set, std::string* why) {
     if (track < 0 || scene < 0) { *why = "press a pad first; the import goes into the pad you pressed last"; return false; }
@@ -743,6 +744,7 @@ bool Ui::importSelected(const std::string& path, std::string* error) {
     clip.start = clip.end = 0;
     clip.warp.clear();
     clip.song.clear();
+    clip.songFrom.clear();
     clip.songKey.clear();
     clip.songNotes.clear();
     clip.clearStems();
@@ -802,21 +804,14 @@ void Ui::setSongRenderer(std::unique_ptr<SongRenderer> renderer) {
   askSongs();
 }
 
-namespace {
-// Whether the file picked is the song a clip has: its name, or the one keepSong() numbered "-2" to keep it beside another.
-bool sameSong(const std::string& stored, const std::string& picked) {
-  const auto name = [](const std::string& p) {
-    const std::string file = p.substr(p.find_last_of("/\\") + 1);
-    return file.substr(0, file.find_last_of('.'));
-  };
-  const std::string had = name(stored), now = name(picked);
-  if (stored.empty() || had.rfind(now, 0) != 0) return false;
-  const std::string more = had.substr(now.size());
-  return more.empty() || (more.size() > 1 && more[0] == '-' && more.find_first_not_of("0123456789", 1) == std::string::npos);
-}
-}  // namespace
-
-bool Ui::importSong(const std::string& path, std::string* error) {
+bool Ui::importSong(const std::string& path, std::string* error, const std::string& source) {
+  // Which song this is, whatever its copy in the set is called: what the shell knows it by, else the picked file in full.
+  std::string from = source;
+  if (from.empty()) {
+    std::error_code failed;
+    const std::filesystem::path all = std::filesystem::absolute(std::filesystem::path(path), failed);
+    from = failed ? path : all.lexically_normal().generic_string();
+  }
   const int track = selectedTrack_, scene = selectedScene_;
   SongJob job;
   job.import = true;
@@ -835,17 +830,18 @@ bool Ui::importSong(const std::string& path, std::string* error) {
       session::Clip* clip = set->clip(cell.clip);
       index = cell.clip;
       // A song put there a moment ago and not ready yet is not something to go back to.
-      const bool again = sameSong(clip->song, path);   // as what is on the pad now
+      const bool again = clip->songFrom == from;   // as what is on the pad now
       job.before = *clip;
       for (const SongJob& j : songJobs_)
         if (j.clip == index && j.import) job.before = j.before, job.fresh = j.fresh;
       clip->song = stored;
+      clip->songFrom = from;
       clip->songKey.clear();
       clip->songNotes.clear();
       // The same song again: the faders of the STEM groups that stay are kept (followStems), from the last one that was
       // ready, and CLEAR stays. Another song has neither: its group 2 is not this one's.
       const session::Clip& was = job.before;
-      const bool own = sameSong(was.song, path) && !was.stemGroups.empty() &&
+      const bool own = was.songFrom == from && !was.stemGroups.empty() &&
                        was.stemGroups.front().kind == session::StemGroup::Kind::Effect;
       clip->clearStems();
       if (own) std::copy(was.faders, was.faders + session::kStemIds, clip->faders);
@@ -858,6 +854,7 @@ bool Ui::importSong(const std::string& path, std::string* error) {
     clip.name = file.substr(0, file.find_last_of('.'));
     clip.color = kTrackColours[(size_t)track % (sizeof kTrackColours / sizeof kTrackColours[0])];
     clip.song = stored;
+    clip.songFrom = from;
     cell.kind = session::CellKind::Clip;
     cell.clip = index = perform_.freeClip(*set);
     if (index >= perform::kEnginePads) { *why = "the set is full: 256 clips"; return false; }
@@ -1082,6 +1079,10 @@ void Ui::askStems(int index) {
 }
 
 void Ui::takeSongs() {
+  // Layers read on the side for a job that is gone (CLEAR, another import) are not held on to.
+  bool stemsDue = false;
+  for (const SongJob& job : songJobs_) stemsDue = stemsDue || job.stems;
+  if (!stemsDue) perform_.dropPreparedStems();
   if (songJobs_.empty() || !songs_) return;
   for (size_t i = 0; i < songJobs_.size();) {
     SongJob& waiting = songJobs_[i];
@@ -1854,7 +1855,7 @@ bool Ui::openSet(std::string* error) {
   return true;
 }
 
-bool Ui::filePicked(FilePurpose purpose, const std::string& path, const std::string& why) {
+bool Ui::filePicked(FilePurpose purpose, const std::string& path, const std::string& why, const std::string& source) {
   if (!why.empty() || path.empty()) {
     if (why.empty()) return false;   // the person backed out
     errorSerial_++, error_ = why;
@@ -1862,7 +1863,7 @@ bool Ui::filePicked(FilePurpose purpose, const std::string& path, const std::str
     news_ = why;
     return false;
   }
-  if (purpose == FilePurpose::OpenAudio) return importSelected(path);
+  if (purpose == FilePurpose::OpenAudio) return importSelected(path, nullptr, source);
   if (purpose == FilePurpose::SaveSet) {   // a save dialog that could not answer at once
     if (!saveTo(path, nullptr)) return false;
     if (ask_ != Ask::None) answer(Answer::Save);

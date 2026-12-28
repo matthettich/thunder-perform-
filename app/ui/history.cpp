@@ -89,7 +89,9 @@ bool Ui::travel(std::deque<Step>& from, std::deque<Step>& to, const char* said) 
   };
   for (size_t i = 0; i < next.clips.size(); i++) {
     const int k = clipOf(ids[i]);
-    if (k < 0 || k >= (int)current.clips.size() || current.clips[(size_t)k].song != next.clips[i].song) continue;
+    if (k < 0 || k >= (int)current.clips.size()) continue;
+    const session::Clip &now = current.clips[(size_t)k], &then = next.clips[i];
+    if (now.song != then.song && (now.songFrom.empty() || now.songFrom != then.songFrom)) continue;
     for (int id = 0; id < session::kStemIds; id++)
       if (has(current.clips[(size_t)k], id) && has(next.clips[i], id)) next.clips[i].faders[id] = current.clips[(size_t)k].faders[id];
   }

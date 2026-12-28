@@ -146,6 +146,8 @@ bool EnginePads::open(int sampleRate, std::string* error) {
   for (std::string& key : padKey_) key.clear();
   for (auto& ids : layerIds_) ids.clear();
   for (std::string& why : stemNote_) why.clear();
+  for (std::string& why : noRoom_) why.clear();
+  std::memset(shown_, 0, sizeof shown_);
   for (int i = 0; i < kEnginePads; i++) {
     padScale_[i].store(1.0, std::memory_order_relaxed);
     padTried_[i] = 1.0;
@@ -309,6 +311,7 @@ bool EnginePads::prepareLayers(int pad, const session::Clip& clip, const std::st
   key += stems;
   if (hasAudio_[pad] && padKey_[pad] == key) return true;
   std::lock_guard<std::mutex> hold(workshop_->lock);
+  workshop_->wanted = key;
   if (workshop_->ready == key) return true;
   if (workshop_->preparing.load(std::memory_order_acquire)) return false;
   workshop_->ready.clear();
@@ -322,11 +325,27 @@ bool EnginePads::prepareLayers(int pad, const session::Clip& clip, const std::st
     } catch (const std::bad_alloc&) {
     }
     std::lock_guard<std::mutex> done(shop->lock);
-    shop->prepared = std::move(made);
-    shop->ready = key;
+    if (shop->wanted == key) {
+      shop->prepared = std::move(made);
+      shop->ready = key;
+    }
     shop->preparing.store(false, std::memory_order_release);
   }).detach();
   return false;
+}
+
+void EnginePads::dropPrepared() {
+  std::lock_guard<std::mutex> hold(workshop_->lock);
+  workshop_->wanted.clear();
+  workshop_->ready.clear();
+  workshop_->prepared.reset();
+}
+
+int EnginePads::publish() {
+  const int rc = thunder_live_pads_publish(live_);
+  if (rc == THUNDER_LIVE_OK)
+    for (int i = 0; i < kEnginePads; i++) shown_[i] = hasAudio_[i];
+  return rc;
 }
 
 int EnginePads::takeLayers(int pad, std::unique_ptr<Layers> layers) {
@@ -388,7 +407,7 @@ bool EnginePads::loadPads(const session::Set& set, const std::string& setFolder,
   loaded_ = 0;
   const auto drop = [this, L](int pad) {
     thunder_live_pad_set(L, pad, nullptr, nullptr, 0, 1.0);
-    hasAudio_[pad] = false;
+    hasAudio_[pad] = shown_[pad] = false;
     padKey_[pad].clear();
     layerIds_[pad].clear();
     stemNote_[pad].clear();
@@ -400,10 +419,28 @@ bool EnginePads::loadPads(const session::Set& set, const std::string& setFolder,
     padScale_[i].store(1.0, std::memory_order_release);   // as recorded, until stretchFor()'s are in
     padTried_[i] = clip.warped() ? 0.0 : 1.0;   // a warped clip is stretched even at its own tempo: its pitch wavers until then
     hasAudio_[i] = true;
+    shown_[i] = false;
     padPath_[i] = path;
     padKey_[i] = key;
   };
-  // The clip's one file as pad i. A stem pad in the way gives up its layers for its one file.
+  // What clip `j`'s pad is made from as the set has it now ("" when it cannot be read), and its file.
+  const auto keyOf = [&set, &setFolder](int j, std::string* file) {
+    const session::Clip& clip = set.clips[(size_t)j];
+    *file = session::resolveSetPath(setFolder, clip.audio);
+    std::string key = clip.audio.empty() ? std::string() : padKey(*file, clip);
+    if (!key.empty()) key += stemKeyOf(setFolder, clip);
+    return key;
+  };
+  // There is no room for clip i: what a person can do about it.
+  const auto full = [this, &set, &busy, clips](int i) {
+    std::string next = "Clear a pad, then import it again";
+    for (int j = 0; j < clips && j < kEnginePads; j++)
+      if (j != i && layered(j) && busy && busy(j)) next = "Stop " + set.clips[(size_t)j].name + ", then import it again";
+    return "there is no room for it. " + next;
+  };
+  const auto oneFile = [&set](int j) { return set.clips[(size_t)j].name + ": there is no room for its stems, so it plays as one file"; };
+  // The clip's one file as pad i. A stem pad in the way that the audio side has not been shown gives up its layers at
+  // once (one that it has been shown: makeRoom, below, before anything is loaded).
   std::function<bool(int, const std::string&, const std::string&, std::string*)> plain;
   plain = [&](int i, const std::string& path, const std::string& key, std::string* why) {
     const session::Clip& clip = set.clips[(size_t)i];
@@ -420,34 +457,27 @@ bool EnginePads::loadPads(const session::Set& set, const std::string& setFolder,
     };
     int rc = give();
     while (rc == THUNDER_LIVE_E_LIMIT) {
+      const auto spare = [&](int j) { return layered(j) && !shown_[j] && !(busy && busy(j)); };
       int other = -1;
-      if (layered(i) && !(busy && busy(i))) other = i;
       for (int j = kEnginePads - 1; other < 0 && j >= 0; j--)
-        if (layered(j) && !(busy && busy(j))) other = j;
+        if (j != i && spare(j)) other = j;
       if (other < 0) break;
-      // What the pad holds is this set's clip as it is (else its own turn in this load is still to come).
-      const session::Clip* was = other != i && other < clips ? &set.clips[(size_t)other] : nullptr;
-      std::string file, whole;
-      if (was && !was->audio.empty()) {
-        file = session::resolveSetPath(setFolder, was->audio);
-        whole = padKey(file, *was);
-        if (!whole.empty()) whole += stemKeyOf(setFolder, *was);
-      }
+      std::string file;
+      const std::string whole = other < clips ? keyOf(other, &file) : std::string();
       const bool kept = !whole.empty() && whole == padKey_[other];
       drop(other);
-      if (host_.running()) {   // the engine frees what it has seen go
-        thunder_live_pads_publish(L);
-        waitPadsAdopted();
-      }
       thunder_live_collect(L);
       if (kept) {
-        const std::string note = was->name + ": there is no room for its stems, so it plays as one file";
         std::string trouble;
-        if (plain(other, file, whole, &trouble)) stemNote_[other] = note;
+        if (plain(other, file, whole, &trouble)) stemNote_[other] = oneFile(other);
         else failedPath_[other] = file;
-        fail(note);
       }
       rc = give();
+    }
+    if (rc == THUNDER_LIVE_E_LIMIT) {
+      noRoom_[i] = full(i);
+      *why = clip.name + " cannot play: " + noRoom_[i];
+      return false;
     }
     if (rc != THUNDER_LIVE_OK) {
       *why = clip.audio + ": the engine refused the pad (" + std::to_string(rc) + ")";
@@ -457,6 +487,69 @@ bool EnginePads::loadPads(const session::Set& set, const std::string& setFolder,
     took(i, path, key);
     return true;
   };
+  // Room for the plain sounds that are coming, from stem pads the audio side holds: only while it runs, since nothing is
+  // freed otherwise, and only when that is enough. One snapshot goes out first, the old pads less those, with nothing
+  // of this load in it; they come back as one file once their layers are free.
+  const auto makeRoom = [&] {
+    if (!host_.running()) return;
+    // A clip's frames as a pad, and the bytes of its one file.
+    const auto frames = [&](int j, uint64_t* whole) {
+      const session::Clip& clip = set.clips[(size_t)j];
+      session::AudioFileInfo info;
+      std::string why;
+      if (clip.audio.empty() || !session::readAudioFileInfo(session::resolveSetPath(setFolder, clip.audio), &info, &why)) return *whole = 0;
+      const int64_t end = clip.end > 0 ? std::min<int64_t>(clip.end, info.frames) : info.frames;
+      const uint64_t n = (uint64_t)std::max<int64_t>(0, end - clip.start);
+      *whole = n * (info.channels > 1 ? 8u : 4u);
+      return n;
+    };
+    uint64_t need = 0;
+    std::string file;
+    for (int i = 0; i < clips && i < kEnginePads; i++) {
+      if (set.clips[(size_t)i].audio.empty() || !stemKeyOf(setFolder, set.clips[(size_t)i]).empty()) continue;
+      if (hasAudio_[i] && keyOf(i, &file) == padKey_[i]) continue;
+      uint64_t bytes = 0;
+      frames(i, &bytes);
+      need += bytes;
+    }
+    if (!need) return;
+    thunder_live_stats stats;
+    std::memset(&stats, 0, sizeof stats);
+    stats.size = (uint32_t)sizeof stats;
+    thunder_live_collect(L);
+    if (thunder_live_stats_get(L, &stats) != THUNDER_LIVE_OK) return;
+    uint64_t room = stats.pad_budget > stats.pad_bytes_held ? stats.pad_budget - stats.pad_bytes_held : 0;
+    std::vector<std::pair<int, bool>> give;   // the pad, and whether it stays on as one file
+    for (int j = std::min(clips, kEnginePads) - 1; j >= 0 && need > room; j--) {
+      if (!layered(j) || !shown_[j] || (busy && busy(j))) continue;
+      uint64_t bytes = 0;
+      const uint64_t held = frames(j, &bytes) * 4u * (uint64_t)layerIds_[j].size();
+      const std::string key = keyOf(j, &file);
+      const bool kept = !key.empty() && key == padKey_[j];
+      const uint64_t gain = kept ? (held > bytes ? held - bytes : 0) : held;
+      if (!gain) continue;
+      room += gain;
+      give.push_back({j, kept});
+    }
+    if (give.empty() || need > room) return;
+    for (const auto& g : give) drop(g.first);
+    publish();
+    // Two blocks as a rule; a voice's tail can hold on a little longer.
+    for (int i = 0; i < 20; i++) {
+      waitPadsAdopted();
+      thunder_live_collect(L);
+      if (thunder_live_stats_get(L, &stats) != THUNDER_LIVE_OK || !stats.pad_bytes_retired) break;
+    }
+    for (const auto& g : give) {
+      if (!g.second) continue;
+      std::string trouble;
+      const std::string key = keyOf(g.first, &file);
+      if (plain(g.first, file, key, &trouble)) stemNote_[g.first] = oneFile(g.first);
+      else failedPath_[g.first] = file;
+    }
+  };
+  for (int i = 0; i < clips && i < kEnginePads; i++) failedPath_[i].clear(), noRoom_[i].clear();
+  makeRoom();
   // Every clip that is one file first, then the stem clips: a clip's plain sound comes before any clip's stems.
   std::vector<int> order;
   for (const bool stemmed : {false, true})
@@ -464,12 +557,11 @@ bool EnginePads::loadPads(const session::Set& set, const std::string& setFolder,
       if (!stemKeyOf(setFolder, set.clips[(size_t)i]).empty() == stemmed) order.push_back(i);
   for (const int i : order) {
     const session::Clip& clip = set.clips[(size_t)i];
-    failedPath_[i].clear();
     if (clip.audio.empty()) {
       // No file (a clip typed by hand, or an import that never happened): its pad must not keep an older clip's audio.
       if (hasAudio_[i]) {
         thunder_live_pad_set(L, i, nullptr, nullptr, 0, 1.0);
-        hasAudio_[i] = false;
+        hasAudio_[i] = shown_[i] = false;
         padKey_[i].clear();
         layerIds_[i].clear();
         stemNote_[i].clear();
@@ -488,6 +580,7 @@ bool EnginePads::loadPads(const session::Set& set, const std::string& setFolder,
       continue;
     }
     stemNote_[i].clear();
+    std::string stemless;
     if (!stems.empty()) {   // one layered pad; when that cannot be, the plain clip below
       std::unique_ptr<Layers> made;
       {
@@ -506,8 +599,7 @@ bool EnginePads::loadPads(const session::Set& set, const std::string& setFolder,
         why = rc == THUNDER_LIVE_E_LIMIT ? std::string("there is no room for its stems")
                                          : "the engine refused its stems (" + std::to_string(rc) + ")";
       }
-      stemNote_[i] = clip.name + ": " + why + ", so it plays as one file";
-      fail(stemNote_[i]);
+      stemless = clip.name + ": " + why + ", so it plays as one file";
     }
     std::string why;
     if (!plain(i, path, key, &why)) {
@@ -517,6 +609,10 @@ bool EnginePads::loadPads(const session::Set& set, const std::string& setFolder,
       fail(why);
       continue;
     }
+    if (!stemless.empty()) {   // said only now that it does play
+      stemNote_[i] = stemless;
+      fail(stemless);
+    }
     loaded_++;
   }
   {
@@ -524,7 +620,7 @@ bool EnginePads::loadPads(const session::Set& set, const std::string& setFolder,
     if (!workshop_->preparing.load(std::memory_order_acquire)) workshop_->prepared.reset(), workshop_->ready.clear();
   }
   // One snapshot for the whole set: the audio side adopts it at the top of a quantum, so nothing half-loaded is heard.
-  const int rc = thunder_live_pads_publish(L);
+  const int rc = publish();
   if (rc != THUNDER_LIVE_OK) fail("the engine refused the pads snapshot (" + std::to_string(rc) + ")");
   return ok;
 }
@@ -623,7 +719,7 @@ bool EnginePads::takeStretched(const std::function<void(int)>& ready) {
       stretchNote_ = m.failed + ": no room for its stretched stems, so they follow the tempo by speed";
   }
   if (in.empty()) return more;
-  thunder_live_pads_publish(live_);
+  publish();
   // The scale goes with the samples. A clip launched between the two would start at the wrong speed; the resync that
   // `ready` asks for puts that right within a block or two.
   waitPadsAdopted();
