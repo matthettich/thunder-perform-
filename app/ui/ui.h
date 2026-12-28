@@ -304,6 +304,13 @@ class Ui {
   // LAUNCH, OUT; then MASTER, SET, EDIT, CUE, MIDI on a desk and CUE, MIDI, EDIT on a phone (decisions 64, 66).
   const std::vector<Box>& barCells() const { return barCells_; }
   Box outBox() const { return outBox_; }         // the bar's OUT meter
+  // Where error() is shown: the line of news, or, on a phone without that line, a strip over the track heads, which also
+  // says for a moment why a press did nothing. A tap or a few seconds take the strip away; error() stays.
+  Box errorBox() const { return errorBox_; }
+  // What the system keeps of the window's edges (a camera cutout, bars that stay), in pixels: nothing is drawn there.
+  void setInsets(float left, float top, float right, float bottom) {
+    inset_[0] = std::max(0.0f, left), inset_[1] = std::max(0.0f, top), inset_[2] = std::max(0.0f, right), inset_[3] = std::max(0.0f, bottom);
+  }
   Box masterBox() const { return masterBox_; }   // MASTER: in the bar on a desk, else in the SET panel
   Box setBox() const { return setBox_; }         // the desk's SET
   void setMixPage(int page) { mixPage_ = page; }   // 0 MIX, 1 EQ, 2 and 3 FX, 4 STEMS
@@ -397,7 +404,17 @@ class Ui {
   bool autosaved_ = false;   // the file there is this run's: only then may it be written over or removed
   FileLock autosaveLock_;
   std::string startNote_;    // what the start has to say, once the window is up
-  std::string keepAside(const std::string& file);   // renames what is not to be lost; the new name, "" when it cannot
+  // Renames what is not to be lost, its sidecar (that of `of`) with it; the new name, "" when it cannot.
+  std::string keepAside(const std::string& file, const std::string& of);
+  void gatherOthers();   // what instances beside this one left
+  void sayAtStart(const std::string& text);
+  // While what was restored has not run for a while, it keeps the name that stops the next start from trying it again.
+  void tickTrying();   // pump()'s
+  void settleTrying();
+  std::string autosaveBase_;   // the name that was asked for
+  bool trying_ = false, started_ = false;   // started_: start() has run
+  double settleAt_ = 0.0;
+  int settleFrames_ = 0;
   Box undoBox_[2], openBox_, askBox_[3], unsavedBox_;
   void askPanel(const ImVec2& at, float width, float height);
   void handleLine(const std::string& line);
@@ -418,6 +435,54 @@ class Ui {
   // row). Cleared at the top of every band, so a track the set has not got answers with no box.
   int mixPage_ = 0;   // 0 volume, pan and M / S / side; 1 EQ and filter; 2 beat repeat; 3 delay and reverb; 4 stems
   void pressTab(int tab);
+  // The phone's layout (decision 68): a window no wider than the desk's bar. folded_: its cover, under 700. compact_: too
+  // low for the usual heights.
+  bool phone_ = false, folded_ = false, compact_ = false;
+  float gridHead() const;
+  float gridStop() const;
+  float gridRoom(int scenes) const;
+  float mixerHeight(float row, float buttons) const;
+  void phoneTabs(float left, float top, float width, float row, float buttons);
+  float inset_[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+  ImVec2 safeMax_{0.0f, 0.0f};
+  unsigned errorSerial_ = 0, stripSerial_ = 0, stripGone_ = 0;   // which error_ is up, since when, and which was tapped away
+  double stripAt_ = 0.0, refusalAt_ = 0.0;
+  bool stripShown_ = false, wasEditing_ = false;
+  std::string refusal_;
+  void refuse(const std::string& why);   // note(), for a press that did nothing
+  void dismissStrip();
+  void turnScenes();
+  void turnTracks();
+  float midiHelpHeight(float width) const;
+  // The mouse's slider, followed so that it does not jump when its box does.
+  struct Held {
+    unsigned id = 0;
+    Box box;
+    bool relative = false;
+    float value = 0.0f, wrote = 0.0f;
+  };
+  Held held_;
+  bool heldSlider(bool vertical, float lo, float hi, float before, float* v, bool changed);
+  void heldWrote(float value);
+  bool heldInt(bool vertical, int lo, int hi, int before, int* v, bool changed);
+  // A phone's FILT or PAN in the hand (key 1 + 2 * track, + 1 for PAN; 0 none), and the last tap on one.
+  struct Turn {
+    int key = 0;
+    float x0 = 0.0f, y0 = 0.0f, from = 0.0f;
+    bool moved = false, stale = false;   // stale: its page went away under the hand
+  };
+  struct Tap {
+    int key = 0;
+    double at = 0.0;
+    float x = 0.0f, y = 0.0f;
+  };
+  Turn turn_;
+  Tap tap_;
+  void turnStart(Turn& t, int track, bool pan, float x, float y);
+  bool turnShown(const Turn& t) const;
+  void turnMove(Turn& t, float x);
+  void turnEnd(Turn& t);
+  Box errorBox_, headsBox_;
   int fxPage_ = 2;    // the one of the two the FX tab opens
   // A finger beyond the first and what it came down on. A pad is held by it, a slider follows it, a repeat lasts as long.
   struct Finger {
@@ -427,6 +492,11 @@ class Ui {
     bool pad = false;
     bool slider = false;
     bool master = false;             // MASTER is dragged, not placed: a touch must not jump the output
+    bool relative = false;           // a slider that moved under the finger: by how far it goes from here (x0, y0, from)
+    Box box;                         // the slider as it was when the finger last moved
+    float y0 = 0.0f, lx = 0.0f, ly = 0.0f;
+    Turn turn;                       // a phone's FILT or PAN
+    float wrote = 0.0f;              // what it last made the value
     float x0 = 0.0f, from = 0.0f;    // ... from where the finger came down, and the value then
     MixControl control = MixControl::Volume;
     double repeat = 0.0;
@@ -434,7 +504,9 @@ class Ui {
   Finger fingers_[10];
   int mousePad_ = -1, mouseClip_ = -1;   // the track and clip of the pad the first finger holds
   double mouseRepeat_[session::kMaxTracks] = {};   // what the first finger, or the mouse, holds
-  void slide(const Finger& f, float x, float y);
+  void slide(Finger& f, float x, float y);
+  float sliderValue(const Finger& f, float* lo, float* hi) const;
+  void sliderPut(const Finger& f, float value);
   double repeatAt(int track, float x, float y) const;   // the step of the repeat pad under a point (held to its edges)
   void applyRepeats();
   float stopY_ = 0.0f, stopH_ = 0.0f, sceneX_ = 0.0f, sceneW_ = 0.0f;   // the stop row and the scene column
@@ -465,7 +537,7 @@ class Ui {
   void forgetStems();
   bool stemClipOn(int clip, int track) const;     // a stem clip that a pad of that track holds
   bool hasGroup(int clip, int id) const;
-  void stemsBand(float left, float top, float width, float height);
+  void stemsBand(float left, float top, float width, float height, float mixH, float row, float buttons);
   double stemPlace(int clip, session::MidiTarget target, int id) const;   // where its fader is, 0 .. 1
   void stemPut(int clip, session::MidiTarget target, int id, double place);
   // The group editor.
@@ -608,7 +680,7 @@ class Ui {
   Box cueBox_, cueOutBox_[3];
   // The window's parts, from the top (decision 48).
   void topBar(const ImVec2& origin, float width, float height, bool mapping);
-  void gridAndMixer(const ImVec2& origin, float width, float mixY, float mixRowH, float mixBtnH, float bandH, bool mixer);
+  void gridAndMixer(const ImVec2& origin, float width, float mixY, float mixRowH, float mixBtnH, float mixH, float bandH, bool mixer);
   void pageTab(int tab, const ImVec2& at, const ImVec2& size);
   void clipPanel(const ImVec2& at, float width, float cellH);
   void setPanel(const ImVec2& at, float width, float cellH, float bottom);

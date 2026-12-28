@@ -20,6 +20,7 @@
 
 #include "host.h"
 #include "imgui.h"
+#include "imgui_internal.h"   // ClearActiveID: a double tap lets go of the fader it reset
 #include "demo.h"
 #include "clip.h"        // tp::looksLikeSong, keepSong, applySong: a Thunder Plus song as a clip
 #include "audiofile.h"   // importClipAudio, resolveSetPath: the footer's one call and its stored-file check
@@ -36,6 +37,8 @@ namespace {
 // The FX page's four steps, in beats, left to right and top to bottom.
 constexpr double kRepeatBeats[4] = {1.0, 0.5, 0.25, 0.125};
 constexpr const char* kRepeatNames[4] = {"1/4", "1/8", "1/16", "1/32"};
+
+constexpr const char* kMidiHelp = "MIX, EQ and FX still turn the page. SAVE keeps the map in the set.";
 
 Display gDisplay;
 float gUnits = 1.0f;   // display units per point: 1 on macOS (points), d on Windows/Android (pixels)
@@ -217,27 +220,29 @@ const char* quantizeShort(session::Quantize q) {
   return "OFF";
 }
 
+// How many bytes of `text`, whole letters, are no wider than `maxWidth`. ImGui stops measuring where the room ends, so a
+// very long name costs no more than what is shown of it.
+size_t fitting(const std::string& text, ImFont* font, float size, float maxWidth) {
+  const char* rest = text.c_str();
+  font->CalcTextSizeA(size, maxWidth + 0.01f, 0.0f, text.c_str(), text.c_str() + text.size(), &rest);
+  return (size_t)(rest - text.c_str());
+}
+
 // `text` cut to fit `maxWidth` in `font` at `size`, with an ellipsis when it did not fit.
 std::string fit(const std::string& text, ImFont* font, float size, float maxWidth) {
-  if (maxWidth <= 0.0f || font->CalcTextSizeA(size, FLT_MAX, 0.0f, text.c_str()).x <= maxWidth) return text;
-  std::string cut = text;
-  while (!cut.empty()) {
-    while (cut.size() > 1 && (cut.back() & 0xc0) == 0x80) cut.pop_back();   // a whole letter at a time
-    cut.pop_back();
-    const std::string tryIt = cut + "...";
-    if (font->CalcTextSizeA(size, FLT_MAX, 0.0f, tryIt.c_str()).x <= maxWidth) return tryIt;
-  }
-  return std::string();
+  if (maxWidth <= 0.0f || fitting(text, font, size, maxWidth) == text.size()) return text;
+  const float dots = font->CalcTextSizeA(size, FLT_MAX, 0.0f, "...").x;
+  if (dots > maxWidth) return std::string();
+  return text.substr(0, fitting(text, font, size, maxWidth - dots)) + "...";
 }
 
 // `text` as two lines of `maxW` at most, broken at a space when there is one: a strip is a few letters wide.
 void twoLines(const std::string& text, float size, float maxW, std::string out[2]) {
-  const auto fits = [&](const std::string& s) { return gBold->CalcTextSizeA(size, FLT_MAX, 0.0f, s.c_str()).x <= maxW; };
   out[0] = text;
   out[1].clear();
-  if (fits(text)) return;
-  size_t n = text.size();
-  while (n > 1 && !fits(text.substr(0, n))) n--;
+  size_t n = fitting(text, gBold, size, maxW);
+  if (n == text.size()) return;
+  if (n < 1) n = 1;
   const size_t space = text.rfind(' ', n);
   if (space != std::string::npos && space > 0) n = space;
   while (n > 1 && (text[n] & 0xc0) == 0x80) n--;   // not inside a letter
@@ -400,6 +405,42 @@ void drawColumn(ImDrawList* dl, float at, const char* label) {
   dl->AddRectFilled(ImVec2(a.x + S(1), y - cap * 0.5f), ImVec2(b.x - S(1), y + cap * 0.5f), ImGui::IsItemActive() ? kPink : fade(kInk));
 }
 
+bool same(const Ui::Box& a, const Ui::Box& b) { return a.min.x == b.min.x && a.min.y == b.min.y && a.max.x == b.max.x && a.max.y == b.max.y; }
+
+std::string filterText(int f) {
+  if (f == 0) return "OFF";
+  return (f < 0 ? "LP " : "HP ") + std::to_string(std::abs(f) / 10);
+}
+
+std::string panText(int pan) {
+  const int side = std::min(100, std::max(-100, (int)std::lround((double)(pan - 128) * 100.0 / 128.0)));
+  if (side == 0) return "C";
+  return (side < 0 ? "L" : "R") + std::to_string(std::abs(side));
+}
+
+// The points a finger or the mouse crosses to take a phone's FILT or PAN from one end to the other.
+constexpr float kDragAcross = 160.0f;
+
+// The last widget as a short fader, its name over its value: a phone's sends.
+void drawStacked(ImDrawList* dl, float at, const char* label, const char* value) {
+  const ImVec2 a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax();
+  const float cap = S(6), x = a.x + cap * 0.5f + S(2) + (b.x - a.x - cap - S(4)) * std::min(1.0f, std::max(0.0f, at));
+  dl->AddRectFilled(a, b, fade(kPanel));
+  dl->AddRectFilled(a, ImVec2(x, b.y), fade(kPanel2));
+  dl->AddRect(a, b, fade(kInk), 0.0f, 0, S(1));
+  dl->AddRectFilled(ImVec2(x - cap * 0.5f, a.y + S(1)), ImVec2(x + cap * 0.5f, b.y - S(1)), ImGui::IsItemActive() ? kPink : fade(kInk));
+  const float size = tiny() * 0.9f, top = a.y + (b.y - a.y - 2.0f * size - S(2)) * 0.5f;
+  const std::string name = fit(label, gFont, size, b.x - a.x - S(4));
+  for (int i = 0; i < 2; i++) {
+    ImFont* font = i ? gBold : gFont;
+    const char* text = i ? value : name.c_str();
+    const float w = font->CalcTextSizeA(size, FLT_MAX, 0.0f, text).x, y = top + (float)i * (size + S(2));
+    const float tx = (a.x + b.x - w) * 0.5f;
+    dl->AddRectFilled(ImVec2(tx - S(1), y), ImVec2(tx + w + S(1), y + size), fade(tx + w * 0.5f < x ? kPanel2 : kPanel));   // the cap goes under
+    dl->AddText(font, size, ImVec2(tx, y), fade(i ? kInk : kMuted), text);
+  }
+}
+
 }  // namespace
 
 void init(const Display& display) {
@@ -410,6 +451,7 @@ void init(const Display& display) {
   IMGUI_CHECKVERSION();
   ImGui::CreateContext();
   ImGuiIO& io = ImGui::GetIO();
+  io.MouseDoubleClickMaxDist = S(16);   // two taps of a finger are not on one point: every fader's reset
   io.IniFilename = nullptr;   // no imgui.ini: the app has one fixed layout and leaves no files behind
   io.LogFilename = nullptr;
   io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
@@ -454,6 +496,12 @@ Ui::Ui(HostCore& host, session::Set set, std::string setFolder)
   note(perform_.playing() ? "grid: running" : "grid: press a pad or PLAY");
 }
 
+void Ui::refuse(const std::string& why) {
+  note(why);
+  refusal_ = why;
+  refusalAt_ = ImGui::GetCurrentContext() ? ImGui::GetTime() : 0.0;
+}
+
 void Ui::note(const std::string& text) {
   log_.push_back(text.size() > 160 ? text.substr(0, 157) + "..." : text);
   if (log_.size() > 8) log_.erase(log_.begin(), log_.begin() + (long)(log_.size() - 8));
@@ -463,7 +511,7 @@ bool Ui::loadSet(const std::string& path, std::string* error) {
   std::string why;
   letGoMidi();
   if (!perform_.loadSet(path, &why)) {
-    error_ = why.empty() ? "the set did not load" : why;
+    errorSerial_++, error_ = why.empty() ? "the set did not load" : why;
     note("set: " + error_);
     if (error) *error = error_;
     return false;
@@ -497,7 +545,7 @@ bool Ui::loadSet(const std::string& path, std::string* error) {
 
 bool Ui::apply(const std::function<bool(session::Set*, std::string*)>& change, const char* what, Change kind, std::string* error) {
   auto fail = [&](const std::string& why) {
-    error_ = why;
+    errorSerial_++, error_ = why;
     note(std::string(what) + ": " + why);
     if (error) *error = why;
     return false;
@@ -960,7 +1008,7 @@ void Ui::takeSongs() {
           undo_.pop_back();
           steps_--;
         }
-        error_ = "'" + name + "': " + why;
+        errorSerial_++, error_ = "'" + name + "': " + why;
         // What it goes back to may be a song that was not ready either.
         if (!job.fresh && job.before.fromSong()) askSong(job.clip, SongJob());
       }
@@ -1410,7 +1458,7 @@ void Ui::setFileChooser(FileChooser chooser, void* user) {
 
 bool Ui::browseImport(std::string* error) {
   auto fail = [&](const std::string& why) {
-    error_ = why;
+    errorSerial_++, error_ = why;
     note("import: " + why);
     if (error) *error = why;
     return false;
@@ -1435,7 +1483,7 @@ bool Ui::browseImport(std::string* error) {
 
 bool Ui::openSet(std::string* error) {
   auto fail = [&](const std::string& why) {
-    error_ = why;
+    errorSerial_++, error_ = why;
     note("set: " + why);
     if (error) *error = why;
     return false;
@@ -1466,7 +1514,7 @@ bool Ui::openSet(std::string* error) {
 bool Ui::filePicked(FilePurpose purpose, const std::string& path, const std::string& why) {
   if (!why.empty() || path.empty()) {
     if (why.empty()) return false;   // the person backed out
-    error_ = why;
+    errorSerial_++, error_ = why;
     note((purpose == FilePurpose::OpenAudio ? "import: " : "set: ") + why);
     return false;
   }
@@ -1519,7 +1567,7 @@ bool Ui::restore(const std::string& autosaved, const std::string& path, std::str
 }
 
 bool Ui::failSet(const std::string& why, std::string* error) {
-  error_ = why;
+  errorSerial_++, error_ = why;
   note("set: " + why);
   if (error) *error = why;
   return false;
@@ -1621,7 +1669,7 @@ void Ui::handleLine(const std::string& line) {
   note(line);
   if (t == "error") {
     const std::string message = jsonString(line, "message");
-    error_ = message.empty() ? line : message;
+    errorSerial_++, error_ = message.empty() ? line : message;
   }
 }
 
@@ -1632,9 +1680,10 @@ std::string Ui::send(const std::string& command) {
 }
 
 void Ui::start() {
+  started_ = true;
   std::string why;
   if (!perform_.play(&why)) {
-    error_ = why.empty() ? "the audio did not start" : why;
+    errorSerial_++, error_ = why.empty() ? "the audio did not start" : why;
     note("audio: " + error_);
     return;
   }
@@ -1735,7 +1784,7 @@ void Ui::stopAll() {
   for (int t = 0; t < perform_.set().trackCount(); t++) {
     // (coming first: a launch that lands between the two looks is published as playing before it leaves the queue)
     if (perform_.queuedClip(t) < 0 && perform_.playingClip(t) < 0) continue;
-    if (perform_.stopTrack(t) < 0) return note("STOP ALL: the stop was refused");   // a full queue refuses the rest too
+    if (perform_.stopTrack(t) < 0) return refuse("STOP ALL: the stop was refused");   // a full queue refuses the rest too
   }
 }
 
@@ -1831,8 +1880,9 @@ void Ui::pump() {
   takeSongs();
   noteStems();
   if (const std::string why = perform_.takeStretchNote(); !why.empty()) note("pad: " + why);
+  tickTrying();
   if (!startNote_.empty()) {   // said here: what was opened after the start must not have covered it
-    error_ = std::exchange(startNote_, std::string());
+    errorSerial_++, error_ = std::exchange(startNote_, std::string());
     note("set: " + error_);
   }
   if (autosaveEvery_ > 0.0 && !quitting_ && now - autosavedAt_ >= autosaveEvery_) {
@@ -1855,18 +1905,24 @@ void Ui::frame() {
   if (const std::string why = perform_.takeCueError(); !why.empty()) note("cue: " + why);
 
   ImGuiIO& io = ImGui::GetIO();
-  ImGui::SetNextWindowPos(ImVec2(0, 0));
-  ImGui::SetNextWindowSize(io.DisplaySize);
+  // The window is what the system leaves free (setInsets); the shell's clear colour is the same paper around it.
+  const float left = std::min(inset_[0], io.DisplaySize.x * 0.25f), top = std::min(inset_[1], io.DisplaySize.y * 0.25f);
+  const ImVec2 safe(io.DisplaySize.x - left - std::min(inset_[2], io.DisplaySize.x * 0.25f), io.DisplaySize.y - top - std::min(inset_[3], io.DisplaySize.y * 0.25f));
+  safeMax_ = ImVec2(left + safe.x, top + safe.y);
+  ImGui::SetNextWindowPos(ImVec2(left, top));
+  ImGui::SetNextWindowSize(safe);
   ImGui::Begin("##thunder", nullptr,
                ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings |
                    ImGuiWindowFlags_NoBringToFrontOnFocus | ImGuiWindowFlags_NoScrollbar |
                    ImGuiWindowFlags_NoScrollWithMouse);
 
   // What is not drawn this frame cannot be pressed.
+  errorBox_ = Box();
+  stripShown_ = false;
   barCells_.clear();
   padMarks_.clear();
   editBox_ = outBox_ = masterBox_ = setBox_ = Box();
-  stopAllBox_ = trackPageBox_ = scenePageBox_ = Box();
+  stopAllBox_ = trackPageBox_ = scenePageBox_ = headsBox_ = Box();
 
   // The group editor takes the whole window.
   groupsBox_ = Box();
@@ -1906,31 +1962,65 @@ void Ui::frame() {
   const bool wide = width > S(700), desk = width > S(1060);
   // Less height, or more scenes, than there is comfortable room for: everything but the grid gives some up.
   const bool low = room.y < S(640) || (room.y < S(820) && perform_.set().sceneCount() > 6);
+  // A window no wider than the desk's bar has the phone's layout (decision 68): the panel is there only when it is asked for,
+  // and the room is the grid's and the mixer's. Under 700 it is the Fold's cover.
+  phone_ = !desk;
+  folded_ = !wide;
+  compact_ = false;
   // A phone on its side has room for the grid and one thing more: the mixer, or the panel while it is being used.
   const bool asking = ask_ != Ask::None;
   const bool tight = room.y < S(480), asked = editing_ || cueing_ || mapping || asking || (desk && setPanel_);   // the desk has SET in its bar
   const bool stemsPage = mixPage_ == 4 && !editing_, stemsBig = stemsPage && !cueing_ && !mapping && !asking && !(desk && setPanel_);
-  const bool showPanel = (!tight || asked) && !stemsBig, showMixer = !tight || !asked;
+  const bool showPanel = phone_ ? asked : (!tight || asked) && !stemsBig;
+  bool showMixer = !tight || !asked;
   const float gap = S(4);
   const float barH = desk ? S(46) : wide ? S(44) : 2.0f * S(44) + gap;
   const float newsH = S(20);
   const float cellRowH = low ? S(38) : S(44);
-  const float panelH = S(24) + S(6) + (wide ? (low ? S(100) : S(118)) : 3.0f * (cellRowH + gap));
-  const float mixRowH = S(low ? 26 : 32), mixBtnH = S(low ? 24 : 28);
-  const float mixH = 2.0f * (mixRowH + gap) + mixBtnH + S(8) + mixRowH;
-  const float newsY = bottom - newsH, panelY = newsY - S(4) - (showPanel ? panelH : 0.0f);
+  float panelH = S(24) + S(6) + (wide ? (low ? S(100) : S(118)) : 3.0f * (cellRowH + gap));
+  // A phone's CUE panel is only as high as what is in it, so the grid keeps its scenes; its MIDI panel is as high as it needs
+  // to be. Neither has the line of news under it.
+  const bool bare = phone_ && !asking && (mapping || cueing_);
+  if (bare && cueing_ && !mapping) panelH = S(24) + S(6) + (wide ? S(34) : 2.0f * S(34) + gap) + gap + S(15);
+  if (bare && mapping && !wide) panelH = S(24) + S(6) + 2.0f * (tiny() / 0.74f + S(6)) + 2.0f * S(40) + midiHelpHeight(width) + S(2);
+  float mixRowH = S(low ? 26 : 32), mixBtnH = S(low ? 24 : 28);
+  float mixH = 2.0f * (mixRowH + gap) + mixBtnH + S(8) + mixRowH;
+  const float newsY = bare ? bottom + S(4) : bottom - newsH, panelY = newsY - S(4) - (showPanel ? panelH : 0.0f);
+  const float mixEnd = !phone_ || showPanel ? panelY - S(10) : bottom - S(1);   // playing, a phone has no line of news
+  const float gridTop = origin.y + barH + S(phone_ ? 8 : 10);
+  if (phone_) {
+    // Faders and crossfader 44, the rest 36 to 40; a window too low for one pad of 40 above them gives some up.
+    const float waveH = mixH;   // EDIT's wave is no fader: it keeps its height and the grid its scenes
+    const auto size = [&] {
+      mixRowH = S(compact_ ? 36 : 44);
+      mixBtnH = S(compact_ ? 32 : folded_ ? 40 : 36);
+      mixH = editing_ ? waveH : mixerHeight(mixRowH, mixBtnH);
+      // With EDIT on the wave gives up a little where that keeps three scenes above it.
+      if (const float missing = gridTop + gridRoom(3) + mixH - mixEnd; editing_ && missing > 0.0f && missing <= S(20)) mixH -= missing;
+    };
+    const auto fits = [&] { return gridTop + gridRoom(1) + mixH <= mixEnd; };
+    size();
+    if (showMixer && !fits()) {
+      compact_ = true;
+      size();
+      if (asked && !fits()) showMixer = false;
+    }
+  }
   float bandH = mixH;
   if (stemsPage && showMixer) {
     // The STEMS page's faders stand up: it takes the panel's room as well, or what the grid can spare.
-    const float most = newsY - S(4) - (showPanel ? panelH : 0.0f) - S(10) - (origin.y + barH + S(10) + S(22) + S(4) + S(34) + S(4) + S(26) + S(8));
+    // (a phone's grid keeps three scenes while the window has them to spare)
+    const float three = mixEnd - (gridTop + gridRoom(std::min(3, perform_.set().sceneCount())));
+    const float most = phone_ ? (three >= mixH ? three : mixEnd - (gridTop + gridRoom(1)))
+                              : newsY - S(4) - (showPanel ? panelH : 0.0f) - S(10) - (origin.y + barH + S(10) + S(22) + S(4) + S(34) + S(4) + S(26) + S(8));
     const float want = !stemsBig ? std::max(mixH, S(230)) : tight ? most : mixH + panelH;
     bandH = std::max(mixH, std::min(want, most));
   }
-  const float mixY = panelY - S(10) - (showMixer ? bandH : 0.0f);
+  const float mixY = mixEnd - (showMixer ? bandH : 0.0f);
 
   topBar(origin, width, barH, mapping);
   ImGui::BeginDisabled(mapping);
-  gridAndMixer(ImVec2(origin.x, origin.y + barH + S(10)), width, mixY, mixRowH, mixBtnH, bandH, showMixer);
+  gridAndMixer(ImVec2(origin.x, gridTop), width, mixY, mixRowH, mixBtnH, mixH, bandH, showMixer);
   ImGui::EndDisabled();
   ImGui::PopStyleVar();   // DisabledAlpha
   ImDrawList* dl = ImGui::GetWindowDrawList();
@@ -1968,7 +2058,13 @@ void Ui::frame() {
     const bool mark = aboutSet && checkUnsaved(true), tabs = asking || (!mapping && !cueing_);
     if (aboutSet) title = "SET  ·  " + set.name;
     else if (mapping) title = "MIDI";
-    else if (cueing_) title = "CUE";
+    else if (cueing_) {
+      title = "CUE";
+      if (phone_) {   // the panel has no line for it
+        const session::Clip* heard = set.clip(perform_.cuedClip());
+        title += heard ? "  ·  IN THE HEADPHONES  ·  " + heard->name : std::string("  ·  PRESS A PAD TO HEAR IT");
+      }
+    }
     else if (!picked) title = "CLIP";
     else {
       title = set.tracks[(size_t)selectedTrack_].name + " / " + set.scenes[(size_t)selectedScene_].name + "  ·  " +
@@ -2036,9 +2132,14 @@ void Ui::frame() {
 
   controlMenu();   // after the panel: MASTER is in it on a phone, and has a box only once it is drawn
 
-  // ---- the news: what went wrong, or what happened last, and what the audio runs at
-  {
-    const float size = tiny();
+  // ---- the news: what went wrong, or what happened last, and what the audio runs at. A phone that is playing, cueing or
+  // mapping has no such line: an error, or why a press did nothing, then lies over the track heads for a while.
+  const float size = tiny();
+  if (errorSerial_ != stripSerial_) {
+    stripSerial_ = errorSerial_;
+    stripAt_ = ImGui::GetTime();
+  }
+  if (!phone_ || (showPanel && !bare)) {
     char audio[48] = "AUDIO OFF";
     if (host_.running()) std::snprintf(audio, sizeof audio, "%g kHz / %d", host_.sampleRate() / 1000.0, host_.blockFrames());
     const float audioW = gFont->CalcTextSizeA(size, FLT_MAX, 0.0f, audio).x;
@@ -2046,11 +2147,38 @@ void Ui::frame() {
     dl->AddText(gFont, size, ImVec2(origin.x + width - audioW, y), kMuted, audio);
     float x = origin.x;
     if (!error_.empty()) {
+      errorBox_ = rectOf(ImVec2(x, y), ImVec2(origin.x + width - audioW - S(16), y + size));
       dl->AddRectFilled(ImVec2(x, y), ImVec2(x + size, y + size), kPink);
       x += size + S(6);
     }
     const std::string line = !error_.empty() ? error_ : lastNews();
     dl->AddText(gFont, size, ImVec2(x, y), error_.empty() ? kMuted : kInk, fit(line, gFont, size, width - audioW - S(16) - (x - origin.x)).c_str());
+  } else {
+    const double now = ImGui::GetTime();
+    const bool wrong = !error_.empty() && stripGone_ != stripSerial_ && now - stripAt_ < 8.0;
+    const bool refused = !refusal_.empty() && now - refusalAt_ < 3.0;
+    // Over the heads, which take no press: never over a pad, a fader or the page buttons. Pink for an error, ink for why a
+    // press did nothing.
+    if ((wrong || refused) && headsBox_.valid) {
+      errorBox_ = headsBox_;
+      stripShown_ = true;
+      const bool why = refused && (!wrong || refusalAt_ >= stripAt_);
+      ImDrawList* over = ImGui::GetForegroundDrawList();
+      over->AddRectFilled(errorBox_.min, errorBox_.max, why ? kInk : kPink);
+      const float body = gFont->FontSize * io.FontGlobalScale, high = errorBox_.max.y - errorBox_.min.y, inW = errorBox_.max.x - errorBox_.min.x - S(12);
+      const std::string& say = why ? refusal_ : error_;
+      std::string lines[2];
+      if (high >= 2.0f * body)
+        twoLines(say, body, inW, lines);
+      else
+        lines[0] = fit(say, gBold, body, inW);
+      float y = errorBox_.min.y + (high - (lines[1].empty() ? body : 2.0f * body)) * 0.5f;
+      for (const std::string& line : lines) {
+        if (!line.empty()) over->AddText(gBold, body, ImVec2(errorBox_.min.x + S(6), y), why ? kInverse : kInk, line.c_str());
+        y += body;
+      }
+      if (ImGui::IsMouseClicked(0) && errorBox_.contains(io.MousePos)) dismissStrip();
+    }
   }
 
   ImGui::End();
@@ -2235,6 +2363,11 @@ void Ui::topBar(const ImVec2& origin, float width, float height, bool mapping) {
   if (!desk) editCell();
 }
 
+void Ui::dismissStrip() {
+  stripGone_ = stripSerial_;
+  refusal_.clear();
+}
+
 void Ui::toggleEdit() {
   editing_ = !editing_;
   if (editing_) setCueing(false);
@@ -2261,6 +2394,106 @@ void Ui::masterCell(const ImVec2& at, const ImVec2& size) {
 }
 
 // ---- the grid: a scene button per row, a pad per track, a stop button under each track; then the mixer on its columns
+// A fader that moves or changes size under the hand that holds it (EDIT, CUE, MIDI or a question opening, a fold) must not
+// jump to where the hand now is on it: from then on it goes by how far the hand moves, from where its value was.
+// Called right after the slider; true when `*v` is to be taken. `before` is the value before the slider saw the hand.
+bool Ui::heldSlider(bool vertical, float lo, float hi, float before, float* v, bool changed) {
+  const ImGuiID id = ImGui::GetItemID();
+  if (!ImGui::IsItemActive()) {
+    if (held_.id == id) held_.id = 0;
+    return changed;
+  }
+  const Box box = rectOf(ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
+  if (held_.id != id || ImGui::IsItemActivated()) {
+    held_ = {id, box, false, before};
+    return changed;
+  }
+  if (!held_.relative) {
+    if (same(box, held_.box)) return changed;
+    held_.relative = true;
+    held_.value = before;
+  } else if (before != held_.wrote) {   // something else moved it (a controller): on from there
+    held_.value = before;
+  }
+  const ImVec2 by = ImGui::GetIO().MouseDelta;
+  const float along = vertical ? -by.y : by.x;
+  const float extent = std::max(1.0f, (vertical ? box.max.y - box.min.y : box.max.x - box.min.x) - ImGui::GetStyle().GrabMinSize - 4.0f);
+  *v = before;
+  if (along == 0.0f) return false;
+  held_.value = std::min(hi, std::max(lo, held_.value + along * (hi - lo) / extent));
+  *v = held_.value;
+  return true;
+}
+
+// The held fader's value as the hand's last frame left it (with the caller's notches).
+void Ui::heldWrote(float value) {
+  if (held_.id == ImGui::GetItemID()) held_.wrote = value;
+}
+
+bool Ui::heldInt(bool vertical, int lo, int hi, int before, int* v, bool changed) {
+  float to = (float)*v;
+  if (!heldSlider(vertical, (float)lo, (float)hi, (float)before, &to, changed)) return false;
+  *v = (int)std::lround(to);
+  return true;
+}
+
+// A phone's FILT and PAN, by the mouse or a finger: nothing until the hand has gone S(6), then from where the value was.
+void Ui::turnStart(Turn& t, int track, bool pan, float x, float y) {
+  t.key = 1 + 2 * track + (pan ? 1 : 0);
+  t.x0 = x;
+  t.y0 = y;
+  t.from = (float)(pan ? perform_.mixer().pan(track) : perform_.mixer().filter(track));
+  t.moved = t.stale = false;
+}
+
+// Whether the FILT or PAN in the hand is on the screen.
+bool Ui::turnShown(const Turn& t) const { return mixBox((t.key - 1) / 2, (t.key - 1) % 2 ? MixControl::Pan : MixControl::Filter).valid; }
+
+void Ui::turnMove(Turn& t, float x) {
+  if (!turnShown(t)) {   // its page is away: nothing, and from here when it is back
+    t.stale = true;
+    return;
+  }
+  if (t.stale) {
+    const int at = (t.key - 1) / 2;
+    t.from = (float)((t.key - 1) % 2 ? perform_.mixer().pan(at) : perform_.mixer().filter(at));
+    t.x0 = x;
+    t.stale = t.moved = false;
+  }
+  const float dead = S(6), gone = x - t.x0;
+  if (!t.moved && std::fabs(gone) <= dead) return;
+  t.moved = true;
+  const int track = (t.key - 1) / 2;
+  const bool pan = (t.key - 1) % 2 != 0;
+  const float past = std::fabs(gone) <= dead ? 0.0f : gone - (gone > 0.0f ? dead : -dead);
+  const int v = (int)std::lround(std::min(pan ? 255.0f : 1000.0f, std::max(pan ? 0.0f : -1000.0f, t.from + past * (pan ? 255.0f : 2000.0f) / S(kDragAcross))));
+  // A notch at the middle.
+  if (pan) perform_.mixer().setPan(track, std::abs(v - session::MixerState::kCentrePan) <= 6 ? session::MixerState::kCentrePan : v);
+  else perform_.mixer().setFilter(track, std::abs(v) < 60 ? 0 : v);
+}
+
+// Let go. Two taps (never two flicks) put it in the middle.
+void Ui::turnEnd(Turn& t) {
+  const int key = t.key;
+  if (!key) return;
+  const bool unseen = t.stale || !turnShown(t);
+  t.key = 0;
+  if (unseen || t.moved) {
+    tap_.key = 0;
+    return;
+  }
+  const double now = ImGui::GetTime();
+  const float far = std::max(std::fabs(t.x0 - tap_.x), std::fabs(t.y0 - tap_.y));
+  if (tap_.key == key && now - tap_.at < 0.35 && far <= S(16)) {
+    const int track = (key - 1) / 2;
+    if ((key - 1) % 2) perform_.mixer().setPan(track, session::MixerState::kCentrePan);
+    else perform_.mixer().setFilter(track, 0);
+    tap_.key = 0;
+  } else {
+    tap_ = {key, now, t.x0, t.y0};
+  }
+}
+
 void Ui::pageTab(int i, const ImVec2& at, const ImVec2& size) {
   const char* const kTabs[4] = {"MIX", "EQ", mixPage_ == 2 ? "FX 1/2" : mixPage_ == 3 ? "FX 2/2" : "FX", "STEMS"};
   static const char* const kTabHelp[4] = {"volume, pan, mute, solo and crossfader side", "low, mid, high and a filter",
@@ -2273,7 +2506,41 @@ void Ui::pageTab(int i, const ImVec2& at, const ImVec2& size) {
   mixBox_[(int)MixControl::Page][i] = rectOf(ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
 }
 
-void Ui::gridAndMixer(const ImVec2& origin, float width, float mixY, float mixRowH, float mixBtnH, float bandH, bool mixer) {
+// A phone's four tabs, in one place on every page: two by two in the scene column beside the mixer's two rows, or, folded,
+// a row across the window above the faders. `top` is where the mixer starts, on every page.
+void Ui::phoneTabs(float left, float top, float width, float row, float buttons) {
+  const float gap = S(4);
+  for (int i = 0; i < 4; i++) {
+    if (folded_) {
+      const float w = (width - 3.0f * gap) / 4.0f;
+      pageTab(i, ImVec2(left + (float)i * (w + gap), top), ImVec2(w, S(compact_ ? 30 : 36)));
+    } else {
+      const float w = (sceneW_ - gap) * 0.5f;
+      pageTab(i, ImVec2(left + (float)(i % 2) * (w + gap), top + (i < 2 ? 0.0f : row + gap)), ImVec2(w, i < 2 ? row : buttons));
+    }
+  }
+}
+
+float Ui::gridHead() const { return S(!phone_ ? 22 : compact_ ? 26 : folded_ ? 36 : 30); }
+float Ui::gridStop() const { return S(!phone_ ? 26 : compact_ ? 30 : folded_ ? 36 : 32); }
+// From the grid's top to the band under it, with pads of 40.
+float Ui::gridRoom(int scenes) const { return gridHead() + S(4) + (float)scenes * S(44) + gridStop() + S(8); }
+// The phone's band: folded, the tabs have a row of their own on top.
+float Ui::mixerHeight(float row, float buttons) const {
+  return folded_ ? S(compact_ ? 30 : 36) + S(4) + row + S(4) + buttons + S(4) + row : row + S(4) + buttons + S(8) + row;
+}
+
+void Ui::turnScenes() {
+  const int scenes = gridScenes_;
+  firstScene_ = firstScene_ + shownScenes_ >= scenes ? 0 : std::min(firstScene_ + shownScenes_, scenes - shownScenes_);
+}
+
+void Ui::turnTracks() {
+  const int tracks = gridTracks_;
+  firstTrack_ = firstTrack_ + shownTracks_ >= tracks ? 0 : std::min(firstTrack_ + shownTracks_, tracks - shownTracks_);
+}
+
+void Ui::gridAndMixer(const ImVec2& origin, float width, float mixY, float mixRowH, float mixBtnH, float mixH, float bandH, bool mixer) {
   ImDrawList* dl = ImGui::GetWindowDrawList();
   ImGuiIO& io = ImGui::GetIO();
   const session::Set& set = perform_.set();
@@ -2281,13 +2548,24 @@ void Ui::gridAndMixer(const ImVec2& origin, float width, float mixY, float mixRo
   const float smallSize = tiny();
   const float gap = S(4);
   const int tracks = set.trackCount(), scenes = set.sceneCount();
-  const float sceneW = std::min(S(116), std::max(S(44), width * 0.13f));
-  const float headerH = S(22), stopH = S(26);
+  const float sceneW = phone_ ? std::floor(std::min(S(100), std::max(S(44), width * 0.128f + 0.5f))) : std::min(S(116), std::max(S(44), width * 0.13f));
+  const float headerH = gridHead(), stopH = gridStop();
   const float roomH = mixY - S(8) - origin.y - headerH - gap - stopH;
 
   // As many as fit at a size a finger can hit; the rest are a page away. The page keeps up when the set shrinks.
-  shownTracks_ = std::min(tracks, std::max(1, (int)((width - sceneW) / (S(58) + gap))));
-  shownScenes_ = std::min(scenes, std::max(1, (int)(roomH / (S(34) + gap))));
+  // A phone shows eight tracks at most, four when folded, and pads of 48 while there is nothing else to make room for.
+  // Folded, four whatever the screen's density, unless they would be slivers.
+  shownTracks_ = std::min(tracks, std::max(1, (int)((width - sceneW) / (S(phone_ && folded_ ? 44 : 58) + gap))));
+  if (phone_) shownTracks_ = std::min(shownTracks_, folded_ ? 4 : 8);
+  const bool squeezed = editing_ || cueing_ || mapping_ || ask_ != Ask::None || mixPage_ == 4 || compact_ || safeMax_.y - ImGui::GetWindowPos().y < S(500);
+  const float padH = S(!phone_ ? 34 : squeezed ? 40 : 48);
+  shownScenes_ = std::min(scenes, std::max(1, (int)((roomH + (phone_ ? S(1.5f) : 0.0f)) / (padH + gap))));
+  // EDIT takes rows from a phone's grid: it turns to the pad that is picked, which is what EDIT is about.
+  if (phone_ && editing_ && !wasEditing_ && set.inGrid(selectedTrack_, selectedScene_)) {
+    firstTrack_ = std::min(std::max(firstTrack_, selectedTrack_ - shownTracks_ + 1), selectedTrack_);
+    firstScene_ = std::min(std::max(firstScene_, selectedScene_ - shownScenes_ + 1), selectedScene_);
+  }
+  wasEditing_ = editing_;
   firstTrack_ = std::min(std::max(0, firstTrack_), tracks - shownTracks_);
   firstScene_ = std::min(std::max(0, firstScene_), scenes - shownScenes_);
   const float cellW = (width - sceneW - gap * (float)shownTracks_) / (float)shownTracks_;
@@ -2309,6 +2587,8 @@ void Ui::gridAndMixer(const ImVec2& origin, float width, float mixY, float mixRo
   sceneW_ = sceneW;
 
   // The corner: the page of scenes and the page of tracks, when there is more than one. With both they have half each.
+  // They turn with MIDI on as well, to reach what is to be picked on the next page.
+  if (mapping_) ImGui::EndDisabled();
   const bool scenePages = shownScenes_ < scenes, trackPages = shownTracks_ < tracks;
   const float half = std::floor(sceneW * 0.5f);
   if (scenePages) {
@@ -2316,7 +2596,7 @@ void Ui::gridAndMixer(const ImVec2& origin, float width, float mixY, float mixRo
     std::snprintf(brief, sizeof brief, "%d-%d", firstScene_ + 1, firstScene_ + shownScenes_);
     std::snprintf(page, sizeof page, "SCENE %s", brief);
     if (pageCell("##scenes", page, brief, true, origin, ImVec2(trackPages ? half : sceneW, headerH)))
-      firstScene_ = firstScene_ + shownScenes_ >= scenes ? 0 : std::min(firstScene_ + shownScenes_, scenes - shownScenes_);
+      turnScenes();
     scenePageBox_ = rectOf(ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
     tip("the next scenes");
     if (io.MouseWheel != 0.0f && rectOf(ImVec2(origin.x, gridY_), ImVec2(origin.x + width, stopY_)).contains(io.MousePos))
@@ -2328,11 +2608,13 @@ void Ui::gridAndMixer(const ImVec2& origin, float width, float mixY, float mixRo
     std::snprintf(page, sizeof page, "%d-%d", firstTrack_ + 1, firstTrack_ + shownTracks_);
     const float x = scenePages ? half - S(1) : 0.0f;
     if (pageCell("##tracks", page, page, false, ImVec2(origin.x + x, origin.y), ImVec2(sceneW - x, headerH)))
-      firstTrack_ = firstTrack_ + shownTracks_ >= tracks ? 0 : std::min(firstTrack_ + shownTracks_, tracks - shownTracks_);
+      turnTracks();
     trackPageBox_ = rectOf(ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
     tip("the next tracks");
   }
+  if (mapping_) ImGui::BeginDisabled(true);
   // Track heads: the name on ink. A muted one is struck off it, a soloed one is green: what is heard shows from afar.
+  headsBox_ = rectOf(ImVec2(padOrigin(firstTrack_, firstScene_).x, origin.y), ImVec2(origin.x + width, origin.y + headerH));
   const session::MixerState& live = perform_.mixer();
   const int lastTrack = firstTrack_ + shownTracks_, lastScene = firstScene_ + shownScenes_;
   for (int t = firstTrack_; t < lastTrack; t++) {
@@ -2370,13 +2652,13 @@ void Ui::gridAndMixer(const ImVec2& origin, float width, float mixY, float mixRo
     const float cy = p.y + cellH * 0.5f, ty = S(6);
     const bool named = sceneW > S(80);
     const float tx = named ? p.x + S(9) : p.x + (sceneW - ty * 1.6f) * 0.5f;
-    const float triY = named ? cy : cy - S(5);
+    const float triY = named ? cy : cy - S(phone_ ? 8 : 5);
     dl->AddTriangleFilled(ImVec2(tx, triY - ty), ImVec2(tx, triY + ty), ImVec2(tx + ty * 1.6f, triY), running ? kPink : kInk);
     if (named) {
       const float nameX = tx + ty * 1.6f + S(8);
       dl->AddText(gBold, smallSize, ImVec2(nameX, cy - smallSize * 0.5f), ink, fit(set.scenes[(size_t)s].name, gBold, smallSize, q.x - nameX - S(4)).c_str());
-    } else {
-      const std::string number = std::to_string(s + 1);
+    } else {   // a narrow column: the name (on a desk the number) under the triangle
+      const std::string number = phone_ ? fit(set.scenes[(size_t)s].name, gBold, smallSize, sceneW - S(4)) : std::to_string(s + 1);
       const float w = gBold->CalcTextSizeA(smallSize, FLT_MAX, 0.0f, number.c_str()).x;
       dl->AddText(gBold, smallSize, ImVec2(p.x + (sceneW - w) * 0.5f, cy + S(3)), ink, number.c_str());
     }
@@ -2428,7 +2710,7 @@ void Ui::gridAndMixer(const ImVec2& origin, float width, float mixY, float mixRo
         const ImVec2 c((p.x + q.x) * 0.5f, (p.y + q.y) * 0.5f);
         dl->AddRectFilled(ImVec2(c.x - side * 0.5f, c.y - side * 0.5f), ImVec2(c.x + side * 0.5f, c.y + side * 0.5f), kInk);
         frameSelected();
-        if (activated && perform_.stopTrack(t) < 0) note("the stop was refused");
+        if (activated && perform_.stopTrack(t) < 0) refuse("the stop was refused");
         continue;
       }
 
@@ -2486,7 +2768,9 @@ void Ui::gridAndMixer(const ImVec2& origin, float width, float mixY, float mixRo
       if (clip) {
         const float inX = p.x + S(14), inW = (blocked ? m.block.min.x - S(2) : q.x - S(3)) - inX;
         std::string about;   // under the name, when there is room: how long, and whether it follows the tempo
-        if ((cellH > S(44) || silent) && cell.clip != perform_.cuedClip()) {   // (no sound is said on a low pad too)
+        const bool cued = cell.clip == perform_.cuedClip();
+        const bool low = phone_ ? cellH < S(56) && songProgress(cell.clip) < 0.0 : cellH <= S(44);
+        if ((!low || silent) && !cued) {   // (no sound is said on a low pad too)
           char text[48] = "";
           if (const double done = songProgress(cell.clip); done >= 0.0)
             std::snprintf(text, sizeof text, inW > S(90) ? "RENDERING %d%%" : "%d%%", (int)(done * 100.0));
@@ -2500,7 +2784,8 @@ void Ui::gridAndMixer(const ImVec2& origin, float width, float mixY, float mixRo
           about = fit(text, gFont, smallSize, inW);
         }
         // A narrow pad gets smaller type before it loses letters, and one with a block a second line.
-        const float nameSize = gBold->CalcTextSizeA(bodySize, FLT_MAX, 0.0f, clip->name.c_str()).x > inW ? smallSize * 1.05f : bodySize;
+        // A phone keeps its size and takes a second line instead.
+        const float nameSize = phone_ ? bodySize : gBold->CalcTextSizeA(bodySize, FLT_MAX, 0.0f, clip->name.c_str()).x > inW ? smallSize * 1.05f : bodySize;
         // The controller's tag is in the top corner while controls are mapped: the name stays below it.
         float top = p.y + S(1);
         if (mapping_) {
@@ -2511,12 +2796,13 @@ void Ui::gridAndMixer(const ImVec2& origin, float width, float mixY, float mixRo
           const float below = p.y + ImGui::GetFontSize() * 0.82f + S(2);
           if (bindingFor(pad) && q.y - below >= nameSize) top = below;
         }
+        const float foot = q.y - (phone_ && cued ? S(8) + smallSize : S(1));   // on a phone the name stays above CUE
         std::string lines[2] = {fit(clip->name, gBold, nameSize, inW), std::string()};
-        if (blocked && lines[0] != clip->name && q.y - top >= 2.0f * nameSize + S(3)) twoLines(clip->name, nameSize, inW, lines);
-        const float nameH = lines[1].empty() ? std::max(bodySize, nameSize) : 2.0f * nameSize + S(1);
-        if (nameH + S(4) + smallSize > q.y - S(1) - top) about.clear();
+        if ((blocked || phone_) && lines[0] != clip->name && foot - top >= 2.0f * nameSize + S(1)) twoLines(clip->name, nameSize, inW, lines);
+        const float nameH = lines[1].empty() ? (phone_ ? nameSize : std::max(bodySize, nameSize)) : 2.0f * nameSize + S(1);
+        if (nameH + S(4) + smallSize > foot - top || (phone_ && !lines[1].empty())) about.clear();
         const float block = nameH + (about.empty() ? 0.0f : S(4) + smallSize);
-        const float y = std::max(top, std::min(p.y + (size.y - block) * 0.5f, q.y - S(1) - block));
+        const float y = std::max(top, std::min(p.y + (size.y - block) * 0.5f, foot - block));
         const float first = y + (lines[1].empty() ? (nameH - nameSize) * 0.5f : 0.0f);
         float widest = 0.0f;
         for (int k = 0; k < 2; k++) {
@@ -2532,8 +2818,8 @@ void Ui::gridAndMixer(const ImVec2& origin, float width, float mixY, float mixRo
 
       if (activated) {
         std::string why;
-        if (silent) note((clip ? clip->name : std::string("this pad")) + (songProgress(cell.clip) >= 0.0 ? " is still being rendered" : " has no sound yet: EDIT, then IMPORT"));
-        if (perform_.press(t, s, &why) < 0 && !why.empty()) note(why);
+        if (silent) refuse((clip ? clip->name : std::string("this pad")) + (songProgress(cell.clip) >= 0.0 ? " is still being rendered" : " has no sound yet: EDIT, then IMPORT"));
+        if (perform_.press(t, s, &why) < 0 && !why.empty()) refuse(why);
         mousePad_ = t;
         mouseClip_ = cell.clip;
       }
@@ -2562,10 +2848,13 @@ void Ui::gridAndMixer(const ImVec2& origin, float width, float mixY, float mixRo
   for (int t = firstTrack_; t < lastTrack; t++) {
     const ImVec2 p(padOrigin(t, firstScene_).x, stopY_);
     ImGui::PushID(t);
-    if (cellButton("##stop", nullptr, cellW > S(90) ? "   STOP" : "", p, ImVec2(cellW, stopH)) && perform_.stopTrack(t) < 0) note("the stop was refused");
+    const bool worded = cellW > S(phone_ ? 60 : 90);
+    if (cellButton("##stop", nullptr, !phone_ && worded ? "   STOP" : "", p, ImVec2(cellW, stopH)) && perform_.stopTrack(t) < 0) refuse("the stop was refused");
     ImGui::PopID();
-    const float side = S(8), cx = cellW > S(90) ? p.x + cellW * 0.5f - S(20) : p.x + (cellW - side) * 0.5f, cy = p.y + (stopH - side) * 0.5f;
+    const float side = S(8), space = S(6), wordW = phone_ && worded ? gBold->CalcTextSizeA(smallSize, FLT_MAX, 0.0f, "STOP").x : 0.0f;
+    const float cx = !phone_ && worded ? p.x + cellW * 0.5f - S(20) : p.x + (cellW - side - (wordW > 0.0f ? space + wordW : 0.0f)) * 0.5f, cy = p.y + (stopH - side) * 0.5f;
     dl->AddRectFilled(ImVec2(cx, cy), ImVec2(cx + side, cy + side), kInk);
+    if (wordW > 0.0f) dl->AddText(gBold, smallSize, ImVec2(cx + side + space, p.y + (stopH - smallSize) * 0.5f), kInk, "STOP");
   }
 
   // ---- the mixer band: a strip per track on the grid's columns, then the crossfader ---------------------------
@@ -2574,11 +2863,11 @@ void Ui::gridAndMixer(const ImVec2& origin, float width, float mixY, float mixRo
   // launcher reads the set on the audio thread. The set is written back on a save and on an import's swap.
   // With EDIT on, the picked clip's wave takes its place: a phone has room for one of the two.
   for (double& held : mouseRepeat_) held = 0.0;
+  if (!ImGui::GetIO().MouseDown[0] && !ImGui::GetIO().MouseReleased[0]) turn_.key = 0;
   for (auto& row : mixBox_) {
     for (Ui::Box& box : row) box = Ui::Box();
   }
   groupsBox_ = Box();
-  const float mixH = 2.0f * (mixRowH + gap) + mixBtnH + S(8) + mixRowH;
   waveBox_ = Box();
   if (!mixer) return;
   if (editing_) {
@@ -2588,22 +2877,38 @@ void Ui::gridAndMixer(const ImVec2& origin, float width, float mixY, float mixRo
   dragEdge_ = 0;
   waveBox_ = Box();
   session::MixerState& mix = perform_.mixer();
-  const float volY = mixY, panY = volY + mixRowH + gap, btnY = panY + mixRowH + gap, xfadeY = btnY + mixBtnH + S(8);
+  // A desk's rows are volume, pan and M / S / side. A phone's are two: the faders, then the buttons; pan is on its EQ page.
+  const float tabH = S(compact_ ? 30 : 36);
+  const float volY = mixY + (phone_ && folded_ ? tabH + gap : 0.0f), panY = volY + mixRowH + gap;
+  const float btnY = phone_ ? panY : panY + mixRowH + gap, xfadeY = btnY + mixBtnH + (phone_ && folded_ ? gap : S(8));
   const float left = gridX_;
   if (mixPage_ == 4) {
-    stemsBand(origin.x, mixY, width, bandH);
+    stemsBand(origin.x, mixY, width, bandH, mixH, mixRowH, mixBtnH);
     return;
   }
 
-  // The band's four pages, one tab a row; the fourth's (STEMS) is beside the crossfader.
-  const float tabY[4] = {volY, panY, btnY, xfadeY};
-  for (int i = 0; i < 4; i++) pageTab(i, ImVec2(origin.x, tabY[i]), ImVec2(sceneW, i == 2 ? mixBtnH : mixRowH));
+  if (phone_) {
+    phoneTabs(origin.x, mixY, width, mixRowH, mixBtnH);
+    if (folded_) {   // what the faders' row is, at its left
+      static const char* const kRows[4] = {"VOL", "EQ", "REPEAT", "SENDS"};
+      dl->AddText(gFont, smallSize, ImVec2(origin.x, volY + (mixRowH - smallSize) * 0.5f), kMuted, kRows[std::min(3, std::max(0, mixPage_))]);
+    }
+  } else {
+    // The band's four pages, one tab a row; the fourth's (STEMS) is beside the crossfader.
+    const float tabY[4] = {volY, panY, btnY, xfadeY};
+    for (int i = 0; i < 4; i++) pageTab(i, ImVec2(origin.x, tabY[i]), ImVec2(sceneW, i == 2 ? mixBtnH : mixRowH));
+  }
 
   char number[24];
   const float third = (cellW - 2.0f * gap) / 3.0f;
   const bool roomy = cellW > S(96);   // room for a fader's name beside its value
   const auto keep = [this](MixControl which, int t) { mixBox_[(int)which][(size_t)t] = rectOf(ImGui::GetItemRectMin(), ImGui::GetItemRectMax()); };
-  const auto twice = [] { return ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(0); };
+  // A double tap resets. The fader is let go of then: a finger still down would put it back where it is on the next frame.
+  const auto twice = [] {
+    const bool is = ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(0);
+    if (is) ImGui::ClearActiveID();
+    return is;
+  };
   for (int t = firstTrack_; t < lastTrack; t++) {
     const float x = padOrigin(t, firstScene_).x;
     ImGui::PushID(20000 + t);
@@ -2621,21 +2926,29 @@ void Ui::gridAndMixer(const ImVec2& origin, float width, float mixY, float mixRo
         drawCell(dl, a, b, w > S(60) ? "REPEAT" : nullptr, w < S(48) ? kRepeatNames[k] + 2 : kRepeatNames[k], held == kRepeatBeats[k] ? kPink : kPanel, kInk);   // "16" where "1/16" does not fit
       }
     } else if (mixPage_ == 3) {
-      // Delay and reverb: how much of each is added. Under them the delay's time, in the set's own beats.
+      // Delay and reverb: how much of each is added, and the delay's time, in the set's own beats: under them on a desk,
+      // beside the delay on a phone.
+      const float timeW = phone_ ? std::max(S(30), std::floor(cellW * 0.38f)) : 0.0f;
       for (int k = 0; k < 2; k++) {
         ImGui::PushID(k);
         int v = mix.send(t, k);
-        slot(ImVec2(x, k == 0 ? volY : panY), ImVec2(cellW, mixRowH));
-        if (ImGui::SliderInt("##send", &v, 0, 255, "")) mix.setSend(t, k, v);
+        const int sent = v;
+        const ImVec2 at(x, k == 0 ? volY : panY), size(cellW - (phone_ && k == 0 ? timeW + gap : 0.0f), phone_ && k == 1 ? mixBtnH : mixRowH);
+        slot(at, size);
+        const bool moved = ImGui::SliderInt("##send", &v, 0, 255, "");
+        if (heldInt(false, 0, 255, sent, &v, moved)) mix.setSend(t, k, v);
+        heldWrote((float)mix.send(t, k));
         endSlot();
         if (twice()) mix.setSend(t, k, 0);
         keep((MixControl)((int)MixControl::Delay + k), t);
         std::snprintf(number, sizeof number, "%d%%", (int)std::lround(mix.send(t, k) / 2.55));
-        drawFader(dl, (float)mix.send(t, k) / 255.0f, 0.0f, k == 0 ? "DELAY" : "REVERB", number, roomy);
+        if (phone_) drawStacked(dl, (float)mix.send(t, k) / 255.0f, k == 0 ? "DELAY" : "REVERB", number);
+        else drawFader(dl, (float)mix.send(t, k) / 255.0f, 0.0f, k == 0 ? "DELAY" : "REVERB", number, roomy);
         ImGui::PopID();
       }
       static const char* const kEchoNames[4] = {"1/4", "1/8.", "1/8", "1/16"};
-      if (cellButton("##echo", nullptr, (roomy ? std::string("TIME ") + kEchoNames[mix.echo(t)] : std::string(kEchoNames[mix.echo(t)])).c_str(), ImVec2(x, btnY), ImVec2(cellW, mixBtnH))) mix.setEcho(t, (mix.echo(t) + 1) % 4);
+      const std::string time = roomy && !phone_ ? std::string("TIME ") + kEchoNames[mix.echo(t)] : std::string(kEchoNames[mix.echo(t)]);
+      if (cellButton("##echo", phone_ ? "TIME" : nullptr, time.c_str(), ImVec2(phone_ ? x + cellW - timeW : x, phone_ ? volY : btnY), ImVec2(phone_ ? timeW : cellW, phone_ ? mixRowH : mixBtnH))) mix.setEcho(t, (mix.echo(t) + 1) % 4);
       tip("the delay's time");
       keep(MixControl::Echo, t);
     } else if (mixPage_ == 1) {
@@ -2646,43 +2959,72 @@ void Ui::gridAndMixer(const ImVec2& origin, float width, float mixY, float mixRo
         ImGui::PushID(b);
         int v = mix.eq(t, b);
         ImGui::SetCursorScreenPos(ImVec2(x + (float)b * (third + gap), volY));
-        if (ImGui::VSliderInt("##eq", ImVec2(third, panY + mixRowH - volY), &v, 0, 255, "")) mix.setEq(t, b, v);
+        const bool moved = ImGui::VSliderInt("##eq", ImVec2(third, phone_ ? mixRowH : panY + mixRowH - volY), &v, 0, 255, "");
+        if (heldInt(true, 0, 255, mix.eq(t, b), &v, moved)) mix.setEq(t, b, v);
+        heldWrote((float)mix.eq(t, b));
         if (twice()) mix.setEq(t, b, 255);
         keep((MixControl)((int)MixControl::Low + b), t);
         drawColumn(dl, (float)mix.eq(t, b) / 255.0f, kBands[third > S(34) ? 1 : 0][b]);
         ImGui::PopID();
       }
+      if (phone_) {
+        // FILTER and PAN side by side, name over value. Dragged sideways, never placed: the cells are small for that.
+        const float half = std::floor((cellW - gap) * 0.5f);
+        for (int k = 0; k < 2; k++) {
+          const bool pan = k == 1;
+          const int key = 1 + 2 * t + k;
+          const ImVec2 at(x + (pan ? half + gap : 0.0f), btnY), size(pan ? cellW - half - gap : half, mixBtnH);
+          ImGui::SetCursorScreenPos(at);
+          ImGui::InvisibleButton(pan ? "##pan" : "##filter", size);
+          keep(pan ? MixControl::Pan : MixControl::Filter, t);
+          if (ImGui::IsItemActivated()) turnStart(turn_, t, pan, io.MousePos.x, io.MousePos.y);
+          if (turn_.key == key) {
+            if (ImGui::IsItemActive()) turnMove(turn_, io.MousePos.x);
+            if (ImGui::IsItemDeactivated()) turnEnd(turn_);
+          }
+          const std::string value = pan ? panText(mix.pan(t)) : filterText(mix.filter(t));
+          drawCell(dl, at, ImVec2(at.x + size.x, at.y + size.y), pan ? "PAN" : "FILT", value.c_str(),
+                   turn_.key == key ? kDim : kPanel, kInk);
+        }
+        ImGui::PopID();
+        continue;
+      }
       int f = mix.filter(t);
       slot(ImVec2(x, btnY), ImVec2(cellW, mixBtnH));
-      if (ImGui::SliderInt("##filter", &f, -1000, 1000, "")) mix.setFilter(t, std::abs(f) < 60 ? 0 : f);   // a notch at off
+      const bool moved = ImGui::SliderInt("##filter", &f, -1000, 1000, "");
+      if (heldInt(false, -1000, 1000, mix.filter(t), &f, moved)) mix.setFilter(t, std::abs(f) < 60 ? 0 : f);   // a notch at off
+      heldWrote((float)mix.filter(t));
       endSlot();
       if (twice()) mix.setFilter(t, 0);
       keep(MixControl::Filter, t);
       f = mix.filter(t);
-      std::snprintf(number, sizeof number, f == 0 ? "OFF" : f < 0 ? "LP %d" : "HP %d", std::abs(f) / 10);
+      std::snprintf(number, sizeof number, "%s", filterText(f).c_str());
       drawFader(dl, (float)(f + 1000) / 2000.0f, 0.5f, "FILTER", number, roomy);
     } else {
       int volume = mix.volume(t);
       slot(ImVec2(x, volY), ImVec2(cellW, mixRowH));
-      if (ImGui::SliderInt("##volume", &volume, 0, 255, "")) mix.setVolume(t, volume);
+      const bool moved = ImGui::SliderInt("##volume", &volume, 0, 255, "");
+      if (heldInt(false, 0, 255, mix.volume(t), &volume, moved)) mix.setVolume(t, volume);
+      heldWrote((float)mix.volume(t));
       endSlot();
       if (twice()) mix.setVolume(t, session::MixerState::kUnityVolume);
       keep(MixControl::Volume, t);
       const double gain = session::MixerState::faderGain(mix.volume(t));
       if (gain > 0.0005) std::snprintf(number, sizeof number, mix.volume(t) == session::MixerState::kUnityVolume ? "0 dB" : roomy ? "%+.1f dB" : "%+.1f", 20.0 * std::log10(gain));
       else std::snprintf(number, sizeof number, "OFF");
-      drawFader(dl, (float)mix.volume(t) / 255.0f, 0.0f, "VOL", number, roomy);
+      drawFader(dl, (float)mix.volume(t) / 255.0f, 0.0f, "VOL", number, roomy && !phone_, phone_ ? S(8) : 0.0f);
 
+      if (!phone_) {
       int pan = mix.pan(t);
       slot(ImVec2(x, panY), ImVec2(cellW, mixRowH));
-      if (ImGui::SliderInt("##pan", &pan, 0, 255, "")) mix.setPan(t, pan);
+      const bool turned = ImGui::SliderInt("##pan", &pan, 0, 255, "");
+      if (heldInt(false, 0, 255, mix.pan(t), &pan, turned)) mix.setPan(t, pan);
+      heldWrote((float)mix.pan(t));
       endSlot();
       if (twice()) mix.setPan(t, session::MixerState::kCentrePan);
       keep(MixControl::Pan, t);
-      const int side100 = std::min(100, std::max(-100, (int)std::lround((double)(mix.pan(t) - 128) * 100.0 / 128.0)));
-      if (side100 == 0) std::snprintf(number, sizeof number, "C");
-      else std::snprintf(number, sizeof number, "%c%d", side100 < 0 ? 'L' : 'R', side100 < 0 ? -side100 : side100);
-      drawFader(dl, (float)mix.pan(t) / 255.0f, 0.5f, "PAN", number, roomy);
+      drawFader(dl, (float)mix.pan(t) / 255.0f, 0.5f, "PAN", panText(mix.pan(t)).c_str(), roomy);
+      }
 
       // Mute is on ink when it is on (pink is for playing and queued); solo is the green bus block decision 27 kept for the
       // mixer. Both are latching: a press is the whole gesture, unlike the grid's gate pads.
@@ -2715,7 +3057,7 @@ void Ui::gridAndMixer(const ImVec2& origin, float width, float mixY, float mixRo
 
   // The crossfader, the whole band's: A on the left, B on the right, and its curve under the tabs. A track assigned
   // Off ignores it (MixerState::trackGain says so, in one place the engine can share).
-  const float curveX = origin.x + width - sceneW;
+  const float curveX = phone_ ? origin.x : origin.x + width - sceneW;
   if (cellButton("##curve", sceneW > S(80) ? "CURVE" : nullptr, curveShort(mix.crossfaderCurve()), ImVec2(curveX, xfadeY), ImVec2(sceneW, mixRowH))) {
     const session::CrossfaderCurve to = mix.crossfaderCurve() == session::CrossfaderCurve::Smooth        ? session::CrossfaderCurve::ConstantPower
                                         : mix.crossfaderCurve() == session::CrossfaderCurve::ConstantPower ? session::CrossfaderCurve::Sharp
@@ -2725,14 +3067,17 @@ void Ui::gridAndMixer(const ImVec2& origin, float width, float mixY, float mixRo
   }
   tip("the crossfader's curve");
   mixBox_[(int)MixControl::Curve][0] = rectOf(ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
-  const float endW = S(24), xfadeW = curveX - gap - left - 2.0f * endW;
+  const float endW = S(phone_ ? 34 : 24), xfadeW = (phone_ ? origin.x + width : curveX - gap) - left - 2.0f * endW;
   int milli = (int)std::lround(mix.crossfader() * (double)session::MixerState::kFaderSteps);
   slot(ImVec2(left + endW, xfadeY), ImVec2(xfadeW, mixRowH));
-  if (ImGui::SliderInt("##xfade", &milli, 0, session::MixerState::kFaderSteps, "")) mix.setCrossfader((double)milli / (double)session::MixerState::kFaderSteps);
+  const int was = milli;
+  const bool crossed = ImGui::SliderInt("##xfade", &milli, 0, session::MixerState::kFaderSteps, "");
+  if (heldInt(false, 0, session::MixerState::kFaderSteps, was, &milli, crossed)) mix.setCrossfader((double)milli / (double)session::MixerState::kFaderSteps);
+  heldWrote((float)(int)std::lround(mix.crossfader() * (double)session::MixerState::kFaderSteps));
   endSlot();
   if (twice()) mix.setCrossfader(0.5);
   mixBox_[(int)MixControl::Crossfader][0] = rectOf(ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
-  drawFader(dl, (float)mix.crossfader(), 0.5f, nullptr, nullptr, false, S(16));
+  drawFader(dl, (float)mix.crossfader(), 0.5f, nullptr, nullptr, false, S(phone_ ? 18 : 16));
   double ga = 1.0, gb = 1.0;
   mix.gains(&ga, &gb);   // each end is on ink for as long as its side is heard
   for (int i = 0; i < 2; i++) {
@@ -2744,27 +3089,50 @@ void Ui::gridAndMixer(const ImVec2& origin, float width, float mixY, float mixRo
 
 // ---- the STEMS page (decision 62): a fader a group of the stem clip on the picked track, and REST ----------------------
 
-void Ui::stemsBand(float left, float top, float width, float height) {
+void Ui::stemsBand(float left, float top, float width, float height, float mixH, float row, float buttons) {
   ImDrawList* dl = ImGui::GetWindowDrawList();
   const session::Set& set = perform_.set();
   const float gap = S(4), small = tiny();
-  const bool wide = width > S(600);   // a row for everything but the strips; else the tabs have their own at the foot
+  const bool wide = !phone_;   // a desk has a row for everything but the strips
   const bool lowBand = height < S(190);
-  const float headH = lowBand ? S(26) : S(30), cutH = lowBand ? S(26) : S(32), tabH = S(lowBand ? 26 : 30);
+  const float headH = lowBand ? S(26) : S(30);
+  float cutH = lowBand ? S(26) : S(32);
   const auto keep = [this](MixControl which, int column) { mixBox_[(int)which][(size_t)column] = rectOf(ImGui::GetItemRectMin(), ImGui::GetItemRectMax()); };
-  const auto twice = [] { return ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(0); };
+  // A double tap resets. The fader is let go of then: a finger still down would put it back where it is on the next frame.
+  const auto twice = [] {
+    const bool is = ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(0);
+    if (is) ImGui::ClearActiveID();
+    return is;
+  };
 
-  const float tabsY = top + height - tabH;
-  const float tabW = wide ? S(52) : (width - 3.0f * gap) / 4.0f;
-  for (int i = 0; i < 4; i++)
-    if (wide) pageTab(i, ImVec2(left + width - (float)(4 - i) * (tabW + gap) + gap, top), ImVec2(tabW, headH));
-    else pageTab(i, ImVec2(left + (float)i * (tabW + gap), tabsY), ImVec2(tabW, tabH));
+  // A phone's tabs stay where the mixer has them. Unfolded, the page is beside them. Folded, the strips go above them and
+  // the cuts below; in a low window the strips go below as well.
+  const float tabW = S(52), tabsY = top + height - mixH, under = tabsY + S(compact_ ? 30 : 36) + gap;
+  const float x0 = phone_ && !folded_ ? gridX_ : left, across = left + width - x0;
+  float headY = top, stripsTo = top + height, cutAt = top;   // the strips' foot, the cuts' top
+  bool split = false;
+  if (!phone_)
+    for (int i = 0; i < 4; i++) pageTab(i, ImVec2(left + width - (float)(4 - i) * (tabW + gap) + gap, top), ImVec2(tabW, headH));
+  else {
+    phoneTabs(left, tabsY, width, row, buttons);
+    split = folded_ && tabsY - top >= S(150);
+    if (split) {
+      stripsTo = tabsY - gap;
+      cutAt = under;
+      cutH = row;
+    } else {
+      if (folded_ && tabsY - top < headH + gap) headY = under;
+      cutAt = top + height - cutH;
+    }
+  }
 
   const int track = selectedTrack_ >= 0 && selectedTrack_ < set.trackCount() ? selectedTrack_ : 0;
   const int index = stemClip();
   const session::Clip* clip = index >= 0 ? set.clip(index) : nullptr;
   const bool hasStems = clip && !clip->stemGroups.empty();
   float headRight = wide ? left + width - 4.0f * (tabW + gap) - gap : left + width;
+  // A head that is left above the tabs has the strips below them.
+  float areaTop = !split && phone_ && folded_ && headY < tabsY ? under : headY + headH + gap;
 
   // The head: whose stems these are, how far they are, and the way to their groups.
   char status[48] = "";
@@ -2786,38 +3154,38 @@ void Ui::stemsBand(float left, float top, float width, float height) {
   if (hasStems) {
     const float w = S(74);
     headRight -= w;
-    if (cellButton("##groups", nullptr, "GROUPS", ImVec2(headRight, top), ImVec2(w, headH))) openGroups(index);
+    if (cellButton("##groups", nullptr, "GROUPS", ImVec2(headRight, headY), ImVec2(w, headH))) openGroups(index);
     groupsBox_ = rectOf(ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
     tip("which tracks are in which group");
     headRight -= gap;
   }
   // The picked strip's cuts: beside the title on a desk, under the strips on a phone.
-  const float cutW = wide ? std::min(S(190), (headRight - left) * 0.32f) : (width - gap) * 0.5f;
+  // Folded with the strips above the tabs, the cuts have the two rows under them.
+  const float cutW = wide ? std::min(S(190), (headRight - left) * 0.32f) : split ? across : (across - gap) * 0.5f;
   if (wide && hasStems) headRight -= 2.0f * (cutW + gap);
   const std::string title = set.tracks[(size_t)track].name + (clip ? " / " + clip->name : std::string());
   const float titleSize = small * 1.12f;
   const std::string head = *status ? std::string(status) : title;
-  dl->AddText(gBold, titleSize, ImVec2(left + S(2), top + (headH - titleSize) * 0.5f), *status ? kPink : kInk, fit(head, gBold, titleSize, headRight - left - S(6)).c_str());
+  dl->AddText(gBold, titleSize, ImVec2(x0 + S(2), headY + (headH - titleSize) * 0.5f), *status ? kPink : kInk, fit(head, gBold, titleSize, headRight - x0 - S(6)).c_str());
 
-  float areaTop = top + headH + gap;
-  const float areaBottom = wide ? top + height : tabsY - gap - (hasStems ? cutH + gap : 0.0f);
+  const float areaBottom = !phone_ || split || !hasStems ? stripsTo : cutAt - gap;
   if (!hasStems) {
     const char* const say = clip ? "THIS SONG HAS NO STEMS YET" : "PICK A SONG CLIP ON A TRACK";
     const float mid = (areaTop + areaBottom) * 0.5f;
     const float w = gBold->CalcTextSizeA(small, FLT_MAX, 0.0f, say).x;
-    dl->AddText(gBold, small, ImVec2(left + std::max(0.0f, (width - w) * 0.5f), clip ? mid - S(24) - small : mid - small * 0.5f), kMuted, say);
+    dl->AddText(gBold, small, ImVec2(x0 + std::max(0.0f, (across - w) * 0.5f), clip ? mid - S(24) - small : mid - small * 0.5f), kMuted, say);
     if (clip) {
-      const float bw = std::min(width, S(180)), bh = std::min(S(40), areaBottom - mid + S(16));
-      if (cellButton("##groups", nullptr, "MAKE STEMS", ImVec2(left + (width - bw) * 0.5f, mid - S(16)), ImVec2(bw, bh), true)) openGroups(index);
+      const float bw = std::min(across, S(180)), bh = std::min(S(40), areaBottom - mid + S(16));
+      if (cellButton("##groups", nullptr, "MAKE STEMS", ImVec2(x0 + (across - bw) * 0.5f, mid - S(16)), ImVec2(bw, bh), true)) openGroups(index);
       groupsBox_ = rectOf(ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
     }
     return;
   }
   if (!why.empty()) {   // two lines at most
     const float size = small * 0.95f;
-    dl->PushClipRect(ImVec2(left, areaTop), ImVec2(left + width, areaTop + 2.0f * size + S(2)), true);
-    dl->AddText(gFont, size, ImVec2(left + S(2), areaTop), kPink, why.c_str(), nullptr, width - S(4));
-    const float tall = gFont->CalcTextSizeA(size, FLT_MAX, width - S(4), why.c_str()).y;
+    dl->PushClipRect(ImVec2(x0, areaTop), ImVec2(x0 + across, areaTop + 2.0f * size + S(2)), true);
+    dl->AddText(gFont, size, ImVec2(x0 + S(2), areaTop), kPink, why.c_str(), nullptr, across - S(4));
+    const float tall = gFont->CalcTextSizeA(size, FLT_MAX, across - S(4), why.c_str()).y;
     dl->PopClipRect();
     areaTop += std::min(tall, 2.0f * size) + gap;
   }
@@ -2831,13 +3199,13 @@ void Ui::stemsBand(float left, float top, float width, float height) {
   if (!hasGroup(index, stemPick_)) stemPick_ = strips.front().first;
   const int n = (int)strips.size();
   const float between = S(2);
-  const float colW = std::min(S(92), (width - (float)(n - 1) * between) / (float)n);
+  const float colW = std::min(S(92), (across - (float)(n - 1) * between) / (float)n);
   const float nameSize = small * 0.86f;
   const float nameH = lowBand ? S(24) : S(34), valueH = small + S(2);
   const float faderTop = areaTop + nameH + S(2), faderH = std::max(S(16), areaBottom - faderTop - valueH);
   for (int i = 0; i < n; i++) {
     const int id = strips[(size_t)i].first;
-    const float x = left + (float)i * (colW + between);
+    const float x = x0 + (float)i * (colW + between);
     ImGui::PushID(30000 + id);
     ImGui::SetCursorScreenPos(ImVec2(x, areaTop));
     if (ImGui::InvisibleButton("##name", ImVec2(colW, nameH))) stemPick_ = id;
@@ -2855,11 +3223,14 @@ void Ui::stemsBand(float left, float top, float width, float height) {
     const session::StemFader f = perform_.stemFader(index, id);
     int v = (int)std::lround(session::MixerState::faderFor(f.level));
     ImGui::SetCursorScreenPos(ImVec2(x, faderTop));
-    if (ImGui::VSliderInt("##level", ImVec2(colW, faderH), &v, 0, 255, "")) {
+    const int stood = v;
+    const bool slid = ImGui::VSliderInt("##level", ImVec2(colW, faderH), &v, 0, 255, "");
+    if (heldInt(true, 0, 255, stood, &v, slid)) {
       // 0 dB catches a finger or the mouse; the keys step past it.
       if (ImGui::GetIO().MouseDown[0]) v = notched(v, session::MixerState::kUnityVolume, 4);
       stemPut(index, session::MidiTarget::StemLevel, id, v / 255.0);
     }
+    heldWrote((float)(int)std::lround(session::MixerState::faderFor(perform_.stemFader(index, id).level)));
     if (twice()) stemPut(index, session::MidiTarget::StemLevel, id, session::MixerState::kUnityVolume / 255.0);
     keep(MixControl::StemLevel, id);
     const double level = perform_.stemFader(index, id).level;
@@ -2887,15 +3258,19 @@ void Ui::stemsBand(float left, float top, float width, float height) {
   }
 
   // The picked strip's cuts.
-  const float cutY = wide ? top : tabsY - gap - cutH;
+  const float cutY = wide ? top : cutAt;
   for (int k = 0; k < 2; k++) {
     const bool high = k == 1;
     const session::MidiTarget target = high ? session::MidiTarget::StemHighCut : session::MidiTarget::StemLowCut;
-    const float x = wide ? headRight + gap + (float)k * (cutW + gap) : left + (float)k * (cutW + gap);
+    const float x = wide ? headRight + gap + (float)k * (cutW + gap) : split ? x0 : x0 + (float)k * (cutW + gap);
+    const float y = split ? cutY + (float)k * (cutH + gap) : cutY;
     ImGui::PushID(31000 + k);
     int v = (int)std::lround(stemPlace(index, target, stemPick_) * 1000.0);
-    slot(ImVec2(x, cutY), ImVec2(cutW, wide ? headH : cutH));
-    if (ImGui::SliderInt("##cut", &v, 0, 1000, "")) stemPut(index, target, stemPick_, v / 1000.0);
+    slot(ImVec2(x, y), ImVec2(cutW, wide ? headH : split && high ? buttons : cutH));
+    const int cut = v;
+    const bool slid = ImGui::SliderInt("##cut", &v, 0, 1000, "");
+    if (heldInt(false, 0, 1000, cut, &v, slid)) stemPut(index, target, stemPick_, v / 1000.0);
+    heldWrote((float)(int)std::lround(stemPlace(index, target, stemPick_) * 1000.0));
     endSlot();
     if (twice()) stemPut(index, target, stemPick_, high ? 1.0 : 0.0);
     keep(high ? MixControl::StemHigh : MixControl::StemLow, 0);
@@ -2942,7 +3317,7 @@ bool Ui::openGroups(int index) {
       if (g.tracks >> t & 1u) groups_.of[t] = g.id;
   for (const session::StemGroup& g : clip->stemGroups)
     if (g.id >= 1 && g.id <= session::kMaxStemGroups && g.name != autoName(g.id)) groups_.names[g.id] = g.name;
-  if (!read) error_ = groups_.why;
+  if (!read) errorSerial_++, error_ = groups_.why;
   return read;
 }
 
@@ -3392,14 +3767,15 @@ void Ui::setCueing(bool on) {
 
 void Ui::cuePad(int track, int scene) {
   std::string why;
-  if (!perform_.cue(track, scene, &why)) note(why);
+  if (!perform_.cue(track, scene, &why)) refuse(why);
 }
 
 void Ui::cuePanel(float width) {
   const float gap = ImGui::GetStyle().ItemSpacing.x * 0.5f;
   ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(gap, S(6)));
   const session::Clip* clip = perform_.set().clip(perform_.cuedClip());
-  ImGui::TextUnformatted(fit(clip ? "IN THE HEADPHONES  ·  " + clip->name : std::string("PRESS A PAD TO HEAR IT IN THE HEADPHONES"), gFont, ImGui::GetFontSize(), width).c_str());
+  const float left = ImGui::GetCursorScreenPos().x, top = ImGui::GetCursorScreenPos().y;
+  if (!phone_) ImGui::TextUnformatted(fit(clip ? "IN THE HEADPHONES  ·  " + clip->name : std::string("PRESS A PAD TO HEAR IT IN THE HEADPHONES"), gFont, ImGui::GetFontSize(), width).c_str());
 
   static const char* const kNames[3] = {"NO CUE", "SPLIT", "OUT 3/4"};
   static const CueOut kOuts[3] = {CueOut::None, CueOut::Split, CueOut::Outs34};
@@ -3417,19 +3793,33 @@ void Ui::cuePanel(float width) {
   }
   int level = perform_.cuePlayer().level();
   if (width > S(700)) ImGui::SameLine();
-  ImGui::SetNextItemWidth(3.0f * each + 2.0f * gap);
-  ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(S(6), S(8)));
-  if (ImGui::SliderInt("##cuelevel", &level, 0, 255, "CUE LEVEL %d")) perform_.cuePlayer().setLevel(level);
+  if (phone_) {
+    if (width <= S(700)) ImGui::SetCursorScreenPos(ImVec2(left, top + h + S(4)));
+    ImGui::SetNextItemWidth(width > S(700) ? std::max(S(80), width - 3.0f * (each + gap)) : 3.0f * each + 2.0f * gap);
+  } else {
+    ImGui::SetNextItemWidth(3.0f * each + 2.0f * gap);
+  }
+  ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(S(6), std::max(S(8), phone_ ? (h - ImGui::GetFontSize()) * 0.5f : S(8))));
+  const int before = perform_.cuePlayer().level();
+  bool changed = ImGui::SliderInt("##cuelevel", &level, 0, 255, "CUE LEVEL %d");
+  float to = (float)level;
+  if (heldSlider(false, 0.0f, 255.0f, (float)before, &to, changed)) perform_.cuePlayer().setLevel((int)std::lround(to));
+  heldWrote((float)perform_.cuePlayer().level());
   ImGui::PopStyleVar();
   const char* const help = host_.cueOut() == CueOut::Split    ? "Left is the cue, right is the mix, both in mono: use a splitter cable."
                            : host_.cueOut() == CueOut::Outs34 ? "The mix stays on outputs 1 and 2."
                            : pair                             ? "Pick where the headphones are."
                                                               : "This output is stereo only. SPLIT makes the mix mono, on the right side.";
-  ImGui::PushStyleColor(ImGuiCol_Text, ImGui::ColorConvertU32ToFloat4(kMuted));
-  ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + width);
-  ImGui::TextUnformatted(help);
-  ImGui::PopTextWrapPos();
-  ImGui::PopStyleColor();
+  if (phone_) {   // one line under the buttons
+    const float y = top + (width > S(700) ? h : 2.0f * h + S(4)) + S(4), size = tiny();
+    ImGui::GetWindowDrawList()->AddText(gFont, size, ImVec2(left, y), kMuted, fit(help, gFont, size, width).c_str());
+  } else {
+    ImGui::PushStyleColor(ImGuiCol_Text, ImGui::ColorConvertU32ToFloat4(kMuted));
+    ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + width);
+    ImGui::TextUnformatted(help);
+    ImGui::PopTextWrapPos();
+    ImGui::PopStyleColor();
+  }
   ImGui::PopStyleVar();
 }
 
@@ -3454,42 +3844,94 @@ void Ui::applyRepeats() {
   }
 }
 
-// A slider under a finger that ImGui does not know about: the value is the place on it, as ImGui's own would be.
-void Ui::slide(const Finger& f, float x, float y) {
+// The value of a mixer control, in the units its slider has, and how far it goes.
+float Ui::sliderValue(const Finger& f, float* lo, float* hi) const {
+  const session::MixerState& mix = perform_.mixer();
+  *lo = 0.0f;
+  *hi = 255.0f;
+  switch (f.control) {
+    case MixControl::Volume: return (float)mix.volume(f.track);
+    case MixControl::Pan: return (float)mix.pan(f.track);
+    case MixControl::Delay:
+    case MixControl::Reverb: return (float)mix.send(f.track, (int)f.control - (int)MixControl::Delay);
+    case MixControl::Crossfader: *hi = 1.0f; return (float)mix.crossfader();
+    case MixControl::Low:
+    case MixControl::Mid:
+    case MixControl::High: return (float)mix.eq(f.track, (int)f.control - (int)MixControl::Low);
+    case MixControl::Filter: *lo = -1000.0f, *hi = 1000.0f; return (float)mix.filter(f.track);
+    case MixControl::StemLevel: return (float)session::MixerState::faderFor(perform_.stemFader(f.clip, f.track).level);
+    case MixControl::StemLow: *hi = 1.0f; return (float)stemPlace(f.clip, session::MidiTarget::StemLowCut, stemPick_);
+    case MixControl::StemHigh: *hi = 1.0f; return (float)stemPlace(f.clip, session::MidiTarget::StemHighCut, stemPick_);
+    default: return 0.0f;
+  }
+}
+
+void Ui::sliderPut(const Finger& f, float value) {
+  session::MixerState& mix = perform_.mixer();
+  const int v = (int)std::lround(value);
+  switch (f.control) {
+    case MixControl::Volume: mix.setVolume(f.track, v); break;
+    case MixControl::Pan: mix.setPan(f.track, v); break;
+    case MixControl::Delay:
+    case MixControl::Reverb: mix.setSend(f.track, (int)f.control - (int)MixControl::Delay, v); break;
+    case MixControl::Crossfader: mix.setCrossfader(value); break;
+    case MixControl::Low:
+    case MixControl::Mid:
+    case MixControl::High: mix.setEq(f.track, (int)f.control - (int)MixControl::Low, v); break;
+    case MixControl::Filter: mix.setFilter(f.track, std::abs(v) < 60 ? 0 : v); break;
+    case MixControl::StemLevel: stemPut(f.clip, session::MidiTarget::StemLevel, f.track, notched(v, session::MixerState::kUnityVolume, 4) / 255.0); break;
+    case MixControl::StemLow: stemPut(f.clip, session::MidiTarget::StemLowCut, stemPick_, value); break;
+    case MixControl::StemHigh: stemPut(f.clip, session::MidiTarget::StemHighCut, stemPick_, value); break;
+    default: break;
+  }
+}
+
+// A slider under a finger that ImGui does not know about: the value is the place on it, as ImGui's own would be, until the
+// slider moves or changes size under the finger; from then on it goes by how far the finger moves (heldSlider).
+void Ui::slide(Finger& f, float x, float y) {
   if (f.master) {
     const float v = std::min((float)session::MixerState::kUnityVolume, std::max(0.0f, f.from + (x - f.x0) * 0.5f / S(1)));
     if (masterBox_.valid && x != f.x0) perform_.mixer().setMasterVolume(notched((int)std::lround(v), session::MixerState::kUnityVolume, 3));
     return;
   }
   const Box box = mixBox(f.track, f.control);
-  if (!box.valid) return;
-  const float edge = ImGui::GetStyle().GrabMinSize * 0.5f + 2.0f;
-  const double across = std::min(1.0, std::max(0.0, (double)((x - box.min.x - edge) / std::max(1.0f, box.max.x - box.min.x - 2.0f * edge))));
-  const double up = std::min(1.0, std::max(0.0, (double)((box.max.y - edge - y) / std::max(1.0f, box.max.y - box.min.y - 2.0f * edge))));
-  session::MixerState& mix = perform_.mixer();
-  switch (f.control) {
-    case MixControl::Volume: mix.setVolume(f.track, (int)std::lround(across * 255.0)); break;
-    case MixControl::Pan: mix.setPan(f.track, (int)std::lround(across * 255.0)); break;
-    case MixControl::Delay:
-    case MixControl::Reverb: mix.setSend(f.track, (int)f.control - (int)MixControl::Delay, (int)std::lround(across * 255.0)); break;
-    case MixControl::Crossfader: mix.setCrossfader(across); break;
-    case MixControl::Low:
-    case MixControl::Mid:
-    case MixControl::High: mix.setEq(f.track, (int)f.control - (int)MixControl::Low, (int)std::lround(up * 255.0)); break;
-    case MixControl::Filter: {
-      const int v = (int)std::lround(across * 2000.0) - 1000;
-      mix.setFilter(f.track, std::abs(v) < 60 ? 0 : v);
-      break;
-    }
-    case MixControl::StemLevel: {
-      const int v = notched((int)std::lround(up * 255.0), session::MixerState::kUnityVolume, 4);
-      stemPut(f.clip, session::MidiTarget::StemLevel, f.track, v / 255.0);
-      break;
-    }
-    case MixControl::StemLow: stemPut(f.clip, session::MidiTarget::StemLowCut, stemPick_, across); break;
-    case MixControl::StemHigh: stemPut(f.clip, session::MidiTarget::StemHighCut, stemPick_, across); break;
-    default: break;
+  if (!box.valid) {   // its page is away: when it is back the finger goes on from there
+    f.lx = x;
+    f.ly = y;
+    f.box = Box();
+    return;
   }
+  const bool vertical = f.control == MixControl::Low || f.control == MixControl::Mid || f.control == MixControl::High || f.control == MixControl::StemLevel;
+  const float edge = ImGui::GetStyle().GrabMinSize * 0.5f + 2.0f;
+  const float extent = std::max(1.0f, (vertical ? box.max.y - box.min.y : box.max.x - box.min.x) - 2.0f * edge);
+  float lo = 0.0f, hi = 0.0f;
+  if (!same(box, f.box)) {
+    f.from = sliderValue(f, &lo, &hi);
+    f.x0 = f.lx;
+    f.y0 = f.ly;
+    f.box = box;
+    f.relative = true;
+    f.wrote = f.from;
+  }
+  // Something else moved it (a controller): on from there.
+  if (const float now = sliderValue(f, &lo, &hi); f.relative && now != f.wrote) {
+    f.from = f.wrote = now;
+    f.x0 = f.lx;
+    f.y0 = f.ly;
+  }
+  f.lx = x;
+  f.ly = y;
+  if (f.relative) {
+    const float along = vertical ? f.y0 - y : x - f.x0;
+    if (along == 0.0f) return;
+    sliderValue(f, &lo, &hi);
+    sliderPut(f, std::min(hi, std::max(lo, f.from + along * (hi - lo) / extent)));
+    f.wrote = sliderValue(f, &lo, &hi);
+    return;
+  }
+  sliderValue(f, &lo, &hi);
+  const float along = vertical ? box.max.y - edge - y : x - box.min.x - edge;
+  sliderPut(f, lo + std::min(1.0f, std::max(0.0f, along / extent)) * (hi - lo));
 }
 
 void Ui::finger(int id, Touch what, float x, float y) {
@@ -3497,6 +3939,8 @@ void Ui::finger(int id, Touch what, float x, float y) {
     if (f.pad) perform_.release(f.track, f.clip);
     f = Finger();
   };
+  if (what == Touch::Cancel)
+    for (Finger& f : fingers_) f.turn.key = 0;   // the system took the touch: no tap
   if (what == Touch::Cancel) {
     for (Finger& f : fingers_)
       if (f.id >= 0) letGo(f);
@@ -3508,11 +3952,13 @@ void Ui::finger(int id, Touch what, float x, float y) {
     if (each.id == (what == Touch::Down ? -1 : id)) { f = &each; break; }
   if (!f || id < 0) return;
   if (what == Touch::Up) {
+    turnEnd(f->turn);
     letGo(*f);
     applyRepeats();
     return;
   }
   if (what == Touch::Move) {
+    if (f->turn.key) turnMove(f->turn, x);
     if (f->slider) slide(*f, x, y);
     if (f->repeat > 0.0) {
       if (const double beats = repeatAt(f->track, x, y); beats > 0.0) f->repeat = beats;
@@ -3522,9 +3968,16 @@ void Ui::finger(int id, Touch what, float x, float y) {
   }
 
   // Down. Something open over the grid (a menu) keeps the grid from every finger, as it does from the first.
-  if (mapping_) return (void)pickAt(x, y);
+  if (stripShown_ && errorBox_.contains(ImVec2(x, y))) return dismissStrip();   // nothing under it hears the tap
+  if (mapping_) {
+    if (scenePageBox_.contains(ImVec2(x, y))) return turnScenes();
+    if (trackPageBox_.contains(ImVec2(x, y))) return turnTracks();
+    return (void)pickAt(x, y);
+  }
   if (groupsOpen() || ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel)) return;
   const ImVec2 at(x, y);
+  if (scenePageBox_.contains(at)) return turnScenes();
+  if (trackPageBox_.contains(at)) return turnTracks();
   // EDIT and MASTER work with EDIT on as well: the first is the way out of it.
   if (editBox_.contains(at)) return toggleEdit();
   if (masterBox_.contains(at)) {
@@ -3545,7 +3998,7 @@ void Ui::finger(int id, Touch what, float x, float y) {
   f->id = id;   // held even over nothing, so its Up finds it
   for (int t = 0; t < gridTracks_; t++) {
     if (stopBox(t).contains(at)) {
-      if (perform_.stopTrack(t) < 0) note("the stop was refused");
+      if (perform_.stopTrack(t) < 0) refuse("the stop was refused");
       return;
     }
     for (int s = 0; s < gridScenes_; s++) {
@@ -3567,8 +4020,12 @@ void Ui::finger(int id, Touch what, float x, float y) {
     for (MixControl c : {MixControl::Volume, MixControl::Pan, MixControl::Low, MixControl::Mid, MixControl::High, MixControl::Filter, MixControl::Delay, MixControl::Reverb, MixControl::Crossfader}) {
       if (!mixBox(t, c).contains(at)) continue;
       f->track = t;
-      f->slider = true;
       f->control = c;
+      if (phone_ && (c == MixControl::Pan || c == MixControl::Filter)) return turnStart(f->turn, t, c == MixControl::Pan, x, y);
+      f->slider = true;
+      f->box = mixBox(t, c);
+      f->lx = x;
+      f->ly = y;
       slide(*f, x, y);
       return;
     }
@@ -3589,6 +4046,9 @@ void Ui::finger(int id, Touch what, float x, float y) {
       f->clip = stemClip();
       f->slider = true;
       f->control = c;
+      f->box = mixBox(id, c);
+      f->lx = x;
+      f->ly = y;
       slide(*f, x, y);
       return;
     }
@@ -3829,10 +4289,12 @@ int Ui::padDown(int track, int scene) {
     return -1;
   }
   const session::Cell cell = set.cell(track, scene);
-  if (cell.kind == session::CellKind::Stop && perform_.stopTrack(track) < 0) note("the stop was refused");
+  if (cell.kind == session::CellKind::Stop && perform_.stopTrack(track) < 0) refuse("the stop was refused");
   if (cell.kind != session::CellKind::Clip) return -1;
+  if (const session::Clip* clip = set.clip(cell.clip); !clip || clip->audio.empty())
+    refuse((clip ? clip->name : std::string("this pad")) + (songProgress(cell.clip) >= 0.0 ? " is still being rendered" : " has no sound yet: EDIT, then IMPORT"));
   std::string why;
-  if (perform_.press(track, scene, &why) < 0 && !why.empty()) note(why);
+  if (perform_.press(track, scene, &why) < 0 && !why.empty()) refuse(why);
   return cell.clip;
 }
 
@@ -3864,7 +4326,7 @@ void Ui::actButton(const MidiBinding& b, bool down) {
       if (down) launchScene(b.index);
       return;
     case MidiTarget::Stop:
-      if (down && perform_.stopTrack(b.track) < 0) note("the stop was refused");
+      if (down && perform_.stopTrack(b.track) < 0) refuse("the stop was refused");
       return;
     case MidiTarget::Mute:
       if (down || !toggle) perform_.mixer().setMute(b.track, toggle ? !perform_.mixer().mute(b.track) : down);
@@ -4156,6 +4618,9 @@ void Ui::drawMidiMarks(ImDrawList* dl) {
   if (box.valid) dl->AddRect(ImVec2(box.min.x - S(1), box.min.y - S(1)), ImVec2(box.max.x + S(1), box.max.y + S(1)), kGreen, 0.0f, 0, S(5));
 }
 
+// The longest of the MIDI panel's help lines, as it wraps.
+float Ui::midiHelpHeight(float width) const { return gFont->CalcTextSizeA(ImGui::GetFontSize(), FLT_MAX, width, kMidiHelp).y; }
+
 void Ui::midiPanel(float width) {
   const float gap = ImGui::GetStyle().ItemSpacing.x * 0.5f;
   ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(gap, S(6)));
@@ -4234,7 +4699,7 @@ void Ui::midiPanel(float width) {
   ImGui::EndDisabled();
   ImGui::PushStyleColor(ImGuiCol_Text, ImGui::ColorConvertU32ToFloat4(kMuted));
   ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + width);
-  ImGui::TextUnformatted(learned && choice ? kHelp[(int)b.mode] : "MIX, EQ and FX still turn the page. SAVE keeps the map in the set.");
+  ImGui::TextUnformatted(learned && choice ? kHelp[(int)b.mode] : kMidiHelp);
   ImGui::PopTextWrapPos();
   ImGui::PopStyleColor();
   ImGui::PopStyleVar();

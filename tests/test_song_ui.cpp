@@ -286,10 +286,12 @@ int main() {
     // On a phone, folded and open.
     for (const ImVec2& size : {ImVec2(412, 900), ImVec2(840, 720)}) {
       io.DisplaySize = size;
+      ui.setEditing(true);   // a phone's clip panel comes with EDIT
       frame(ui, 2);
       check(ui.songBox().valid && ui.songBox().max.x <= size.x && ui.songBox().max.y <= size.y, "SONG fits a phone");
     }
     io.DisplaySize = ImVec2(1280, 800);
+    ui.setEditing(false);
     frame(ui);
     check(ui.perform().saveSet(setFile, &why), "the set is saved " + why);
   }

@@ -445,7 +445,7 @@ void all(const std::filesystem::path& root) {
     check(!at(ui, 0, 0)->loop, where + "Ctrl+Y");
 
     // ---- the mark and the OPEN question
-    ui.setEditing(size.y < 480);   // a phone on its side has the panel only while it is used
+    ui.setEditing(size.x < 1100);   // a phone's panel comes with EDIT
     ui.showSet(true);
     frame(ui, 3);
     const Box mark = ui.unsavedBox();
@@ -470,7 +470,7 @@ void all(const std::filesystem::path& root) {
     tp::session::Set back;
     check(tp::session::loadSet(setFile, &back, &why) && back.clips[0].loop, where + "and nothing was written");
     change(ui, "loop", [](tp::session::Set* s) { s->clips[0].loop = false; });
-    ui.setEditing(size.y < 480);
+    ui.setEditing(size.x < 1100);
     ui.showSet(true);
     frame(ui, 2);
     dialog.next = setFile;
@@ -653,6 +653,78 @@ void all(const std::filesystem::path& root) {
     }
   }
 
+  // ---- what a second instance left; the guard that stays until the restored set has run; a file moved aside is said
+  {
+    const fs::path profile = dir / "profile3";
+    fs::create_directories(profile);
+    const std::string left = (profile / "autosave.tpset").string(), second = (profile / "autosave-2.tpset").string(),
+                      trying = (profile / "autosave.trying.tpset").string();
+    check(tp::session::saveSet(start, setFile, &why), "others: the set as it was");
+    const auto crashTwo = [&] {
+      auto a = open(setFile);
+      a->setAutosave(left, 30);
+      auto b = open(setFile);
+      b->setAutosave(left, 30);
+      change(*b, "loop", [](tp::session::Set* s) { s->clips[0].loop = false; });
+      b->autosaveNow();
+    };
+    crashTwo();
+    {
+      auto live = open(setFile);
+      live->setAutosave(second, 30);   // one that still runs holds its own
+      Ui ui(host);
+      ui.setAutosave(left, 30);
+      check(!ui.restoreAutosave(&why) && fs::exists(second), "others: a running instance's file is left alone");
+    }
+    {
+      Ui ui(host);
+      ui.setAutosave(left, 30);
+      check(ui.restoreAutosave(&why) && !ui.perform().set().clips[0].loop && ui.setPath() == setFile && !fs::exists(second),
+            "others: the second instance's work comes back when there is no first " + why);
+      ui.pump();
+      check(fs::exists(trying) && !fs::exists(left), "trying: the guard stays before the start");
+      ui.start();
+      for (int i = 0; i < 40; i++) ui.pump();
+      check(fs::exists(trying), "trying: and for a while after it");
+      std::this_thread::sleep_for(std::chrono::milliseconds(2100));
+      ui.pump();
+      check(!fs::exists(trying) && fs::exists(left), "trying: then the file has its name again");
+    }
+    for (int leaving = 0; leaving < 2; leaving++) {   // at once: an Android pause, or SAVE
+      Ui ui(host);
+      ui.setAutosave(left, 30);
+      check(ui.restoreAutosave(&why) && fs::exists(trying), "trying: restored again " + why);
+      if (leaving == 0) {
+        ui.autosaveNow();
+        check(!fs::exists(trying) && fs::exists(left), "trying: an autosave finishes the rename first");
+      } else {
+        check(ui.save(&why) && !fs::exists(trying) && !fs::exists(left), "trying: SAVE leaves neither");
+      }
+    }
+    check(tp::session::saveSet(start, setFile, &why), "others: the set as it was");
+    crashTwo();
+    fs::copy_file(second, left);
+    {
+      Ui ui(host);
+      ui.setAutosave(left, 30);
+      check(ui.restoreAutosave(&why) && !fs::exists(second) && fs::exists(profile / "autosave-old.tpset"),
+            "others: beside a first file the second's is kept aside");
+      ui.pump();
+      check(ui.error().find("autosave-old.tpset in " + profile.string()) != std::string::npos, "others: and said " + ui.error());
+      ui.autosaveNow();   // the first file has its name again
+      check(fs::exists(left), "others: it stays the first instance's");
+    }
+    {
+      Ui ui(host, start, dir.string());
+      ui.setAutosave(left, 30);   // as with --set: the file there is another run's
+      change(ui, "loop", [](tp::session::Set* s) { s->clips[0].loop = false; });
+      ui.autosaveNow();
+      ui.pump();
+      check(fs::exists(profile / "autosave-old2.tpset") && ui.error().find("autosave-old2.tpset in " + profile.string()) != std::string::npos,
+            "autosave: moving another run's file is said: " + ui.error());
+    }
+  }
+
   // ---- a tempo heard after SAVE
   {
     check(tp::session::saveSet(start, setFile, &why), "tempo: the set as it was");
@@ -799,6 +871,622 @@ void all(const std::filesystem::path& root) {
 }
 
 }  // namespace undo_tests
+
+// ---- the phone's layout while it plays (decision 68) ----------------------------------------------------------------------
+namespace phone_tests {
+
+using tp::ui::Ui;
+using Box = tp::ui::Ui::Box;
+using Mix = tp::ui::Ui::MixControl;
+using Target = tp::session::MidiTarget;
+using Touch = tp::ui::Ui::Touch;
+
+tp::session::Set make(int tracks, int scenes) {
+  tp::session::Set set;
+  set.reset(tracks, scenes);
+  static const char* const kNames[4] = {"Rolling Bass", "Kick", "Supercalifragilistic", "Warm Analog Pad In D"};
+  for (int s = 0; s < scenes; s++)
+    for (int t = 0; t < tracks; t++) {
+      tp::session::Clip c;
+      c.name = kNames[(s + t) % 4];
+      set.addClip(t, s, c);
+    }
+  return set;
+}
+
+ImVec2 mid(const Box& b) { return ImVec2((b.min.x + b.max.x) * 0.5f, (b.min.y + b.max.y) * 0.5f); }
+float high(const Box& b) { return b.valid ? b.max.y - b.min.y : 0.0f; }
+bool over(const Box& a, const Box& b) {   // more than the border two neighbours share
+  return a.valid && b.valid && std::min(a.max.x, b.max.x) - std::max(a.min.x, b.min.x) > 1.5f &&
+         std::min(a.max.y, b.max.y) - std::max(a.min.y, b.min.y) > 1.5f;
+}
+bool same(const Box& a, const Box& b) { return a.valid == b.valid && a.min.x == b.min.x && a.min.y == b.min.y && a.max.x == b.max.x && a.max.y == b.max.y; }
+
+void click(Ui& ui, const Box& box, int button = 0) {
+  ImGuiIO& in = ImGui::GetIO();
+  in.AddMousePosEvent(mid(box).x, mid(box).y);
+  frame(ui);
+  in.AddMouseButtonEvent(button, true);
+  frame(ui);
+  in.AddMouseButtonEvent(button, false);
+  frame(ui, 2);
+}
+
+int tracksShown(const Ui& ui, int of) { int n = 0; for (int t = 0; t < of; t++) n += ui.cellBox(t, 0).valid; return n; }
+int scenesShown(const Ui& ui, int of) { int n = 0; for (int s = 0; s < of; s++) n += ui.cellBox(0, s).valid; return n; }
+
+// Every control that is drawn: inside the window, and none on another.
+bool clear(const Ui& ui, int tracks, int scenes, ImVec2 size, ImVec2 from = ImVec2()) {
+  std::vector<Box> boxes = ui.barCells();
+  for (int t = 0; t < tracks; t++) {
+    for (int s = 0; s < scenes; s++) boxes.push_back(ui.cellBox(t, s));
+    boxes.push_back(ui.stopBox(t));
+    for (Mix c : {Mix::Volume, Mix::Pan, Mix::Mute, Mix::Solo, Mix::Assign, Mix::Low, Mix::Mid, Mix::High, Mix::Filter, Mix::Repeat, Mix::Delay, Mix::Reverb, Mix::Echo})
+      boxes.push_back(ui.mixBox(t, c));
+  }
+  for (int s = 0; s < scenes; s++) boxes.push_back(ui.targetBox(Target::Scene, 0, s));
+  for (int i = 0; i < 4; i++) boxes.push_back(ui.mixBox(i, Mix::Page));
+  for (int id = 0; id <= 8; id++) {
+    boxes.push_back(ui.mixBox(id, Mix::StemName));
+    boxes.push_back(ui.mixBox(id, Mix::StemLevel));
+  }
+  for (const Box& b : {ui.stopAllBox(), ui.scenePageBox(), ui.trackPageBox(), ui.mixBox(0, Mix::Crossfader), ui.mixBox(0, Mix::Curve), ui.mixBox(0, Mix::StemLow),
+                       ui.mixBox(0, Mix::StemHigh), ui.stemBox(Ui::StemSpot::Groups), ui.waveBox(), ui.loopBox(), ui.saveBox(), ui.undoRedoBox(false), ui.panelTab(0), ui.panelTab(1)})
+    boxes.push_back(b);
+  bool fine = true;
+  for (size_t i = 0; i < boxes.size(); i++) {
+    const Box& a = boxes[i];
+    if (!a.valid) continue;
+    fine = fine && a.min.x >= from.x - 0.5f && a.min.y >= from.y - 0.5f && a.max.x <= size.x + 0.5f && a.max.y <= size.y + 0.5f && a.max.x > a.min.x && a.max.y > a.min.y;
+    for (size_t j = i + 1; j < boxes.size() && fine; j++)
+      if (over(a, boxes[j])) {
+        std::printf("      %zu (%g %g %g %g) on %zu (%g %g %g %g)\n", i, a.min.x, a.min.y, a.max.x, a.max.y, j, boxes[j].min.x, boxes[j].min.y, boxes[j].max.x, boxes[j].max.y);
+        fine = false;
+      }
+  }
+  return fine;
+}
+
+void all(tp::HostCore& host) {
+  ImGuiIO& in = ImGui::GetIO();
+  const ImVec2 was = in.DisplaySize;
+  in.AddMousePosEvent(-1.0f, -1.0f);
+
+  // ---- what the two sizes of the Fold show while playing, and how large
+  for (const bool folded : {false, true}) {
+    const ImVec2 size = folded ? ImVec2(475, 694) : ImVec2(843, 543);
+    in.DisplaySize = size;
+    const std::string at = folded ? "phone folded: " : "phone unfolded: ";
+    Ui ui(host, make(8, 8));
+    frame(ui, 3);
+    check(tracksShown(ui, 8) == (folded ? 4 : 8) && scenesShown(ui, 8) == (folded ? 6 : 5),
+          at + std::to_string(tracksShown(ui, 8)) + " tracks, " + std::to_string(scenesShown(ui, 8)) + " scenes");
+    check(!ui.loopBox().valid && !ui.panelTab(0).valid && !ui.undoRedoBox(false).valid && !ui.saveBox().valid, at + "no panel while it plays");
+    check(high(ui.cellBox(0, 0)) >= 47.5f && high(ui.mixBox(0, Mix::Volume)) >= 44.0f && high(ui.mixBox(0, Mix::Crossfader)) >= 44.0f &&
+              high(ui.mixBox(0, Mix::Mute)) >= 36.0f && high(ui.stopBox(0)) >= 32.0f && high(ui.stopAllBox()) >= 32.0f && high(ui.mixBox(0, Mix::Page)) >= 36.0f,
+          at + "pad " + std::to_string((int)high(ui.cellBox(0, 0))) + ", fader " + std::to_string((int)high(ui.mixBox(0, Mix::Volume))) + ", crossfader " +
+              std::to_string((int)high(ui.mixBox(0, Mix::Crossfader))) + ", tab " + std::to_string((int)high(ui.mixBox(0, Mix::Page))) + ", stop " +
+              std::to_string((int)high(ui.stopBox(0))));
+    check(ui.mixBox(0, Mix::Curve).max.x <= ui.mixBox(0, Mix::Crossfader).min.x, at + "CURVE is left of the crossfader");
+
+    // Two lines where one is too short, inside the pad.
+    const Ui::PadMarks two = ui.padMarks(0, 0), one = ui.padMarks(1, 0);
+    check(high(two.name) > 1.6f * high(one.name) || folded, at + "a name that is too long for a line takes two");
+    bool inside = true;
+    for (int t = 0; t < 8; t++)
+      for (int s = 0; s < 8; s++) {
+        const Box cell = ui.cellBox(t, s), name = ui.padMarks(t, s).name;
+        if (cell.valid) inside = inside && name.valid && name.min.x >= cell.min.x && name.max.x <= cell.max.x && name.min.y >= cell.min.y && name.max.y <= cell.max.y;
+      }
+    check(inside, at + "and no name leaves its pad");
+
+    // The tabs are in one place, and PAN is on the EQ page.
+    Box tabs[4];
+    for (int i = 0; i < 4; i++) tabs[i] = ui.mixBox(i, Mix::Page);
+    check(ui.mixBox(0, Mix::Volume).valid && !ui.mixBox(0, Mix::Pan).valid && !ui.targetBox(Target::Pan, 0, 0).valid, at + "no PAN on MIX");
+    for (int page : {1, 2, 3, 4}) {
+      ui.setMixPage(page);
+      frame(ui, 2);
+      bool still = true;
+      for (int i = 0; i < 4; i++) still = still && same(tabs[i], ui.mixBox(i, Mix::Page));
+      check(still && clear(ui, 8, 8, size), at + "page " + std::to_string(page) + ": the tabs stay, nothing on anything");
+    }
+    check(scenesShown(ui, 8) >= 3, at + "three scenes above STEMS");
+    ui.setMixPage(1);
+    frame(ui, 2);
+    const Box pan = ui.mixBox(1, Mix::Pan), filter = ui.mixBox(1, Mix::Filter);
+    check(pan.valid && filter.valid && filter.max.x <= pan.min.x && filter.min.y == pan.min.y && pan.min.y >= ui.mixBox(1, Mix::Low).max.y && high(pan) >= 36.0f,
+          at + "FILTER and PAN side by side under the bands");
+    tp::session::MixerState& mix = ui.perform().mixer();
+    const int centre = tp::session::MixerState::kCentrePan;
+
+    // The mouse: a press jumps nothing, a drag moves it from where it was, a double click is the middle.
+    frame(ui, 30);
+    in.AddMousePosEvent(pan.min.x + 3.0f, mid(pan).y);
+    frame(ui);
+    in.AddMouseButtonEvent(0, true);
+    frame(ui);
+    check(mix.pan(1) == centre, at + "a press on PAN moves nothing");
+    in.AddMousePosEvent(pan.min.x + 43.0f, mid(pan).y);
+    frame(ui, 2);
+    in.AddMouseButtonEvent(0, false);
+    frame(ui, 2);
+    check(mix.pan(1) > centre + 30 && mix.pan(1) < centre + 90, at + "a drag does: " + std::to_string(mix.pan(1)));
+    frame(ui, 30);
+    for (int i = 0; i < 2; i++) click(ui, pan);
+    check(mix.pan(1) == centre, at + "a double click centres it");
+
+    // A second finger, the same way.
+    ui.finger(1, Touch::Down, pan.min.x + 3.0f, mid(pan).y);
+    check(mix.pan(1) == centre, at + "a finger's touch moves nothing");
+    ui.finger(1, Touch::Move, pan.min.x - 37.0f, mid(pan).y);
+    ui.finger(1, Touch::Up, 0.0f, 0.0f);
+    check(mix.pan(1) < centre - 30 && mix.pan(1) > centre - 90, at + "and its drag does: " + std::to_string(mix.pan(1)));
+    ui.finger(2, Touch::Down, mid(filter).x, mid(filter).y);
+    ui.finger(2, Touch::Move, mid(filter).x + 40.0f, mid(filter).y);
+    ui.finger(2, Touch::Up, 0.0f, 0.0f);
+    check(mix.filter(1) > 300 && mix.filter(1) < 700, at + "FILTER too: " + std::to_string(mix.filter(1)));
+
+    // The menu, and a controller, which goes on moving it from another page.
+    frame(ui, 30);
+    click(ui, pan, 1);
+    check(ui.menuItem(0).valid && ui.menuItem(1).valid, at + "PAN's right-click menu");
+    click(ui, ui.menuItem(0));
+    check(mix.pan(1) == centre, at + "and its RESET");
+    in.AddMousePosEvent(-1.0f, -1.0f);
+    ui.setMapping(true);
+    ui.setMixPage(0);
+    frame(ui, 2);
+    check(ui.pickAt(mid(ui.mixBox(1, Mix::Page)).x, mid(ui.mixBox(1, Mix::Page)).y), at + "a tab while mapping");
+    frame(ui, 2);
+    check(ui.pickAt(mid(ui.mixBox(1, Mix::Pan)).x, mid(ui.mixBox(1, Mix::Pan)).y) && ui.picked() && ui.picked()->target == Target::Pan, at + "PAN is picked");
+    ui.midiMessage({0xb0, 30, 64});
+    ui.setMapping(false);
+    ui.setMixPage(0);
+    frame(ui, 2);
+    ui.midiMessage({0xb0, 30, 64});
+    ui.midiMessage({0xb0, 30, 127});
+    check(mix.pan(1) == 255, at + "and the knob moves it with its page away: " + std::to_string(mix.pan(1)));
+
+    // EDIT, CUE, MIDI and a question bring the panel.
+    ui.select(0, 0);
+    ui.setEditing(true);
+    frame(ui, 2);
+    check(ui.loopBox().valid && ui.panelTab(1).valid && ui.undoRedoBox(false).valid && clear(ui, 8, 8, size), at + "EDIT brings the panel");
+    check(scenesShown(ui, 8) >= 3, at + "with three scenes left");
+    ui.setEditing(false);
+    frame(ui, 2);
+    check(!ui.loopBox().valid && !ui.panelTab(1).valid, at + "and it goes with it");
+    ui.showSet(true);
+    ui.setCueing(true);
+    frame(ui, 2);
+    check(ui.cueOutBox(0).valid && ui.panelTab(1).valid == false, at + "CUE brings it");
+    ui.setCueing(false);
+    ui.setMapping(true);
+    frame(ui, 2);
+    check(ui.midiModeBox().valid, at + "so does MIDI");
+    ui.setMapping(false);
+    ui.showSet(false);
+    frame(ui, 2);
+    check(!ui.midiModeBox().valid || !ui.loopBox().valid, at + "and it goes again");
+    ui.edit([](tp::session::Set* s, std::string*) { s->name = "Changed"; return true; }, "test");
+    ui.askQuit();
+    frame(ui, 2);
+    check(ui.askBox(Ui::Answer::Cancel).valid && ui.unsavedBox().valid, at + "a question opens it by itself");
+    ui.answer(Ui::Answer::Cancel);
+    frame(ui, 2);
+    check(!ui.askBox(Ui::Answer::Cancel).valid && !ui.unsavedBox().valid, at + "and closes it");
+
+    // An error lies over the track heads and moves nothing.
+    const Box pad = ui.cellBox(0, 0), fade = ui.mixBox(0, Mix::Crossfader);
+    check(!ui.errorBox().valid, at + "no error, no strip");
+    ui.importSelected("/no/such/file.wav");
+    frame(ui, 2);
+    check(!ui.error().empty() && ui.errorBox().valid && ui.errorBox().max.y <= pad.min.y && ui.errorBox().min.x >= pad.min.x - 0.5f &&
+              ui.errorBox().max.x <= size.x,
+          at + "an error is shown over the track heads");
+    check(same(pad, ui.cellBox(0, 0)) && same(fade, ui.mixBox(0, Mix::Crossfader)), at + "and nothing moves for it");
+  }
+
+  // ---- a set of four scenes fills the room with taller pads
+  {
+    in.DisplaySize = ImVec2(475, 694);
+    Ui ui(host, make(4, 4));
+    frame(ui, 3);
+    check(scenesShown(ui, 4) == 4 && high(ui.cellBox(0, 0)) > 60.0f && !ui.scenePageBox().valid && !ui.trackPageBox().valid, "phone: four scenes, taller pads");
+  }
+
+  // ---- many sizes and set shapes: nothing on anything, nothing outside, sizes a finger can hit
+  const ImVec2 sizes[] = {{475, 694}, {843, 543}, {344, 882}, {373, 900}, {412, 900}, {600, 900}, {694, 475}, {800, 380}, {900, 373},
+                          {716, 700}, {840, 720}, {1000, 600}, {1060, 700}, {1084, 700}, {475, 560}, {1280, 800}};
+  for (const ImVec2& size : sizes) {
+    in.DisplaySize = size;
+    in.AddMousePosEvent(-1.0f, -1.0f);
+    const bool phone = size.x <= 1084.0f, folded = size.x <= 724.0f;
+    std::string bad;
+    for (const int n : {1, 4, 8, 16}) {
+      Ui ui(host, make(n, n));
+      for (int state = 0; state < 9; state++) {
+        ui.setEditing(state == 4);
+        ui.setCueing(state == 5);
+        ui.setMapping(state == 6);
+        ui.showSet(state == 7);
+        if (state == 7) ui.setEditing(true);
+        ui.setMixPage(state < 4 ? state : state == 8 ? 4 : 0);
+        frame(ui, 2);
+        const std::string where = " " + std::to_string(n) + "x" + std::to_string(n) + "/" + std::to_string(state);
+        bool fine = clear(ui, n, n, size) && ui.cellBox(0, 0).valid;
+        if (phone) fine = fine && high(ui.cellBox(0, 0)) >= 39.5f && tracksShown(ui, n) <= (folded ? 4 : 8);
+        if (phone && state < 4) {
+          fine = fine && !ui.panelTab(0).valid && high(ui.mixBox(0, Mix::Crossfader)) >= 44.0f && high(ui.stopBox(0)) >= 32.0f &&
+                 high(ui.mixBox(0, Mix::Page)) >= 36.0f;
+          if (state == 0) fine = fine && high(ui.mixBox(0, Mix::Volume)) >= 44.0f && high(ui.mixBox(0, Mix::Mute)) >= 36.0f;
+          if (folded) fine = fine && tracksShown(ui, n) == std::min(n, 4);
+        }
+        if (!fine) bad += where;
+      }
+    }
+    check(bad.empty(), "layout " + std::to_string((int)size.x) + " x " + std::to_string((int)size.y) + ": every state and shape" + (bad.empty() ? std::string() : " but" + bad));
+  }
+  in.DisplaySize = was;
+}
+
+// A hand on a fader while the fader goes away, or something else moves it; double taps; the pages with MIDI on.
+void hands(tp::HostCore& host) {
+  ImGuiIO& in = ImGui::GetIO();
+  const ImVec2 open(843, 543), cover(475, 694);
+  const auto put = [&](float x, float y) { in.AddMousePosEvent(x, y); };
+  const auto button = [&](bool down) { in.AddMouseButtonEvent(0, down); };
+  in.DisplaySize = open;
+  {
+    Ui ui(host, make(8, 8));
+    put(-1, -1);
+    frame(ui, 3);
+    auto& m = ui.perform().mixer();
+
+    // Its page away and back under a finger that moves meanwhile.
+    ui.setMixPage(1);
+    frame(ui, 3);
+    Box b = ui.mixBox(1, Mix::Low);
+    ui.finger(1, Touch::Down, mid(b).x, b.min.y + 8);
+    const int low = m.eq(1, 0);
+    ui.setMixPage(0);
+    frame(ui, 3);
+    ui.finger(1, Touch::Move, mid(b).x, b.min.y + 30);
+    ui.setMixPage(1);
+    frame(ui, 3);
+    ui.finger(1, Touch::Move, mid(b).x, b.min.y + 31);
+    ui.finger(1, Touch::Up, 0, 0);
+    check(std::abs(m.eq(1, 0) - low) <= 12, "a fader that comes back under a finger does not jump: " + std::to_string(low) + " -> " + std::to_string(m.eq(1, 0)));
+
+    for (const Mix knob : {Mix::Filter, Mix::Pan}) {
+      const bool pan = knob == Mix::Pan;
+      const auto value = [&] { return pan ? m.pan(1) : m.filter(1); };
+      if (pan) m.setPan(1, 200);
+      else m.setFilter(1, 500);
+      const int was = value();
+      b = ui.mixBox(1, knob);
+      frame(ui, 40);
+      ui.finger(1, Touch::Down, mid(b).x, mid(b).y);
+      ui.setMixPage(0);
+      frame(ui, 3);
+      ui.finger(1, Touch::Move, mid(b).x + 120, mid(b).y);
+      check(value() == was, pan ? "PAN that is not on the screen does not move" : "FILT that is not on the screen does not move");
+      ui.finger(1, Touch::Up, 0, 0);
+      ui.finger(1, Touch::Down, mid(b).x, mid(b).y);   // over the MIX page: not a second tap
+      ui.finger(1, Touch::Up, 0, 0);
+      ui.setMixPage(1);
+      frame(ui, 3);
+      check(value() == was, "and lifting over nothing is no tap");
+    }
+
+    // Something else moves a fader that is held after it moved.
+    for (int byFinger = 0; byFinger < 2; byFinger++) {
+      in.DisplaySize = open;
+      ui.setCueing(false);
+      ui.setMixPage(0);
+      m.setVolume(1, 130);
+      put(-1, -1);
+      frame(ui, 40);
+      b = ui.mixBox(1, Mix::Volume);
+      const float x = mid(b).x, y = mid(b).y;
+      if (byFinger)
+        ui.finger(1, Touch::Down, x, y);
+      else {
+        put(x, y);
+        frame(ui);
+        button(true);
+      }
+      frame(ui, 2);
+      ui.setCueing(true);
+      frame(ui, 3);
+      const auto move = [&](float to) {
+        if (byFinger) ui.finger(1, Touch::Move, to, y);
+        else put(to, y);
+        frame(ui, 2);
+      };
+      move(x + 3);
+      m.setVolume(1, 20);
+      frame(ui, 2);
+      move(x + 4);
+      check(std::abs(m.volume(1) - 20) <= 10, std::string("a held fader goes on from where a controller put it") + (byFinger ? ", under a finger: " : ": ") + std::to_string(m.volume(1)));
+      if (byFinger)
+        ui.finger(1, Touch::Up, 0, 0);
+      else
+        button(false);
+      frame(ui, 2);
+    }
+    ui.setCueing(false);
+
+    // Two taps a finger's width apart.
+    m.setVolume(1, 60);
+    put(-1, -1);
+    frame(ui, 40);
+    b = ui.mixBox(1, Mix::Volume);
+    for (int tap = 0; tap < 2; tap++) {
+      put(b.min.x + 30.0f + (float)tap * 10.0f, mid(b).y);
+      frame(ui);
+      button(true);
+      frame(ui, 2);
+      button(false);
+      frame(ui, 2);
+    }
+    check(m.volume(1) == tp::session::MixerState::kUnityVolume, "two taps 10 points apart reset a fader: " + std::to_string(m.volume(1)));
+  }
+  for (int byFinger = 0; byFinger < 2; byFinger++) {
+    in.DisplaySize = cover;
+    Ui ui(host, make(8, 8));
+    put(-1, -1);
+    frame(ui, 3);
+    ui.setMapping(true);
+    frame(ui, 3);
+    for (const bool tracks : {false, true}) {
+      const Box page = tracks ? ui.trackPageBox() : ui.scenePageBox();
+      const bool before = ui.cellBox(0, 0).valid;
+      if (byFinger) {
+        ui.finger(2, Touch::Down, mid(page).x, mid(page).y);
+        ui.finger(2, Touch::Up, 0, 0);
+        frame(ui, 3);
+      } else {
+        click(ui, page);
+      }
+      check(page.valid && before && !ui.cellBox(0, 0).valid, std::string("with MIDI on the ") + (tracks ? "track" : "scene") + " page turns" + (byFinger ? " for a finger" : " for the mouse"));
+      if (byFinger) {
+        for (int k = 0; k < 8 && !ui.cellBox(0, 0).valid; k++) {
+          ui.finger(2, Touch::Down, mid(page).x, mid(page).y);
+          ui.finger(2, Touch::Up, 0, 0);
+          frame(ui, 3);
+        }
+      } else {
+        for (int k = 0; k < 8 && !ui.cellBox(0, 0).valid; k++) click(ui, page);
+      }
+    }
+    ui.setMapping(false);
+  }
+  in.DisplaySize = ImVec2(1280, 800);
+}
+
+// ---- what real fingers found (decision 68) -------------------------------------------------------------------------------
+
+void fingers(tp::HostCore& host) {
+  ImGuiIO& in = ImGui::GetIO();
+  const ImVec2 open(843, 543), cover(475, 694);
+  const auto put = [&](float x, float y) { in.AddMousePosEvent(x, y); };
+  const auto button = [&](bool down) { in.AddMouseButtonEvent(0, down); };
+
+  // A held fader whose box moves or changes size goes on from where it is: no jump.
+  enum { Volume, Low, Cross };
+  static const char* const kWhat[3] = {"volume", "EQ low", "crossfader"};
+  for (int which = Volume; which <= Cross; which++)
+    for (int fold = 0; fold < 2; fold++)
+      for (int byFinger = 0; byFinger < 2; byFinger++) {
+        in.DisplaySize = open;
+        Ui ui(host, make(8, 8));
+        ui.setMixPage(which == Low ? 1 : 0);
+        put(-1, -1);
+        frame(ui, 3);
+        const Mix control = which == Volume ? Mix::Volume : which == Low ? Mix::Low : Mix::Crossfader;
+        const int track = which == Cross ? 0 : 1;
+        const auto value = [&] {
+          const auto& m = ui.perform().mixer();
+          return which == Volume ? (double)m.volume(1) : which == Low ? (double)m.eq(1, 0) : (double)m.crossfader();
+        };
+        const Box b = ui.mixBox(track, control);
+        const ImVec2 at(which == Cross ? b.min.x + (b.max.x - b.min.x) * 0.3f : mid(b).x, which == Cross ? mid(b).y : b.min.y + (b.max.y - b.min.y) * 0.3f);
+        if (byFinger)
+          ui.finger(1, Touch::Down, at.x, at.y);
+        else {
+          put(at.x, at.y);
+          frame(ui);
+          button(true);
+        }
+        frame(ui, 2);
+        const double held = value();
+        if (fold)
+          in.DisplaySize = cover;
+        else
+          ui.setCueing(true);
+        frame(ui, 3);
+        const bool still = value() == held;
+        if (byFinger)
+          ui.finger(1, Touch::Move, at.x + 1, at.y + 1);
+        else
+          put(at.x + 1, at.y + 1);
+        frame(ui, 2);
+        const double range = which == Low ? 0.06 * std::max(1.0, std::fabs(held)) + 40.0 : which == Volume ? 10.0 : 0.05;   // about a pixel's worth
+        const bool near = std::fabs(value() - held) <= range;
+        if (byFinger)
+          ui.finger(1, Touch::Up, 0, 0);
+        else
+          button(false);
+        frame(ui, 2);
+        check(still && near, std::string(kWhat[which]) + (byFinger ? " under a finger" : " under the mouse") + (fold ? " through a fold" : " as CUE opens") +
+                                 ": " + std::to_string(held) + " -> " + std::to_string(value()));
+      }
+
+  // PAN: a dead zone, a notch at centre, two taps to centre; two flicks are not two taps.
+  in.DisplaySize = open;
+  {
+    Ui ui(host, make(8, 8));
+    ui.setMixPage(1);
+    put(-1, -1);
+    frame(ui, 3);
+    auto& m = ui.perform().mixer();
+    const Box b = ui.mixBox(1, Mix::Pan);
+    const ImVec2 c = mid(b);
+    m.setPan(1, 60);
+    put(c.x, c.y);
+    frame(ui);
+    button(true);
+    frame(ui);
+    put(c.x + 4, c.y);
+    frame(ui);
+    check(m.pan(1) == 60, "PAN does not move for a finger that only rolls");
+    bool notched = true, centred = false;
+    for (int dx = 8; dx <= 150; dx++) {
+      put(c.x + (float)dx, c.y);
+      frame(ui);
+      notched = notched && (m.pan(1) == 128 || std::abs((int)m.pan(1) - 128) > 6);
+      centred = centred || m.pan(1) == 128;
+    }
+    button(false);
+    frame(ui, 40);
+    check(notched && centred, "PAN has a notch at centre");
+    for (int finger = 0; finger < 2; finger++) {
+      m.setPan(1, 200);
+      for (int tap = 0; tap < 2; tap++) {
+        if (finger) {
+          ui.finger(1, Touch::Down, c.x, c.y);
+          ui.finger(1, Touch::Up, 0, 0);
+          frame(ui, 3);
+        } else {
+          put(c.x, c.y);
+          frame(ui);
+          button(true);
+          frame(ui, 2);
+          button(false);
+          frame(ui, 2);
+        }
+      }
+      check(m.pan(1) == 128, finger ? "two taps of a second finger centre PAN" : "two taps centre PAN");
+      frame(ui, 40);
+    }
+    m.setPan(1, 250);
+    for (int flick = 0; flick < 2; flick++) {
+      put(c.x, c.y);
+      frame(ui);
+      button(true);
+      frame(ui);
+      put(c.x - 30, c.y);
+      frame(ui);
+      button(false);
+      frame(ui, 2);
+    }
+    check(m.pan(1) != 128 && m.pan(1) < 250, "two quick flicks do not reset PAN: " + std::to_string(m.pan(1)));
+  }
+
+  // EDIT shows the pad it is about; CUE leaves the grid its scenes; a second finger turns the pages; four tracks stay.
+  for (int folded = 0; folded < 2; folded++) {
+    in.DisplaySize = folded ? cover : open;
+    Ui ui(host, make(8, 8));
+    put(-1, -1);
+    frame(ui, 4);
+    const int scene = scenesShown(ui, 8) - 1;
+    click(ui, ui.cellBox(0, scene));
+    ui.setEditing(true);
+    frame(ui, 3);
+    check(ui.cellBox(0, scene).valid, "EDIT has the selected pad on the screen");
+    ui.setEditing(false);
+    ui.setCueing(true);
+    frame(ui, 3);
+    check(scenesShown(ui, 8) >= (folded ? 4 : 3), "CUE leaves the grid its scenes: " + std::to_string(scenesShown(ui, 8)));
+    ui.setCueing(false);
+    frame(ui, 3);
+    for (const bool tracks : {false, true}) {
+      const Box page = tracks ? ui.trackPageBox() : ui.scenePageBox();
+      if (!page.valid) continue;
+      std::vector<Box> before;
+      for (int i = 0; i < 8; i++) before.push_back(tracks ? ui.cellBox(i, scene) : ui.cellBox(ui.cellBox(0, i).valid ? 0 : 4, i));
+      ui.finger(2, Touch::Down, mid(page).x, mid(page).y);
+      ui.finger(2, Touch::Up, 0, 0);
+      frame(ui, 3);
+      bool moved = false;
+      for (int i = 0; i < 8; i++) moved = moved || before[(size_t)i].valid != (tracks ? ui.cellBox(i, scene) : ui.cellBox(ui.cellBox(0, i).valid ? 0 : 4, i)).valid;
+      check(moved, tracks ? "a second finger turns the track page" : "a second finger turns the scene page");
+    }
+  }
+  in.DisplaySize = ImVec2(360, 694);
+  {
+    Ui ui(host, make(4, 8));
+    frame(ui, 4);
+    check(tracksShown(ui, 4) == 4, "a set of four tracks has all four on a narrow cover");
+  }
+
+  // The strip: over the track heads, gone by a tap or by itself; a refused press says why for a moment.
+  in.DisplaySize = cover;
+  {
+    Ui ui(host, make(8, 8));
+    put(-1, -1);
+    frame(ui, 4);
+    ui.importSelected("/no/such/file.wav");
+    frame(ui, 2);
+    const Box strip = ui.errorBox();
+    const Box first = ui.cellBox(0, 0), pages = ui.scenePageBox();
+    check(strip.valid && strip.max.y <= first.min.y && strip.min.x >= first.min.x - 0.5f && !over(strip, pages) && !over(strip, ui.trackPageBox()) &&
+              high(strip) >= 26.0f,
+          "an error is a strip over the track heads, clear of the pads and the page buttons");
+    click(ui, strip);
+    check(!ui.errorBox().valid, "a click takes the strip away");
+    ui.importSelected("/no/such/again.wav");
+    frame(ui, 2);
+    frame(ui, 60 * 9);
+    check(!ui.errorBox().valid && !ui.error().empty(), "the strip goes by itself, the error stays");
+    ui.importSelected("/no/such/other.wav");
+    frame(ui, 2);
+    ui.finger(3, Touch::Down, mid(ui.errorBox()).x, mid(ui.errorBox()).y);
+    ui.finger(3, Touch::Up, 0, 0);
+    frame(ui, 2);
+    check(!ui.errorBox().valid, "a tap takes the strip away");
+    click(ui, ui.cellBox(1, 1));   // a clip with no sound
+    check(ui.errorBox().valid, "a pad that cannot play says so in the strip");
+    frame(ui, 60 * 4);
+    check(!ui.errorBox().valid, "and not for long");
+  }
+
+  // The cutout and the bars: nothing is drawn there, and the layout goes by the width that is left.
+  const ImVec2 sizes[] = {open, cover, ImVec2(694, 475), ImVec2(1280, 800)};
+  for (const ImVec2 size : sizes) {
+    in.DisplaySize = size;
+    Ui ui(host, make(8, 8));
+    ui.setInsets(40, 30, 20, 24);
+    put(-1, -1);
+    bool fine = true;
+    for (int state = 0; state < 4; state++) {
+      ui.setEditing(state == 1);
+      ui.setCueing(state == 2);
+      ui.setMapping(state == 3);
+      frame(ui, 3);
+      fine = fine && clear(ui, 8, 8, ImVec2(size.x - 20, size.y - 24), ImVec2(40, 30));
+    }
+    check(fine, "every control is inside the safe area at " + std::to_string((int)size.x) + " x " + std::to_string((int)size.y));
+  }
+  for (const float width : {1100.0f, 740.0f}) {
+    in.DisplaySize = ImVec2(width, 694);
+    Ui ui(host, make(8, 8));
+    frame(ui, 4);
+    const bool panBefore = ui.mixBox(0, Mix::Pan).valid;
+    const int tracksBefore = tracksShown(ui, 8);
+    ui.setInsets(30, 0, 30, 0);
+    frame(ui, 4);
+    if (width > 1000)
+      check(panBefore && !ui.mixBox(0, Mix::Pan).valid, "insets that leave 1040 make it the phone's layout");
+    else
+      check(tracksBefore > 4 && tracksShown(ui, 8) == 4, "insets that leave 680 make it the cover's");
+  }
+  in.DisplaySize = ImVec2(1280, 800);
+}
+
+}  // namespace phone_tests
 
 int main() {
   tp::HostOptions options;
@@ -1846,6 +2534,7 @@ int main() {
         const size_t mine = desk ? 12 : cells.size() - 1;   // SET, EDIT, CUE, MIDI on a desk
         check(edit.valid && cells.size() > mine && edit.min.x == cells[mine].min.x && edit.min.y == cells[mine].min.y, at + "EDIT is in the bar");
         ui.showSet(true);
+        ui.setEditing(!desk);   // a phone's panel comes with EDIT
         frame(ui, 2);
         const Box master = ui.masterBox();
         check(master.valid && master.max.x <= z.w && master.max.y <= z.h && !over(master, ui.saveBox()), at + "MASTER is there with SET open");
@@ -1974,6 +2663,7 @@ int main() {
       in.AddMousePosEvent(-1.0f, -1.0f);
       tp::ui::Ui ui(host);
       ui.showSet(true);
+      ui.setEditing(true);
       frame(ui, 2);
       ui.perform().mixer().setMasterVolume(100);
       in.AddMousePosEvent(mid(ui.masterBox()).x, mid(ui.masterBox()).y);
@@ -2051,16 +2741,19 @@ int main() {
       const auto inside = [&](const tp::ui::Ui::Box& b) { return b.valid && b.min.x >= 0.0f && b.min.y >= 0.0f && b.max.x <= z.w + 0.5f && b.max.y <= z.h; };
       frame(ui, 2);
       const bool side = z.h < 480.0f;   // a phone on its side: no panel until it is asked for
+      const bool phone = z.w <= 1084.0f;   // ... and on a phone none at all while it plays
       check(inside(ui.midiBox()) && inside(ui.cueBox()) && inside(ui.editBox()), at + "the bar is inside the window");
-      if (!side) check(inside(ui.loopBox()) && inside(ui.syncBox()) && inside(ui.panelTab(1)), at + "and the panel");
-      if (!side) check(ui.loopBox().min.y >= ui.panelTab(1).max.y && ui.panelTab(1).min.y >= ui.mixBox(0, Mix::Crossfader).max.y, at + "below the mixer");
+      if (!side && !phone) check(inside(ui.loopBox()) && inside(ui.syncBox()) && inside(ui.panelTab(1)), at + "and the panel");
+      if (!side && !phone) check(ui.loopBox().min.y >= ui.panelTab(1).max.y && ui.panelTab(1).min.y >= ui.mixBox(0, Mix::Crossfader).max.y, at + "below the mixer");
+      if (phone) check(!ui.loopBox().valid && !ui.panelTab(1).valid, at + "no panel while it plays");
       int seenTracks = 0, seenScenes = 0;
       bool ok = true;
       for (int t = 0; t < z.tracks; t++) {
         if (!ui.cellBox(t, 0).valid) continue;
         seenTracks++;
         ok = ok && inside(ui.stopBox(t)) && ui.stopBox(t).max.y <= ui.mixBox(t, Mix::Volume).min.y;
-        for (Mix c : {Mix::Volume, Mix::Pan, Mix::Mute, Mix::Solo, Mix::Assign}) ok = ok && inside(ui.mixBox(t, c)) && ui.mixBox(t, c).max.x <= ui.cellBox(t, 0).max.x + 1.0f;
+        for (Mix c : {Mix::Volume, Mix::Pan, Mix::Mute, Mix::Solo, Mix::Assign})
+          if (!phone || c != Mix::Pan) ok = ok && inside(ui.mixBox(t, c)) && ui.mixBox(t, c).max.x <= ui.cellBox(t, 0).max.x + 1.0f;
       }
       for (int s = 0; s < z.scenes; s++) {
         if (!ui.cellBox(0, s).valid) continue;
@@ -2080,15 +2773,18 @@ int main() {
       }
       ui.showSet(true);
       frame(ui, 2);
-      if (side) {
-        check(!ui.saveBox().valid, at + "no panel until it is asked for");
+      if (side || phone) check(!ui.saveBox().valid, at + "no panel until it is asked for");
+      if (side || phone) {
         ui.showSet(false);
         ui.setEditing(true);
         frame(ui, 2);
-        check(inside(ui.loopBox()) && ui.cellBox(0, 0).valid && ui.stopBox(0).max.y <= ui.loopBox().min.y, at + "and then it takes the mixer's place");
-      } else {
-        check(inside(ui.saveBox()), at + "and SAVE");
+        const int shown = seenTracks < z.tracks ? seenTracks : 0;   // the page was turned above
+        check(inside(ui.loopBox()) && inside(ui.syncBox()) && inside(ui.panelTab(1)) && ui.cellBox(shown, 0).valid && ui.stopBox(shown).max.y <= ui.loopBox().min.y,
+              at + "and with EDIT it is under the grid");
+        ui.showSet(true);
+        frame(ui, 2);
       }
+      check(inside(ui.saveBox()), at + "and SAVE");
     }
     in.DisplaySize = was;
 
@@ -2996,6 +3692,10 @@ int main() {
     undo_tests::all(root);
     std::filesystem::remove_all(root, ec);
   }
+
+  phone_tests::all(host);
+  phone_tests::fingers(host);
+  phone_tests::hands(host);
 
   tp::ui::shutdown();
 

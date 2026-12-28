@@ -3,6 +3,7 @@
 //
 //   thunder_perform_shot --out shot.ppm [--playing] [--seconds N] [--set FILE.tpset] [--stems SONG [--groups]]
 //                        [--home DIR --grid TRACKS SCENES] [--queue] [--unsaved] [--ask-open] [--ask-quit] [--one-set] [--saved]
+//                        [--edit-on] [--error] [--long]
 //
 // `--set` opens a .tpset instead of the starter set; its folder is what the set's stored audio paths are relative to.
 //
@@ -184,6 +185,9 @@ int main(int argc, char** argv) {
   std::string setPath;
   bool playing = false;
   bool cue = false;
+  bool editOn = false;    // EDIT on, the second scene's first pad picked
+  bool failed = false;    // an error that is up
+  bool longNames = false; // long names on pads, tracks and scenes
   bool midi = false;
   bool setPanel = false;
   bool unsaved = false;   // the SET panel with a change that is not saved: the mark, and UNDO
@@ -211,6 +215,9 @@ int main(int argc, char** argv) {
     else if (a == "--fx") page = 2;
     else if (a == "--sends") page = 3;
     else if (a == "--cue") cue = true;
+    else if (a == "--edit-on") editOn = true;
+    else if (a == "--error") failed = true;
+    else if (a == "--long") longNames = true;
     else if (a == "--set-panel") setPanel = true;
     else if (a == "--unsaved") unsaved = setPanel = true;
     else if (a == "--ask-open") ask = 1;
@@ -270,7 +277,21 @@ int main(int argc, char** argv) {
       ui.pump();
     }
   }
+  if (longNames) {
+    ui.edit([](tp::session::Set* s, std::string*) {
+      static const char* const kLong[4] = {"Percussion Loop Long", "Supercalifragilistic", "Warm Analog Pad In D", "Kick"};
+      for (size_t i = 0; i < s->clips.size(); i++) s->clips[i].name = kLong[i % 4];
+      s->tracks[0].name = "DRUM MACHINE";
+      s->scenes[0].name = "INTRODUCTION";
+      return true;
+    }, "shot");
+  }
   ui.showSet(setPanel);
+  // A window no wider than the desk's has its panel only with EDIT, CUE, MIDI or a question.
+  if (editOn || (setPanel && width <= 1084)) {
+    ui.select(0, 1);
+    ui.setEditing(true);
+  }
   ui.setMixPage(page);
   if (!stems.empty()) {
     ui.edit([&](tp::session::Set* s, std::string*) {
@@ -361,6 +382,7 @@ int main(int argc, char** argv) {
     std::this_thread::sleep_for(std::chrono::milliseconds(8));
   }
 
+  if (failed) ui.importSelected("/no/such/file.wav");   // after the start and the presses, which would clear it
   if (const tp::session::Clip* clip = ui.perform().set().clip(ui.perform().set().clipAt(0, 1)); zoom > 0.0 && clip)
     ui.zoomWave(zoom, (double)clip->start);
   io.DeltaTime = 1.0f / 60.0f;

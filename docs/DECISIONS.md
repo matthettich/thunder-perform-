@@ -1191,7 +1191,37 @@ there is no copy in this repository.
   close. A clean SAVE or QUIT WITHOUT SAVING removes it; a start with `--set` does not restore it. On the Mac, a logout
   that meets unsaved work is cancelled while the question is up.
 - **An autosave another run left is never written over or removed:** it is renamed `autosave-old.tpset` first. A second
-  instance uses `autosave-2.tpset` (a lock on `<file>.lock`). One that the app died opening, or that will not open, is
-  kept aside and said.
+  instance uses `autosave-2.tpset` (a lock on `<file>.lock`); the next first start restores such a file if it has none
+  of its own, else keeps it aside. One that the app died opening or first playing (it is `.trying` until 2 s after the
+  start), or that will not open, is kept aside. Each move is said, with the folder.
 - **CLEAR with another clip queued** leaves that launch: it ends the cleared clip when it starts, and the stop is still
   owed if it is called off.
+
+## 68. A phone that is playing has the grid and the mixer
+
+**Decision.** Step 5 of the design plan. The phone's layout is any window no wider than the desk's bar (1060 points inside
+the margins), on every platform; under 700 it is the Fold's cover. The desk does not change.
+
+- **The clip panel is there only with EDIT, CUE or MIDI on, or a question open.** SET is reached through EDIT and the panel's
+  SET tab, so UNSAVED, UNDO and MASTER are there too. A right click on a pad still picks it, and shows nothing until EDIT is on.
+- **No line of news while playing.** An error, or why a press did nothing, lies over the track heads (not the page
+  buttons), in the body size, on two lines where the row has room: pink for an error, ink for a refused press. It moves
+  nothing and covers no pad or fader. A tap takes it away, else it goes after 8 s (a refused press after 3). The error itself stays.
+- **With CUE or MIDI on, the panel is only as high as its controls** (no line of news), so the grid keeps 3 scenes unfolded and
+  4 on the cover with CUE. EDIT scrolls the grid to the selected pad.
+- **Sizes:** faders and crossfader 44, tabs and M / S / side 36 to 44, stops 32 / 36 (cover), pads 48 or more (at least 40
+  where something else needs the room). A window too low for that uses smaller faders and stops.
+- **The tabs are in one place** on every page: two by two beside the mixer, or a row across the cover. CURVE is left of the
+  crossfader.
+- **PAN is on the EQ page,** beside FILTER. Both are dragged from where they are, never placed by a touch (160 points from end
+  to end) after the hand has gone 6 points; they catch at centre, and two taps that did not move reset, with the mouse or
+  any finger. The sends are on two rows: DELAY with its TIME beside it, REVERB under them.
+- **The cover shows four tracks** at most (a set of four always has all four), unfolded eight. A pad name that is too long takes a second line at the same size,
+  in place of the line about the clip. A narrow scene column has the name under the triangle.
+- **STEMS** keeps the tabs in their place and three scenes above it where the window can (step 6 rebuilds the page).
+- **A held fader never jumps.** When it moves or changes size under a finger (a panel opens, the phone folds), it goes on from
+  its value by how far the finger moves, also after a controller moved it. Page buttons answer a second finger, and turn
+  with MIDI on. Two taps within 16 points reset any fader.
+- **Android hides the system's bars** (the crossfader lies where the gesture home starts; a swipe shows them for a moment).
+  The window reaches under the cutout; `ThunderActivity` reports the cutout and any bars that stay, the shell asks for them
+  twice a second and on a resize, and `Ui::setInsets` leaves that much empty.

@@ -131,7 +131,7 @@ bool Ui::travel(std::deque<Step>& from, std::deque<Step>& to, const char* said) 
       int j = 0;
       while (j < (int)next.clips.size() && (next.clipInUse(j) || isBusy(j))) j++;
       if (j >= perform::kEnginePads) {
-        error_ = "there is no free pad to put it back on: stop a track first";
+        errorSerial_++, error_ = "there is no free pad to put it back on: stop a track first";
         note("undo: " + error_);
         return false;
       }
@@ -146,7 +146,7 @@ bool Ui::travel(std::deque<Step>& from, std::deque<Step>& to, const char* said) 
   const session::Set prior = perform_.set();
   std::string why;
   if (!perform_.editSet(next, &why)) {
-    error_ = why.empty() ? "the edit was refused" : why;
+    errorSerial_++, error_ = why.empty() ? "the edit was refused" : why;
     note("undo: " + error_);
     return false;
   }
@@ -393,7 +393,8 @@ bool Ui::autosave(const std::string& path, std::string* error) const {
 void Ui::setAutosave(const std::string& path, double everySeconds) {
   autosaveLock_.release();
   autosavePath_.clear();
-  autosaved_ = false;
+  autosaved_ = trying_ = false;
+  autosaveBase_ = path;
   for (int n = 1; n <= 8 && !path.empty() && autosavePath_.empty(); n++) {
     const std::string mine = n == 1 ? path : named(path, "-" + std::to_string(n));
     if (autosaveLock_.take(mine + ".lock")) autosavePath_ = mine;
@@ -402,24 +403,50 @@ void Ui::setAutosave(const std::string& path, double everySeconds) {
   autosavedAt_ = seconds();
 }
 
-std::string Ui::keepAside(const std::string& file) {
+std::string Ui::keepAside(const std::string& file, const std::string& of) {
   for (int n = 1; n < 1000; n++) {
-    const std::string to = named(autosavePath_, n == 1 ? std::string("-old") : "-old" + std::to_string(n));
+    const std::string to = named(autosaveBase_, n == 1 ? std::string("-old") : "-old" + std::to_string(n));
     if (there(to)) continue;
     if (!renamed(file, to)) break;
     std::error_code ignored;
-    std::filesystem::copy_file(ownerFile(autosavePath_), ownerFile(to), ignored);
+    std::filesystem::copy_file(ownerFile(of), ownerFile(to), ignored);
     return to;
   }
   return std::string();
 }
 
+// The news at the start, or of a file that was moved: pump() says it, so that what is opened meanwhile does not cover it.
+// The folder is named, not offered: on a phone OPEN does not reach it.
+void Ui::sayAtStart(const std::string& text) { startNote_ += (startNote_.empty() ? "" : "; ") + text; }
+
+namespace {
+std::string keptAs(const std::string& to) {
+  const std::filesystem::path p(to);
+  return p.filename().string() + " in " + p.parent_path().string();
+}
+}  // namespace
+
+void Ui::settleTrying() {
+  if (trying_ && renamed(named(autosavePath_, ".trying"), autosavePath_)) trying_ = false;
+}
+
+void Ui::tickTrying() {
+  if (!trying_ || !started_) return;
+  if (settleAt_ <= 0.0) settleAt_ = seconds() + 2.0;
+  else if (++settleFrames_ >= 30 && seconds() >= settleAt_) settleTrying();
+}
+
 void Ui::autosaveNow() {
+  settleTrying();
   if (autosavePath_.empty() || quitting_ || !checkUnsaved(false)) return;
   // A file this run neither wrote nor brought back is someone's work: it is moved away, never written over.
-  if (!autosaved_ && there(autosavePath_) && keepAside(autosavePath_).empty()) {
-    note("autosave: an older one is in the way and cannot be moved");
-    return;
+  if (!autosaved_ && there(autosavePath_)) {
+    const std::string to = keepAside(autosavePath_, autosavePath_);
+    if (to.empty()) {
+      note("autosave: an older one is in the way and cannot be moved");
+      return;
+    }
+    sayAtStart("older unsaved work was not written over: it is " + keptAs(to));
   }
   std::string why;
   if (session::writeFileWhole(ownerFile(autosavePath_), setPath_, &why) && autosave(autosavePath_, &why)) autosaved_ = true;
@@ -427,21 +454,51 @@ void Ui::autosaveNow() {
 }
 
 void Ui::forgetAutosave() {
+  settleTrying();
   if (!autosaved_) return;
   autosaved_ = false;
   std::error_code ignored;
+  if (trying_) std::filesystem::remove(std::filesystem::path(named(autosavePath_, ".trying")), ignored);   // the rename failed
+  trying_ = false;
   std::filesystem::remove(std::filesystem::path(autosavePath_), ignored);
   std::filesystem::remove(std::filesystem::path(ownerFile(autosavePath_)), ignored);
 }
 
+// "-2" and up whose lock is free were left by instances that did not end by themselves. The first one found takes the
+// place of a missing first file; the others are kept aside.
+void Ui::gatherOthers() {
+  if (autosavePath_ != autosaveBase_) return;   // only the first instance speaks for them
+  for (int n = 2; n <= 8; n++) {
+    const std::string other = named(autosaveBase_, "-" + std::to_string(n)), trying = named(other, ".trying");
+    if (!there(other) && !there(trying)) continue;
+    FileLock lock;
+    if (!lock.take(other + ".lock")) continue;   // it is running
+    std::error_code ignored;
+    if (there(trying)) {
+      if (const std::string to = keepAside(trying, other); !to.empty()) sayAtStart("unsaved work did not open last time; it is " + keptAs(to));
+    }
+    if (there(other)) {
+      if (!there(autosavePath_) && renamed(other, autosavePath_)) {
+        std::filesystem::remove(std::filesystem::path(ownerFile(autosavePath_)), ignored);
+        renamed(ownerFile(other), ownerFile(autosavePath_));
+        continue;
+      }
+      const std::string to = keepAside(other, other);
+      if (to.empty()) continue;
+      sayAtStart("another window's unsaved work is " + keptAs(to));
+    }
+    std::filesystem::remove(std::filesystem::path(ownerFile(other)), ignored);
+  }
+}
+
 bool Ui::restoreAutosave(std::string* error, const std::string* setFile) {
   if (autosavePath_.empty()) return false;
-  // It goes by another name while it is read: an app that dies reading it does not try again at every start.
+  // It goes by another name while it is read and first played: an app that dies of it does not try again at every start.
   const std::string trying = named(autosavePath_, ".trying");
-  const auto kept = [](const std::string& to) { return std::filesystem::path(to).filename().string(); };
   if (there(trying)) {
-    if (const std::string to = keepAside(trying); !to.empty()) startNote_ = "unsaved work did not open last time; it is in " + kept(to);
+    if (const std::string to = keepAside(trying, autosavePath_); !to.empty()) sayAtStart("unsaved work did not open last time; it is " + keptAs(to));
   }
+  gatherOthers();
   if (!there(autosavePath_)) return false;
   std::string owner;
   if (setFile) {
@@ -454,10 +511,12 @@ bool Ui::restoreAutosave(std::string* error, const std::string* setFile) {
   const bool moved = renamed(autosavePath_, trying);
   const std::string from = moved ? trying : autosavePath_;
   if (!restore(from, owner, error)) {
-    if (const std::string to = keepAside(from); !to.empty()) startNote_ = "unsaved work would not open; it is in " + kept(to);
+    if (const std::string to = keepAside(from, autosavePath_); !to.empty()) sayAtStart("unsaved work would not open; it is " + keptAs(to));
     return false;
   }
-  if (moved) renamed(trying, autosavePath_);
+  trying_ = moved;
+  settleAt_ = 0.0;
+  settleFrames_ = 0;
   autosaved_ = true;
   note("set: brought back what was not saved");
   return true;

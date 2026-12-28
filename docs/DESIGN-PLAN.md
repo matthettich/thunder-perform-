@@ -2,16 +2,16 @@
 
 From the design review of 25 Dec 2026, approved by Matt. Mockups, now beside new: https://claude.ai/artifact/9qWdiGtHESiyJnpt1fHBGV
 
-**Steps 1 to 4 are built, 27 Dec 2026. Next: step 5.**
+**Steps 1 to 5 are built, 27 Dec 2026. Next: step 6.**
 
 | Step | State |
 |---|---|
 | 1 Bar | Merged, PR #26, decision 64 |
 | 2 Pads and marks | Merged, PR #27, decision 65 |
-| 3 STOP ALL | PR #28, decision 66 |
-| 4 Undo and unsaved work | PR #29, decision 67 |
-| 5 Phone, playing | **Next.** Not started. **Tell Matt when its build is ready for the Fold** |
-| 6 EDIT and STEMS keep the crossfader | Not started |
+| 3 STOP ALL | Merged, PR #28, decision 66 |
+| 4 Undo and unsaved work | Merged, PR #29, decision 67 |
+| 5 Phone, playing | PR #30, decision 68. **Tell Matt when its build is ready for the Fold** |
+| 6 EDIT and STEMS keep the crossfader | **Next.** Not started |
 | 7 Desktop mixer on one page | Not started |
 | 8 Stem groups by name; words and type | Not started |
 | 9 Level per track | The proposal is written (`ENGINE-PROPOSALS.md`, part 3): no engine change is needed. Waits for Matt's answer |
@@ -21,7 +21,7 @@ From the design review of 25 Dec 2026, approved by Matt. Mockups, now beside new
 - **`phase5/stem-groups`** is parked, not dead: it has about 90 lines in `ui.cpp` (a song's own STEM groups) and waits for Matt's
   "go on STEM". It uses decision 63, so this plan's decisions start at 64. Whichever lands second has a small merge to do, mostly
   in `groupsEditor` (step 8). Ask which goes first if it is still open.
-- Left as they are for a later step: stop row 26 high and corner 22 (step 5), six tracks and cut names when folded (step 5), the
+- Left as they are for a later step: the
   desk's EDIT in the bar with a narrower OUT (step 7), a one-shot near its own end is not marked as ending (its end is not
   published), `tiny()` text under 10 (step 8).
 - The test build is published by pushes to `dev` only, so let the run on `dev` finish after a merge.

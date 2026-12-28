@@ -219,6 +219,15 @@ void drawFrame() {
   if (!gInitialized || !gUi) return;
   ImGuiIO& io = ImGui::GetIO();
   tp::android::deliver(*gUi);
+  // The cutout and any bars that stay (they change with a fold, a turn, multi-window): asked a few times a second.
+  static unsigned frames = 0;
+  static ImVec2 size;
+  const bool resized = size.x != io.DisplaySize.x || size.y != io.DisplaySize.y;
+  size = io.DisplaySize;
+  if (frames++ % 30 == 0 || resized) {
+    int edges[4];
+    if (tp::android::safeInsets(edges)) gUi->setInsets((float)edges[0], (float)edges[1], (float)edges[2], (float)edges[3]);
+  }
   ImGui_ImplOpenGL3_NewFrame();
   ImGui_ImplAndroid_NewFrame();
   ImGui::NewFrame();

@@ -460,6 +460,18 @@ bool copyOut(JNIEnv* env, const std::string& uri, const tp::ui::FileRequest& req
     std::fclose(in);
     return fail("the copy could not be opened for writing");
   }
+  // Once the document is open for writing what was in it is gone: a copy that fails after that takes it away again, where
+  // the provider lets it. Before that it may be a file the person picked to replace, and is left alone.
+  auto discard = [&](const std::string& why) {
+    env->ExceptionClear();
+    jclass contract = env->FindClass("android/provider/DocumentsContract");
+    jmethodID remove = contract ? env->GetStaticMethodID(contract, "deleteDocument",
+                                                         "(Landroid/content/ContentResolver;Landroid/net/Uri;)Z")
+                                : nullptr;
+    if (remove) env->CallStaticBooleanMethod(contract, remove, resolver, uriObject);
+    return fail(why);   // which clears whatever that threw
+  };
+
   bool ok = true;
   std::vector<char> chunk(kChunk);
   while (ok) {
@@ -487,7 +499,7 @@ bool copyOut(JNIEnv* env, const std::string& uri, const tp::ui::FileRequest& req
     env->ExceptionClear();
     ok = false;
   }
-  if (!ok) return fail("the copy was not written whole; try another place");
+  if (!ok) return discard("the copy was not written whole; try another place");
   if (path) *path = uri;
   if (error) error->clear();
   return true;
@@ -629,6 +641,34 @@ void install(ui::Ui& ui, android_app* app) {
   gActivity = app->activity;
   gVm = app->activity->vm;
   ui.setFileChooser(&chooseFile);
+}
+
+bool safeInsets(int out[4]) {
+  if (!gActivity) return false;
+  bool attached = false;
+  std::string why;
+  JNIEnv* env = attachVm(&why, &attached);
+  if (!env) return false;
+  bool ok = false;
+  if (env->PushLocalFrame(8) == JNI_OK) {
+    jclass activityClass = env->GetObjectClass(gActivity->clazz);
+    jmethodID ask = activityClass ? env->GetMethodID(activityClass, "safeInsets", "()[I") : nullptr;
+    if (ask && !env->ExceptionCheck()) {
+      jintArray got = static_cast<jintArray>(env->CallObjectMethod(gActivity->clazz, ask));
+      if (got && !env->ExceptionCheck() && env->GetArrayLength(got) == 4) {
+        jint edges[4] = {0, 0, 0, 0};
+        env->GetIntArrayRegion(got, 0, 4, edges);
+        for (int i = 0; i < 4; i++) out[i] = static_cast<int>(edges[i]);
+        ok = true;
+      }
+    }
+    if (env->ExceptionCheck()) env->ExceptionClear();
+    env->PopLocalFrame(nullptr);
+  } else {
+    env->ExceptionClear();
+  }
+  if (attached) gVm->DetachCurrentThread();
+  return ok;
 }
 
 void deliver(ui::Ui& ui) {
