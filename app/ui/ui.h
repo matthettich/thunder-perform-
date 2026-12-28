@@ -127,6 +127,7 @@ class Ui {
   // The app is being left. The autosave is written; then, with something to be heard, everything keeps running (true) and
   // pumpAway() looks after it, else the audio stops as the grid does with it (false).
   bool leave();
+  static size_t sizeInLibrary();   // sizeof(Ui) as the library sees it: a test compares
   bool away() const { return away_; }   // left, and playing on
   // pump() without a window: nothing is drawn and no ImGui context is needed. Stops the host once the grid has been
   // stopped from outside.
@@ -696,7 +697,7 @@ class Ui {
   bool waveShown() const { return phone_ ? editing_ : waveOpen_; }   // on a desk WAVE opens it as EDIT does
   bool waveOpen_ = false;
   bool tightDesk_ = false;   // a desk under 480 high
-  int openCell_ = -1;        // the clip panel's list a second finger asked for
+  int openCell_ = -1, opening_ = -1;   // the clip panel's list a second finger asked for; the one this frame opens
   // Buttons a finger beyond the first can press, as the last frame drew them.
   struct Spot {
     Box box;
@@ -716,6 +717,7 @@ class Ui {
   } press_;
   double tapAt_ = -1.0;   // the last tap away from the edges, for a double tap
   double steppedAt_ = -10.0;   // the last step of an edge
+  double frameAt_ = 0.0;       // ImGui's clock at the last frame
   // Where the step buttons were put (from the wave's left), and what for: the edge, the view, the wave's width.
   int stepFor_ = 0;
   float stepLeft_ = 0.0f, stepWave_ = 0.0f;
@@ -772,7 +774,7 @@ class Ui {
   int fileCheckState_ = 0;      // 0 = not checked, 1 = the file is there, 2 = it is gone
   bool tonePlaying_ = false;
   bool away_ = false, restart_ = false;   // left playing on; left with a grid that runs, which comeBack() starts again
-  double heardAt_ = -10.0, revivedAt_ = 0.0;
+  double heardAt_ = -10.0, revivedAt_ = 0.0, reopenedAt_ = -10.0;
   double silentSince_ = -1.0;   // left playing on, but nothing to be heard since then; -1: something is
   void watchOutput(double now);   // pump()'s: an output that has died, or gone quiet, is opened again
   int64_t seenFrames_ = 0;

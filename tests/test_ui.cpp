@@ -1927,7 +1927,8 @@ using Mix = tp::ui::Ui::MixControl;
 using Target = tp::session::MidiTarget;
 
 struct FakeInput : tp::midi::Input {
-  std::vector<std::string> devices() const override { return {"fake"}; }
+  bool plugged = true;
+  std::vector<std::string> devices() const override { return plugged ? std::vector<std::string>{"fake"} : std::vector<std::string>(); }
   unsigned generation() const override { return 1; }
   void send(int status, int number, int value) { queue_.push({(uint8_t)status, (uint8_t)number, (uint8_t)value}); }
 };
@@ -2010,8 +2011,8 @@ void away(tp::HostCore& host, const std::filesystem::path& root) {
           "away: ... and the clock and the clip go on");
 
     // A second leave (APP_CMD_STOP after the pause) changes nothing, and silence is not kept up. (With a controller there it
-    // is, for some minutes: it may launch the next clip.)
-    ui.setMidiInput(nullptr);
+    // is, for some minutes: it may launch the next clip. Android's input is there with no controller too.)
+    keys.plugged = false;
     check(ui.leave() && ui.leave() && ui.away(), "away: leaving twice");
     for (int track = 0; track < 4; track++) ui.perform().stopTrack(track);
     check(awayUntil(ui, [&] { return !ui.audible(); }) && host.running(), "away: silent, and still up for a moment");
@@ -2185,6 +2186,7 @@ static LONG WINAPI sayCrash(EXCEPTION_POINTERS* info) {
 int main() {
 #if defined(_WIN32)
   std::setvbuf(stdout, nullptr, _IONBF, 0);
+  std::printf("Ui is %zu bytes here and %zu in its library\n", sizeof(tp::ui::Ui), tp::ui::Ui::sizeInLibrary());
   SetUnhandledExceptionFilter(&sayCrash);
 #endif
   tp::HostOptions options;
