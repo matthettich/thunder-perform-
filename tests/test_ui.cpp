@@ -1077,13 +1077,14 @@ void all(tp::HostCore& host) {
     frame(ui, 2);
     check(!ui.askBox(Ui::Answer::Cancel).valid && !ui.unsavedBox().valid, at + "and closes it");
 
-    // An error lies over the bottom edge and moves nothing.
+    // An error lies over the track heads and moves nothing.
     const Box pad = ui.cellBox(0, 0), fade = ui.mixBox(0, Mix::Crossfader);
-    check(!ui.errorBox().valid, at + "no error, nothing at the edge");
+    check(!ui.errorBox().valid, at + "no error, no strip");
     ui.importSelected("/no/such/file.wav");
     frame(ui, 2);
-    check(!ui.error().empty() && ui.errorBox().valid && ui.errorBox().max.y <= size.y && ui.errorBox().min.y >= fade.max.y - 8.0f,
-          at + "an error is shown at the bottom");
+    check(!ui.error().empty() && ui.errorBox().valid && ui.errorBox().max.y <= pad.min.y && ui.errorBox().min.x >= pad.min.x - 0.5f &&
+              ui.errorBox().max.x <= size.x,
+          at + "an error is shown over the track heads");
     check(same(pad, ui.cellBox(0, 0)) && same(fade, ui.mixBox(0, Mix::Crossfader)), at + "and nothing moves for it");
   }
 
@@ -1128,6 +1129,141 @@ void all(tp::HostCore& host) {
     check(bad.empty(), "layout " + std::to_string((int)size.x) + " x " + std::to_string((int)size.y) + ": every state and shape" + (bad.empty() ? std::string() : " but" + bad));
   }
   in.DisplaySize = was;
+}
+
+// A hand on a fader while the fader goes away, or something else moves it; double taps; the pages with MIDI on.
+void hands(tp::HostCore& host) {
+  ImGuiIO& in = ImGui::GetIO();
+  const ImVec2 open(843, 543), cover(475, 694);
+  const auto put = [&](float x, float y) { in.AddMousePosEvent(x, y); };
+  const auto button = [&](bool down) { in.AddMouseButtonEvent(0, down); };
+  in.DisplaySize = open;
+  {
+    Ui ui(host, make(8, 8));
+    put(-1, -1);
+    frame(ui, 3);
+    auto& m = ui.perform().mixer();
+
+    // Its page away and back under a finger that moves meanwhile.
+    ui.setMixPage(1);
+    frame(ui, 3);
+    Box b = ui.mixBox(1, Mix::Low);
+    ui.finger(1, Touch::Down, mid(b).x, b.min.y + 8);
+    const int low = m.eq(1, 0);
+    ui.setMixPage(0);
+    frame(ui, 3);
+    ui.finger(1, Touch::Move, mid(b).x, b.min.y + 30);
+    ui.setMixPage(1);
+    frame(ui, 3);
+    ui.finger(1, Touch::Move, mid(b).x, b.min.y + 31);
+    ui.finger(1, Touch::Up, 0, 0);
+    check(std::abs(m.eq(1, 0) - low) <= 12, "a fader that comes back under a finger does not jump: " + std::to_string(low) + " -> " + std::to_string(m.eq(1, 0)));
+
+    for (const Mix knob : {Mix::Filter, Mix::Pan}) {
+      const bool pan = knob == Mix::Pan;
+      const auto value = [&] { return pan ? m.pan(1) : m.filter(1); };
+      if (pan) m.setPan(1, 200);
+      else m.setFilter(1, 500);
+      const int was = value();
+      b = ui.mixBox(1, knob);
+      frame(ui, 40);
+      ui.finger(1, Touch::Down, mid(b).x, mid(b).y);
+      ui.setMixPage(0);
+      frame(ui, 3);
+      ui.finger(1, Touch::Move, mid(b).x + 120, mid(b).y);
+      check(value() == was, pan ? "PAN that is not on the screen does not move" : "FILT that is not on the screen does not move");
+      ui.finger(1, Touch::Up, 0, 0);
+      ui.finger(1, Touch::Down, mid(b).x, mid(b).y);   // over the MIX page: not a second tap
+      ui.finger(1, Touch::Up, 0, 0);
+      ui.setMixPage(1);
+      frame(ui, 3);
+      check(value() == was, "and lifting over nothing is no tap");
+    }
+
+    // Something else moves a fader that is held after it moved.
+    for (int byFinger = 0; byFinger < 2; byFinger++) {
+      in.DisplaySize = open;
+      ui.setCueing(false);
+      ui.setMixPage(0);
+      m.setVolume(1, 130);
+      put(-1, -1);
+      frame(ui, 40);
+      b = ui.mixBox(1, Mix::Volume);
+      const float x = mid(b).x, y = mid(b).y;
+      if (byFinger)
+        ui.finger(1, Touch::Down, x, y);
+      else {
+        put(x, y);
+        frame(ui);
+        button(true);
+      }
+      frame(ui, 2);
+      ui.setCueing(true);
+      frame(ui, 3);
+      const auto move = [&](float to) {
+        if (byFinger) ui.finger(1, Touch::Move, to, y);
+        else put(to, y);
+        frame(ui, 2);
+      };
+      move(x + 3);
+      m.setVolume(1, 20);
+      frame(ui, 2);
+      move(x + 4);
+      check(std::abs(m.volume(1) - 20) <= 10, std::string("a held fader goes on from where a controller put it") + (byFinger ? ", under a finger: " : ": ") + std::to_string(m.volume(1)));
+      if (byFinger)
+        ui.finger(1, Touch::Up, 0, 0);
+      else
+        button(false);
+      frame(ui, 2);
+    }
+    ui.setCueing(false);
+
+    // Two taps a finger's width apart.
+    m.setVolume(1, 60);
+    put(-1, -1);
+    frame(ui, 40);
+    b = ui.mixBox(1, Mix::Volume);
+    for (int tap = 0; tap < 2; tap++) {
+      put(b.min.x + 30.0f + (float)tap * 10.0f, mid(b).y);
+      frame(ui);
+      button(true);
+      frame(ui, 2);
+      button(false);
+      frame(ui, 2);
+    }
+    check(m.volume(1) == tp::session::MixerState::kUnityVolume, "two taps 10 points apart reset a fader: " + std::to_string(m.volume(1)));
+  }
+  for (int byFinger = 0; byFinger < 2; byFinger++) {
+    in.DisplaySize = cover;
+    Ui ui(host, make(8, 8));
+    put(-1, -1);
+    frame(ui, 3);
+    ui.setMapping(true);
+    frame(ui, 3);
+    for (const bool tracks : {false, true}) {
+      const Box page = tracks ? ui.trackPageBox() : ui.scenePageBox();
+      const bool before = ui.cellBox(0, 0).valid;
+      if (byFinger) {
+        ui.finger(2, Touch::Down, mid(page).x, mid(page).y);
+        ui.finger(2, Touch::Up, 0, 0);
+        frame(ui, 3);
+      } else {
+        click(ui, page);
+      }
+      check(page.valid && before && !ui.cellBox(0, 0).valid, std::string("with MIDI on the ") + (tracks ? "track" : "scene") + " page turns" + (byFinger ? " for a finger" : " for the mouse"));
+      if (byFinger) {
+        for (int k = 0; k < 8 && !ui.cellBox(0, 0).valid; k++) {
+          ui.finger(2, Touch::Down, mid(page).x, mid(page).y);
+          ui.finger(2, Touch::Up, 0, 0);
+          frame(ui, 3);
+        }
+      } else {
+        for (int k = 0; k < 8 && !ui.cellBox(0, 0).valid; k++) click(ui, page);
+      }
+    }
+    ui.setMapping(false);
+  }
+  in.DisplaySize = ImVec2(1280, 800);
 }
 
 // ---- what real fingers found (decision 68) -------------------------------------------------------------------------------
@@ -1286,7 +1422,7 @@ void fingers(tp::HostCore& host) {
     check(tracksShown(ui, 4) == 4, "a set of four tracks has all four on a narrow cover");
   }
 
-  // The strip: under the crossfader, gone by a tap or by itself; a refused press says why for a moment.
+  // The strip: over the track heads, gone by a tap or by itself; a refused press says why for a moment.
   in.DisplaySize = cover;
   {
     Ui ui(host, make(8, 8));
@@ -1295,7 +1431,14 @@ void fingers(tp::HostCore& host) {
     ui.importSelected("/no/such/file.wav");
     frame(ui, 2);
     const Box strip = ui.errorBox();
-    check(strip.valid && strip.min.y >= ui.mixBox(0, Mix::Crossfader).max.y, "an error is a strip under the crossfader");
+    const Box first = ui.cellBox(0, 0), pages = ui.scenePageBox();
+    check(strip.valid && strip.max.y <= first.min.y && strip.min.x >= first.min.x - 0.5f && !over(strip, pages) && !over(strip, ui.trackPageBox()) &&
+              high(strip) >= 26.0f,
+          "an error is a strip over the track heads, clear of the pads and the page buttons");
+    click(ui, strip);
+    check(!ui.errorBox().valid, "a click takes the strip away");
+    ui.importSelected("/no/such/again.wav");
+    frame(ui, 2);
     frame(ui, 60 * 9);
     check(!ui.errorBox().valid && !ui.error().empty(), "the strip goes by itself, the error stays");
     ui.importSelected("/no/such/other.wav");
@@ -3552,6 +3695,7 @@ int main() {
 
   phone_tests::all(host);
   phone_tests::fingers(host);
+  phone_tests::hands(host);
 
   tp::ui::shutdown();
 

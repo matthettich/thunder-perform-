@@ -304,7 +304,7 @@ class Ui {
   // LAUNCH, OUT; then MASTER, SET, EDIT, CUE, MIDI on a desk and CUE, MIDI, EDIT on a phone (decisions 64, 66).
   const std::vector<Box>& barCells() const { return barCells_; }
   Box outBox() const { return outBox_; }         // the bar's OUT meter
-  // Where error() is shown: the line of news, or, on a phone without that line, a strip under the crossfader, which also
+  // Where error() is shown: the line of news, or, on a phone without that line, a strip over the track heads, which also
   // says for a moment why a press did nothing. A tap or a few seconds take the strip away; error() stays.
   Box errorBox() const { return errorBox_; }
   // What the system keeps of the window's edges (a camera cutout, bars that stay), in pixels: nothing is drawn there.
@@ -459,16 +459,17 @@ class Ui {
     unsigned id = 0;
     Box box;
     bool relative = false;
-    float value = 0.0f;
+    float value = 0.0f, wrote = 0.0f;
   };
   Held held_;
   bool heldSlider(bool vertical, float lo, float hi, float before, float* v, bool changed);
+  void heldWrote(float value);
   bool heldInt(bool vertical, int lo, int hi, int before, int* v, bool changed);
   // A phone's FILT or PAN in the hand (key 1 + 2 * track, + 1 for PAN; 0 none), and the last tap on one.
   struct Turn {
     int key = 0;
     float x0 = 0.0f, y0 = 0.0f, from = 0.0f;
-    bool moved = false;
+    bool moved = false, stale = false;   // stale: its page went away under the hand
   };
   struct Tap {
     int key = 0;
@@ -478,9 +479,10 @@ class Ui {
   Turn turn_;
   Tap tap_;
   void turnStart(Turn& t, int track, bool pan, float x, float y);
+  bool turnShown(const Turn& t) const;
   void turnMove(Turn& t, float x);
   void turnEnd(Turn& t);
-  Box errorBox_;
+  Box errorBox_, headsBox_;
   int fxPage_ = 2;    // the one of the two the FX tab opens
   // A finger beyond the first and what it came down on. A pad is held by it, a slider follows it, a repeat lasts as long.
   struct Finger {
@@ -494,6 +496,7 @@ class Ui {
     Box box;                         // the slider as it was when the finger last moved
     float y0 = 0.0f, lx = 0.0f, ly = 0.0f;
     Turn turn;                       // a phone's FILT or PAN
+    float wrote = 0.0f;              // what it last made the value
     float x0 = 0.0f, from = 0.0f;    // ... from where the finger came down, and the value then
     MixControl control = MixControl::Volume;
     double repeat = 0.0;

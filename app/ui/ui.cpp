@@ -20,6 +20,7 @@
 
 #include "host.h"
 #include "imgui.h"
+#include "imgui_internal.h"   // ClearActiveID: a double tap lets go of the fader it reset
 #include "demo.h"
 #include "clip.h"        // tp::looksLikeSong, keepSong, applySong: a Thunder Plus song as a clip
 #include "audiofile.h"   // importClipAudio, resolveSetPath: the footer's one call and its stored-file check
@@ -450,6 +451,7 @@ void init(const Display& display) {
   IMGUI_CHECKVERSION();
   ImGui::CreateContext();
   ImGuiIO& io = ImGui::GetIO();
+  io.MouseDoubleClickMaxDist = S(16);   // two taps of a finger are not on one point: every fader's reset
   io.IniFilename = nullptr;   // no imgui.ini: the app has one fixed layout and leaves no files behind
   io.LogFilename = nullptr;
   io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
@@ -948,7 +950,7 @@ void Ui::takeSongs() {
           if (c->song == job.song && c->songKey == state.key && !c->stemGroups.empty() && state.stemKey == stemsKey(state.key, c->stemGroups))
             applyStems(c, state.stemKey, state.layers);
         });
-        if (put) errorSerial_++, error_ = said;   // what arrives by itself does not take a message off the screen
+        if (put) error_ = said;   // what arrives by itself does not take a message off the screen
         if (put && !same) note("song: '" + name + "': its stems are ready");
       } else if (state.status == SongStatus::Failed) {
         stemFail_[job.clip] = state.message.empty() ? "the stems could not be rendered" : state.message;
@@ -1920,7 +1922,7 @@ void Ui::frame() {
   barCells_.clear();
   padMarks_.clear();
   editBox_ = outBox_ = masterBox_ = setBox_ = Box();
-  stopAllBox_ = trackPageBox_ = scenePageBox_ = Box();
+  stopAllBox_ = trackPageBox_ = scenePageBox_ = headsBox_ = Box();
 
   // The group editor takes the whole window.
   groupsBox_ = Box();
@@ -2131,7 +2133,7 @@ void Ui::frame() {
   controlMenu();   // after the panel: MASTER is in it on a phone, and has a box only once it is drawn
 
   // ---- the news: what went wrong, or what happened last, and what the audio runs at. A phone that is playing, cueing or
-  // mapping has no such line: an error, or why a press did nothing, is then a strip under the crossfader, for a while.
+  // mapping has no such line: an error, or why a press did nothing, then lies over the track heads for a while.
   const float size = tiny();
   if (errorSerial_ != stripSerial_) {
     stripSerial_ = errorSerial_;
@@ -2155,14 +2157,26 @@ void Ui::frame() {
     const double now = ImGui::GetTime();
     const bool wrong = !error_.empty() && stripGone_ != stripSerial_ && now - stripAt_ < 8.0;
     const bool refused = !refusal_.empty() && now - refusalAt_ < 3.0;
-    if (wrong || refused) {
-      errorBox_ = rectOf(ImVec2(ImGui::GetWindowPos().x, safeMax_.y - S(11)), safeMax_);
+    // Over the heads, which take no press: never over a pad, a fader or the page buttons. Pink for an error, ink for why a
+    // press did nothing.
+    if ((wrong || refused) && headsBox_.valid) {
+      errorBox_ = headsBox_;
       stripShown_ = true;
+      const bool why = refused && (!wrong || refusalAt_ >= stripAt_);
       ImDrawList* over = ImGui::GetForegroundDrawList();
-      over->AddRectFilled(errorBox_.min, errorBox_.max, kPink);
-      const float small = std::min(size, S(11));
-      const std::string& say = refused && (!wrong || refusalAt_ >= stripAt_) ? refusal_ : error_;
-      over->AddText(gBold, small, ImVec2(origin.x, errorBox_.min.y + (S(11) - small) * 0.5f), kInk, fit(say, gBold, small, width).c_str());
+      over->AddRectFilled(errorBox_.min, errorBox_.max, why ? kInk : kPink);
+      const float body = gFont->FontSize * io.FontGlobalScale, high = errorBox_.max.y - errorBox_.min.y, inW = errorBox_.max.x - errorBox_.min.x - S(12);
+      const std::string& say = why ? refusal_ : error_;
+      std::string lines[2];
+      if (high >= 2.0f * body)
+        twoLines(say, body, inW, lines);
+      else
+        lines[0] = fit(say, gBold, body, inW);
+      float y = errorBox_.min.y + (high - (lines[1].empty() ? body : 2.0f * body)) * 0.5f;
+      for (const std::string& line : lines) {
+        if (!line.empty()) over->AddText(gBold, body, ImVec2(errorBox_.min.x + S(6), y), why ? kInverse : kInk, line.c_str());
+        y += body;
+      }
       if (ImGui::IsMouseClicked(0) && errorBox_.contains(io.MousePos)) dismissStrip();
     }
   }
@@ -2398,6 +2412,8 @@ bool Ui::heldSlider(bool vertical, float lo, float hi, float before, float* v, b
     if (same(box, held_.box)) return changed;
     held_.relative = true;
     held_.value = before;
+  } else if (before != held_.wrote) {   // something else moved it (a controller): on from there
+    held_.value = before;
   }
   const ImVec2 by = ImGui::GetIO().MouseDelta;
   const float along = vertical ? -by.y : by.x;
@@ -2407,6 +2423,11 @@ bool Ui::heldSlider(bool vertical, float lo, float hi, float before, float* v, b
   held_.value = std::min(hi, std::max(lo, held_.value + along * (hi - lo) / extent));
   *v = held_.value;
   return true;
+}
+
+// The held fader's value as the hand's last frame left it (with the caller's notches).
+void Ui::heldWrote(float value) {
+  if (held_.id == ImGui::GetItemID()) held_.wrote = value;
 }
 
 bool Ui::heldInt(bool vertical, int lo, int hi, int before, int* v, bool changed) {
@@ -2422,10 +2443,23 @@ void Ui::turnStart(Turn& t, int track, bool pan, float x, float y) {
   t.x0 = x;
   t.y0 = y;
   t.from = (float)(pan ? perform_.mixer().pan(track) : perform_.mixer().filter(track));
-  t.moved = false;
+  t.moved = t.stale = false;
 }
 
+// Whether the FILT or PAN in the hand is on the screen.
+bool Ui::turnShown(const Turn& t) const { return mixBox((t.key - 1) / 2, (t.key - 1) % 2 ? MixControl::Pan : MixControl::Filter).valid; }
+
 void Ui::turnMove(Turn& t, float x) {
+  if (!turnShown(t)) {   // its page is away: nothing, and from here when it is back
+    t.stale = true;
+    return;
+  }
+  if (t.stale) {
+    const int at = (t.key - 1) / 2;
+    t.from = (float)((t.key - 1) % 2 ? perform_.mixer().pan(at) : perform_.mixer().filter(at));
+    t.x0 = x;
+    t.stale = t.moved = false;
+  }
   const float dead = S(6), gone = x - t.x0;
   if (!t.moved && std::fabs(gone) <= dead) return;
   t.moved = true;
@@ -2441,9 +2475,10 @@ void Ui::turnMove(Turn& t, float x) {
 // Let go. Two taps (never two flicks) put it in the middle.
 void Ui::turnEnd(Turn& t) {
   const int key = t.key;
-  t.key = 0;
   if (!key) return;
-  if (t.moved) {
+  const bool unseen = t.stale || !turnShown(t);
+  t.key = 0;
+  if (unseen || t.moved) {
     tap_.key = 0;
     return;
   }
@@ -2552,6 +2587,8 @@ void Ui::gridAndMixer(const ImVec2& origin, float width, float mixY, float mixRo
   sceneW_ = sceneW;
 
   // The corner: the page of scenes and the page of tracks, when there is more than one. With both they have half each.
+  // They turn with MIDI on as well, to reach what is to be picked on the next page.
+  if (mapping_) ImGui::EndDisabled();
   const bool scenePages = shownScenes_ < scenes, trackPages = shownTracks_ < tracks;
   const float half = std::floor(sceneW * 0.5f);
   if (scenePages) {
@@ -2575,7 +2612,9 @@ void Ui::gridAndMixer(const ImVec2& origin, float width, float mixY, float mixRo
     trackPageBox_ = rectOf(ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
     tip("the next tracks");
   }
+  if (mapping_) ImGui::BeginDisabled(true);
   // Track heads: the name on ink. A muted one is struck off it, a soloed one is green: what is heard shows from afar.
+  headsBox_ = rectOf(ImVec2(padOrigin(firstTrack_, firstScene_).x, origin.y), ImVec2(origin.x + width, origin.y + headerH));
   const session::MixerState& live = perform_.mixer();
   const int lastTrack = firstTrack_ + shownTracks_, lastScene = firstScene_ + shownScenes_;
   for (int t = firstTrack_; t < lastTrack; t++) {
@@ -2864,7 +2903,12 @@ void Ui::gridAndMixer(const ImVec2& origin, float width, float mixY, float mixRo
   const float third = (cellW - 2.0f * gap) / 3.0f;
   const bool roomy = cellW > S(96);   // room for a fader's name beside its value
   const auto keep = [this](MixControl which, int t) { mixBox_[(int)which][(size_t)t] = rectOf(ImGui::GetItemRectMin(), ImGui::GetItemRectMax()); };
-  const auto twice = [] { return ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(0); };
+  // A double tap resets. The fader is let go of then: a finger still down would put it back where it is on the next frame.
+  const auto twice = [] {
+    const bool is = ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(0);
+    if (is) ImGui::ClearActiveID();
+    return is;
+  };
   for (int t = firstTrack_; t < lastTrack; t++) {
     const float x = padOrigin(t, firstScene_).x;
     ImGui::PushID(20000 + t);
@@ -2893,6 +2937,7 @@ void Ui::gridAndMixer(const ImVec2& origin, float width, float mixY, float mixRo
         slot(at, size);
         const bool moved = ImGui::SliderInt("##send", &v, 0, 255, "");
         if (heldInt(false, 0, 255, sent, &v, moved)) mix.setSend(t, k, v);
+        heldWrote((float)mix.send(t, k));
         endSlot();
         if (twice()) mix.setSend(t, k, 0);
         keep((MixControl)((int)MixControl::Delay + k), t);
@@ -2916,6 +2961,7 @@ void Ui::gridAndMixer(const ImVec2& origin, float width, float mixY, float mixRo
         ImGui::SetCursorScreenPos(ImVec2(x + (float)b * (third + gap), volY));
         const bool moved = ImGui::VSliderInt("##eq", ImVec2(third, phone_ ? mixRowH : panY + mixRowH - volY), &v, 0, 255, "");
         if (heldInt(true, 0, 255, mix.eq(t, b), &v, moved)) mix.setEq(t, b, v);
+        heldWrote((float)mix.eq(t, b));
         if (twice()) mix.setEq(t, b, 255);
         keep((MixControl)((int)MixControl::Low + b), t);
         drawColumn(dl, (float)mix.eq(t, b) / 255.0f, kBands[third > S(34) ? 1 : 0][b]);
@@ -2930,12 +2976,12 @@ void Ui::gridAndMixer(const ImVec2& origin, float width, float mixY, float mixRo
           const ImVec2 at(x + (pan ? half + gap : 0.0f), btnY), size(pan ? cellW - half - gap : half, mixBtnH);
           ImGui::SetCursorScreenPos(at);
           ImGui::InvisibleButton(pan ? "##pan" : "##filter", size);
+          keep(pan ? MixControl::Pan : MixControl::Filter, t);
           if (ImGui::IsItemActivated()) turnStart(turn_, t, pan, io.MousePos.x, io.MousePos.y);
           if (turn_.key == key) {
             if (ImGui::IsItemActive()) turnMove(turn_, io.MousePos.x);
             if (ImGui::IsItemDeactivated()) turnEnd(turn_);
           }
-          keep(pan ? MixControl::Pan : MixControl::Filter, t);
           const std::string value = pan ? panText(mix.pan(t)) : filterText(mix.filter(t));
           drawCell(dl, at, ImVec2(at.x + size.x, at.y + size.y), pan ? "PAN" : "FILT", value.c_str(),
                    turn_.key == key ? kDim : kPanel, kInk);
@@ -2947,6 +2993,7 @@ void Ui::gridAndMixer(const ImVec2& origin, float width, float mixY, float mixRo
       slot(ImVec2(x, btnY), ImVec2(cellW, mixBtnH));
       const bool moved = ImGui::SliderInt("##filter", &f, -1000, 1000, "");
       if (heldInt(false, -1000, 1000, mix.filter(t), &f, moved)) mix.setFilter(t, std::abs(f) < 60 ? 0 : f);   // a notch at off
+      heldWrote((float)mix.filter(t));
       endSlot();
       if (twice()) mix.setFilter(t, 0);
       keep(MixControl::Filter, t);
@@ -2958,6 +3005,7 @@ void Ui::gridAndMixer(const ImVec2& origin, float width, float mixY, float mixRo
       slot(ImVec2(x, volY), ImVec2(cellW, mixRowH));
       const bool moved = ImGui::SliderInt("##volume", &volume, 0, 255, "");
       if (heldInt(false, 0, 255, mix.volume(t), &volume, moved)) mix.setVolume(t, volume);
+      heldWrote((float)mix.volume(t));
       endSlot();
       if (twice()) mix.setVolume(t, session::MixerState::kUnityVolume);
       keep(MixControl::Volume, t);
@@ -2971,6 +3019,7 @@ void Ui::gridAndMixer(const ImVec2& origin, float width, float mixY, float mixRo
       slot(ImVec2(x, panY), ImVec2(cellW, mixRowH));
       const bool turned = ImGui::SliderInt("##pan", &pan, 0, 255, "");
       if (heldInt(false, 0, 255, mix.pan(t), &pan, turned)) mix.setPan(t, pan);
+      heldWrote((float)mix.pan(t));
       endSlot();
       if (twice()) mix.setPan(t, session::MixerState::kCentrePan);
       keep(MixControl::Pan, t);
@@ -3024,6 +3073,7 @@ void Ui::gridAndMixer(const ImVec2& origin, float width, float mixY, float mixRo
   const int was = milli;
   const bool crossed = ImGui::SliderInt("##xfade", &milli, 0, session::MixerState::kFaderSteps, "");
   if (heldInt(false, 0, session::MixerState::kFaderSteps, was, &milli, crossed)) mix.setCrossfader((double)milli / (double)session::MixerState::kFaderSteps);
+  heldWrote((float)(int)std::lround(mix.crossfader() * (double)session::MixerState::kFaderSteps));
   endSlot();
   if (twice()) mix.setCrossfader(0.5);
   mixBox_[(int)MixControl::Crossfader][0] = rectOf(ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
@@ -3048,7 +3098,12 @@ void Ui::stemsBand(float left, float top, float width, float height, float mixH,
   const float headH = lowBand ? S(26) : S(30);
   float cutH = lowBand ? S(26) : S(32);
   const auto keep = [this](MixControl which, int column) { mixBox_[(int)which][(size_t)column] = rectOf(ImGui::GetItemRectMin(), ImGui::GetItemRectMax()); };
-  const auto twice = [] { return ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(0); };
+  // A double tap resets. The fader is let go of then: a finger still down would put it back where it is on the next frame.
+  const auto twice = [] {
+    const bool is = ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(0);
+    if (is) ImGui::ClearActiveID();
+    return is;
+  };
 
   // A phone's tabs stay where the mixer has them. Unfolded, the page is beside them. Folded, the strips go above them and
   // the cuts below; in a low window the strips go below as well.
@@ -3175,6 +3230,7 @@ void Ui::stemsBand(float left, float top, float width, float height, float mixH,
       if (ImGui::GetIO().MouseDown[0]) v = notched(v, session::MixerState::kUnityVolume, 4);
       stemPut(index, session::MidiTarget::StemLevel, id, v / 255.0);
     }
+    heldWrote((float)(int)std::lround(session::MixerState::faderFor(perform_.stemFader(index, id).level)));
     if (twice()) stemPut(index, session::MidiTarget::StemLevel, id, session::MixerState::kUnityVolume / 255.0);
     keep(MixControl::StemLevel, id);
     const double level = perform_.stemFader(index, id).level;
@@ -3214,6 +3270,7 @@ void Ui::stemsBand(float left, float top, float width, float height, float mixH,
     const int cut = v;
     const bool slid = ImGui::SliderInt("##cut", &v, 0, 1000, "");
     if (heldInt(false, 0, 1000, cut, &v, slid)) stemPut(index, target, stemPick_, v / 1000.0);
+    heldWrote((float)(int)std::lround(stemPlace(index, target, stemPick_) * 1000.0));
     endSlot();
     if (twice()) stemPut(index, target, stemPick_, high ? 1.0 : 0.0);
     keep(high ? MixControl::StemHigh : MixControl::StemLow, 0);
@@ -3747,6 +3804,7 @@ void Ui::cuePanel(float width) {
   bool changed = ImGui::SliderInt("##cuelevel", &level, 0, 255, "CUE LEVEL %d");
   float to = (float)level;
   if (heldSlider(false, 0.0f, 255.0f, (float)before, &to, changed)) perform_.cuePlayer().setLevel((int)std::lround(to));
+  heldWrote((float)perform_.cuePlayer().level());
   ImGui::PopStyleVar();
   const char* const help = host_.cueOut() == CueOut::Split    ? "Left is the cue, right is the mix, both in mono: use a splitter cable."
                            : host_.cueOut() == CueOut::Outs34 ? "The mix stays on outputs 1 and 2."
@@ -3837,7 +3895,12 @@ void Ui::slide(Finger& f, float x, float y) {
     return;
   }
   const Box box = mixBox(f.track, f.control);
-  if (!box.valid) return;
+  if (!box.valid) {   // its page is away: when it is back the finger goes on from there
+    f.lx = x;
+    f.ly = y;
+    f.box = Box();
+    return;
+  }
   const bool vertical = f.control == MixControl::Low || f.control == MixControl::Mid || f.control == MixControl::High || f.control == MixControl::StemLevel;
   const float edge = ImGui::GetStyle().GrabMinSize * 0.5f + 2.0f;
   const float extent = std::max(1.0f, (vertical ? box.max.y - box.min.y : box.max.x - box.min.x) - 2.0f * edge);
@@ -3848,6 +3911,13 @@ void Ui::slide(Finger& f, float x, float y) {
     f.y0 = f.ly;
     f.box = box;
     f.relative = true;
+    f.wrote = f.from;
+  }
+  // Something else moved it (a controller): on from there.
+  if (const float now = sliderValue(f, &lo, &hi); f.relative && now != f.wrote) {
+    f.from = f.wrote = now;
+    f.x0 = f.lx;
+    f.y0 = f.ly;
   }
   f.lx = x;
   f.ly = y;
@@ -3856,6 +3926,7 @@ void Ui::slide(Finger& f, float x, float y) {
     if (along == 0.0f) return;
     sliderValue(f, &lo, &hi);
     sliderPut(f, std::min(hi, std::max(lo, f.from + along * (hi - lo) / extent)));
+    f.wrote = sliderValue(f, &lo, &hi);
     return;
   }
   sliderValue(f, &lo, &hi);
@@ -3897,10 +3968,14 @@ void Ui::finger(int id, Touch what, float x, float y) {
   }
 
   // Down. Something open over the grid (a menu) keeps the grid from every finger, as it does from the first.
-  if (mapping_) return (void)pickAt(x, y);
+  if (stripShown_ && errorBox_.contains(ImVec2(x, y))) return dismissStrip();   // nothing under it hears the tap
+  if (mapping_) {
+    if (scenePageBox_.contains(ImVec2(x, y))) return turnScenes();
+    if (trackPageBox_.contains(ImVec2(x, y))) return turnTracks();
+    return (void)pickAt(x, y);
+  }
   if (groupsOpen() || ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel)) return;
   const ImVec2 at(x, y);
-  if (stripShown_ && errorBox_.contains(at)) return dismissStrip();
   if (scenePageBox_.contains(at)) return turnScenes();
   if (trackPageBox_.contains(at)) return turnTracks();
   // EDIT and MASTER work with EDIT on as well: the first is the way out of it.

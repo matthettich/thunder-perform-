@@ -1204,8 +1204,9 @@ the margins), on every platform; under 700 it is the Fold's cover. The desk does
 
 - **The clip panel is there only with EDIT, CUE or MIDI on, or a question open.** SET is reached through EDIT and the panel's
   SET tab, so UNSAVED, UNDO and MASTER are there too. A right click on a pad still picks it, and shows nothing until EDIT is on.
-- **No line of news while playing.** An error, or why a press did nothing, is a strip at the window's bottom edge, under the
-  crossfader; it moves nothing. A tap takes it away, else it goes after 8 s (a refused press after 3). The error itself stays.
+- **No line of news while playing.** An error, or why a press did nothing, lies over the track heads (not the page
+  buttons), in the body size, on two lines where the row has room: pink for an error, ink for a refused press. It moves
+  nothing and covers no pad or fader. A tap takes it away, else it goes after 8 s (a refused press after 3). The error itself stays.
 - **With CUE or MIDI on, the panel is only as high as its controls** (no line of news), so the grid keeps 3 scenes unfolded and
   4 on the cover with CUE. EDIT scrolls the grid to the selected pad.
 - **Sizes:** faders and crossfader 44, tabs and M / S / side 36 to 44, stops 32 / 36 (cover), pads 48 or more (at least 40
@@ -1219,7 +1220,8 @@ the margins), on every platform; under 700 it is the Fold's cover. The desk does
   in place of the line about the clip. A narrow scene column has the name under the triangle.
 - **STEMS** keeps the tabs in their place and three scenes above it where the window can (step 6 rebuilds the page).
 - **A held fader never jumps.** When it moves or changes size under a finger (a panel opens, the phone folds), it goes on from
-  its value by how far the finger moves. Page buttons answer a second finger.
+  its value by how far the finger moves, also after a controller moved it. Page buttons answer a second finger, and turn
+  with MIDI on. Two taps within 16 points reset any fader.
 - **Android hides the system's bars** (the crossfader lies where the gesture home starts; a swipe shows them for a moment).
   The window reaches under the cutout; `ThunderActivity` reports the cutout and any bars that stay, the shell asks for them
   twice a second and on a resize, and `Ui::setInsets` leaves that much empty.
