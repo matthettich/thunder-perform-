@@ -27,6 +27,14 @@ shot stems --grid 8 8 --stems x.thunder
 for z in "694 475" "800 380" "600 900" "1000 600" "1060 700"; do set -- $z
   for s in "play --grid 8 8 --playing --seconds 3" "edit-on --grid 8 8 --edit-on" "eq --grid 8 8 --eq" "stems --grid 8 8 --stems x.thunder"; do
     n=${s%% *}; $S --home $O/home --out $O/$1x$2-$n.ppm --size $1 $2 ${s#* } >/dev/null || echo "FAILED $1x$2-$n"; done; done
+shot marks --grid 8 8 --playing --seconds 3 --marks
+shot marks-eq --grid 8 8 --playing --seconds 3 --marks --eq
+shot marks16 --grid 16 16 --playing --seconds 3 --marks
+shot repeat --grid 8 8 --playing --seconds 3 --repeat
+# A desk at other sizes: one page down to the short window, which falls back to pages.
+for z in "1280 600" "1280 720" "1100 700" "1440 900" "1920 1080"; do set -- $z
+  for s in "marks --grid 8 8 --playing --seconds 3 --marks" "set --grid 8 8 --set-panel" "midi --grid 8 8 --midi"; do
+    n=${s%% *}; $S --home $O/home --out $O/$1x$2-$n.ppm --size $1 $2 ${s#* } >/dev/null || echo "FAILED $1x$2-$n"; done; done
 shot queue --grid 8 8 --playing --seconds 3 --queue
 shot queue4 --playing --seconds 3 --queue
 shot miditags --grid 8 8 --midi --playing --seconds 3 --queue

@@ -315,6 +315,18 @@ class Ui {
   Box cueBox() const { return cueBox_; }
   Box cueOutBox(int which) const { return which >= 0 && which < 3 ? cueOutBox_[which] : Box(); }   // off, split, 3 / 4
   Box editBox() const { return editBox_; }   // EDIT, in the bar
+  // A desk with the height for it has the whole mixer on one page (decision 71): no tabs, and REPEAT (0) and STEMS (1) open
+  // where its rows are.
+  bool onePage() const { return oneDesk_; }
+  Box viewBox(int which) const { return which >= 0 && which < 2 ? viewBox_[which] : Box(); }
+  // The green marks: what a track's head says is not at rest, and where (`name`: what is left of its name), and the tabs
+  // with a mark (bit 1 EQ, bit 2 FX).
+  struct HeadMarks {
+    bool eq = false, fx = false;
+    Box name, mark;
+  };
+  HeadMarks headMarks(int track) const { return track >= 0 && track < (int)headMarks_.size() ? headMarks_[(size_t)track] : HeadMarks(); }
+  int tabMarks() const { return tabMarks_; }
   Box stopAllBox() const { return stopAllBox_; }   // STOP ALL, under the scenes (decision 66)
   // The grid's corner: the next scenes, the next tracks. Each is there only with more than one page.
   Box scenePageBox() const { return scenePageBox_; }
@@ -332,7 +344,8 @@ class Ui {
   }
   Box masterBox() const { return masterBox_; }   // MASTER: in the bar on a desk, else in the SET panel
   Box setBox() const { return setBox_; }         // the desk's SET
-  void setMixPage(int page) { mixPage_ = page; }   // 0 MIX, 1 EQ, 2 and 3 FX, 4 STEMS
+  // 0 MIX, 1 EQ, 2 and 3 FX, 4 STEMS. On one page 2 is REPEAT open, 4 STEMS open and the rest the page itself.
+  void setMixPage(int page) { mixPage_ = page; }
   int stemPicked() const { return stemPick_; }
   void showSet(bool on) { setPanel_ = on; }   // the panel's SET tab: the file, the grid's size, the test tone, the log
   Box panelTab(int which) const { return which >= 0 && which < 2 ? panelTab_[which] : Box(); }   // CLIP, SET
@@ -468,6 +481,19 @@ class Ui {
   // row). Cleared at the top of every band, so a track the set has not got answers with no box.
   int mixPage_ = 0;   // 0 volume, pan and M / S / side; 1 EQ and filter; 2 beat repeat; 3 delay and reverb; 4 stems
   void pressTab(int tab);
+  bool oneDesk_ = false, deskNarrow_ = false;   // narrow: the delay's time has a row of its own
+  int pageBack_ = 0;                            // the page REPEAT or STEMS was opened from
+  float waveRowY_ = 0.0f;                       // one page: the wave's own cells
+  static constexpr float kDeskCell = 38.0f;     // one page's panel row
+  float deskStrip(float width, int tracks) const;
+  float deskRows() const;
+  void toggleView(int page);
+  void turnSide(int track);
+  bool shaped(int track) const;   // EQ, filter or pan not at rest
+  bool sent(int track) const;     // a send or a repeat
+  Box viewBox_[2];
+  std::vector<HeadMarks> headMarks_;
+  int tabMarks_ = 0;
   // The phone's layout (decision 68): a window no wider than the desk's bar. folded_: its cover, under 700. compact_: too
   // low for the usual heights.
   bool phone_ = false, folded_ = false, compact_ = false;

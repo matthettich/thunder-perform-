@@ -950,7 +950,7 @@ bool clear(const Ui& ui, int tracks, int scenes, ImVec2 size, ImVec2 from = ImVe
     boxes.push_back(ui.mixBox(id, Mix::StemLevel));
   }
   for (const Box& b : {ui.stopAllBox(), ui.scenePageBox(), ui.trackPageBox(), ui.mixBox(0, Mix::Crossfader), ui.mixBox(0, Mix::Curve), ui.mixBox(0, Mix::StemLow),
-                       ui.mixBox(0, Mix::StemHigh), ui.stemBox(Ui::StemSpot::Groups), ui.waveBox(), ui.loopBox(), ui.saveBox(), ui.undoRedoBox(false), ui.panelTab(0), ui.panelTab(1)})
+                       ui.mixBox(0, Mix::StemHigh), ui.viewBox(0), ui.viewBox(1), ui.stemBox(Ui::StemSpot::Groups), ui.waveBox(), ui.loopBox(), ui.saveBox(), ui.undoRedoBox(false), ui.panelTab(0), ui.panelTab(1)})
     boxes.push_back(b);
   // ... and the clip panel's cells (decision 69); LOOP and the wave are in the list already.
   for (int c = 0; c < Ui::kClipCells; c++)
@@ -1120,14 +1120,16 @@ void all(tp::HostCore& host) {
 
   // ---- many sizes and set shapes: nothing on anything, nothing outside, sizes a finger can hit
   const ImVec2 sizes[] = {{475, 694}, {843, 543}, {344, 882}, {373, 900}, {412, 900}, {600, 900}, {694, 475}, {800, 380}, {900, 373},
-                          {716, 700}, {840, 720}, {1000, 600}, {1060, 700}, {1084, 700}, {475, 560}, {1280, 800}, {1280, 600}};
+                          {716, 700}, {840, 720}, {1000, 600}, {1060, 700}, {1084, 700}, {475, 560}, {1280, 800}, {1280, 600},
+                          {1280, 720}, {1280, 450}, {1440, 900}, {1920, 1080}, {1100, 700}};
   for (const ImVec2& size : sizes) {
     in.DisplaySize = size;
     in.AddMousePosEvent(-1.0f, -1.0f);
     const bool phone = size.x <= 1084.0f, folded = size.x <= 724.0f;
     std::string bad;
-    for (const int n : {1, 4, 8, 16}) {
-      Ui ui(host, make(n, n));
+    for (const ImVec2 shape : {ImVec2(1, 1), ImVec2(4, 4), ImVec2(8, 8), ImVec2(16, 16), ImVec2(32, 40)}) {
+      const int n = (int)shape.x, m = (int)shape.y;
+      Ui ui(host, make(n, m));
       Box fade, curve;   // in one place in every state (decision 69)
       for (int state = 0; state < 10; state++) {
         ui.answer(Ui::Answer::Cancel);
@@ -1143,8 +1145,8 @@ void all(tp::HostCore& host) {
           ui.askQuit();
         }
         frame(ui, 2);
-        const std::string where = " " + std::to_string(n) + "x" + std::to_string(n) + "/" + std::to_string(state);
-        bool fine = clear(ui, n, n, size) && ui.cellBox(0, 0).valid;
+        const std::string where = " " + std::to_string(n) + "x" + std::to_string(m) + "/" + std::to_string(state);
+        bool fine = clear(ui, n, m, size) && ui.cellBox(0, 0).valid;
         if (phone) fine = fine && high(ui.cellBox(0, 0)) >= 39.5f && tracksShown(ui, n) <= (folded ? 4 : 8);
         if (phone && state < 4) {
           fine = fine && !ui.panelTab(0).valid && high(ui.mixBox(0, Mix::Crossfader)) >= 44.0f && high(ui.stopBox(0)) >= 32.0f &&
@@ -1913,6 +1915,202 @@ void step6Touch(tp::HostCore& host, const std::filesystem::path& root) {
   fs::remove_all(dir);
 }
 
+// ---- the desk's mixer on one page, and the green marks (decision 71) -----------------------------------------------------
+void step7(tp::HostCore& host) {
+  ImGuiIO& in = ImGui::GetIO();
+  const ImVec2 was = in.DisplaySize;
+  const auto size = [&](Ui& ui, float w, float h) {
+    in.DisplaySize = ImVec2(w, h);
+    in.AddMousePosEvent(-1.0f, -1.0f);
+    frame(ui, 3);
+  };
+  const auto tapWith = [&](Ui& ui, const Box& b) {
+    ui.finger(2, Touch::Down, mid(b).x, mid(b).y);
+    ui.finger(2, Touch::Up, 0.0f, 0.0f);
+    frame(ui, 2);
+  };
+  const Mix kAll[] = {Mix::Volume, Mix::Pan, Mix::Low, Mix::Mid, Mix::High, Mix::Filter, Mix::Delay, Mix::Reverb, Mix::Echo, Mix::Mute, Mix::Solo, Mix::Assign};
+  const auto every = [&](const Ui& ui, int tracks) {
+    bool all = ui.mixBox(0, Mix::Crossfader).valid && ui.mixBox(0, Mix::Curve).valid && ui.viewBox(0).valid && ui.viewBox(1).valid;
+    for (int t = 0; t < tracks; t++)
+      for (Mix c : kAll) all = all && ui.mixBox(t, c).valid;
+    return all;
+  };
+  Ui ui(host, make(8, 8));
+  tp::session::MixerState& mix = ui.perform().mixer();
+  for (const ImVec2 s : {ImVec2(1280, 800), ImVec2(1280, 720), ImVec2(1100, 700), ImVec2(1440, 900), ImVec2(1920, 1080)}) {
+    size(ui, s.x, s.y);
+    const std::string at = "one page, " + std::to_string((int)s.x) + "x" + std::to_string((int)s.y) + ": ";
+    check(ui.onePage() && every(ui, 8) && clear(ui, 8, 8, s) && scenesShown(ui, 8) >= 4, at + "every control at once, on no other, inside");
+    check(!ui.mixBox(0, Mix::Page).valid && !ui.mixBox(2, Mix::Page).valid && !ui.mixBox(0, Mix::Repeat).valid, at + "no tabs, and the repeat is shut");
+    check(high(ui.cellBox(0, 0)) >= 33.5f, at + "pads of 34");
+  }
+  size(ui, 1280, 800);
+  check(scenesShown(ui, 8) == 8, "one page, 1280x800: all eight scenes, as the mockup");
+
+  // Each control, by the mouse or a second finger, the menu and the controller.
+  const Box vol = ui.mixBox(1, Mix::Volume);
+  click(ui, ui.mixBox(1, Mix::Mute));
+  tapWith(ui, ui.mixBox(2, Mix::Mute));
+  click(ui, ui.mixBox(1, Mix::Solo));
+  tapWith(ui, ui.mixBox(2, Mix::Solo));
+  check(mix.mute(1) && mix.mute(2) && mix.solo(1) && mix.solo(2), "one page: M and S, mouse and second finger");
+  const auto side = mix.crossfaderAssign(3);
+  click(ui, ui.mixBox(3, Mix::Assign));
+  const auto once = mix.crossfaderAssign(3);
+  tapWith(ui, ui.mixBox(3, Mix::Assign));
+  check(once != side && mix.crossfaderAssign(3) != once, "one page: the side, mouse and second finger");
+  const int echo = mix.echo(0);
+  click(ui, ui.mixBox(0, Mix::Echo));
+  tapWith(ui, ui.mixBox(0, Mix::Echo));
+  check(mix.echo(0) == (echo + 2) % 4, "one page: the delay's time, mouse and second finger");
+  for (const Mix c : {Mix::Volume, Mix::Pan, Mix::Low, Mix::Mid, Mix::High, Mix::Filter, Mix::Delay, Mix::Reverb}) {
+    const Box b = ui.mixBox(4, c);
+    const auto value = [&] {
+      return c == Mix::Volume ? mix.volume(4) : c == Mix::Pan ? mix.pan(4) : c == Mix::Filter ? mix.filter(4)
+             : c == Mix::Delay ? mix.send(4, 0) : c == Mix::Reverb ? mix.send(4, 1) : mix.eq(4, (int)c - (int)Mix::Low);
+    };
+    const bool upright = c == Mix::Low || c == Mix::Mid || c == Mix::High;
+    const int before = value();
+    ui.finger(2, Touch::Down, upright ? mid(b).x : b.min.x + (b.max.x - b.min.x) * 0.8f, upright ? b.max.y - 3.0f : mid(b).y);
+    ui.finger(2, Touch::Up, 0.0f, 0.0f);
+    frame(ui, 2);
+    const std::string which = "one page: control " + std::to_string((int)c);
+    check(value() != before, which + " moves for a second finger");
+    frame(ui, 30);
+    click(ui, b, 1);
+    check(ui.menuItem(0).valid && ui.menuItem(1).valid, which + " has its menu");
+    click(ui, ui.menuItem(0));
+    ui.setMapping(true);
+    frame(ui, 2);
+    check(ui.pickAt(mid(b).x, mid(b).y) && ui.picked() && ui.picked()->track == 4 && same(ui.targetBox(ui.picked()->target, 4, 0), ui.mixBox(4, c)), which + " is picked for MIDI");
+    ui.setMapping(false);
+    frame(ui, 2);
+  }
+
+  // CUE, MIDI, SET and the question take nothing of the mixer.
+  const auto boxes = [&] {
+    std::vector<Box> out = {ui.mixBox(0, Mix::Crossfader), ui.mixBox(0, Mix::Curve), ui.viewBox(0), ui.viewBox(1), ui.cellBox(0, 0), ui.cellBox(7, 7)};
+    for (int t = 0; t < 8; t++)
+      for (Mix c : kAll) out.push_back(ui.mixBox(t, c));
+    return out;
+  };
+  frame(ui, 3);
+  const std::vector<Box> playing = boxes();
+  for (int state = 0; state < 4; state++) {
+    ui.setCueing(state == 0);
+    ui.setMapping(state == 1);
+    ui.showSet(state == 2);
+    if (state == 3) {
+      ui.edit([](tp::session::Set* s, std::string*) { s->name += "!"; return true; }, "test");
+      ui.askQuit();
+    }
+    frame(ui, 3);
+    const std::vector<Box> then = boxes();
+    bool still = true;
+    for (size_t i = 0; i < then.size(); i++) still = still && same(then[i], playing[i]);
+    const Box its = state == 0 ? ui.cueOutBox(1) : state == 1 ? ui.midiModeBox() : state == 2 ? ui.saveBox() : ui.askBox(Ui::Answer::Cancel);
+    check(still && its.valid && its.min.y >= ui.mixBox(0, Mix::Crossfader).max.y && its.max.y <= 800.0f && clear(ui, 8, 8, in.DisplaySize),
+          std::string("one page: the mixer stays, with ") + (state == 0 ? "CUE" : state == 1 ? "MIDI" : state == 2 ? "SET" : "the question") + " under it");
+    ui.answer(Ui::Answer::Cancel);
+    ui.showSet(false);
+  }
+  ui.setCueing(false);
+  ui.setMapping(false);
+  frame(ui, 3);
+
+  // REPEAT and STEMS open where the rows are, and close.
+  click(ui, ui.viewBox(0));
+  check(ui.mixBox(0, Mix::Repeat).valid && ui.mixBox(7, Mix::Repeat).valid && !ui.mixBox(0, Mix::Volume).valid && !ui.mixBox(0, Mix::Delay).valid &&
+            ui.mixBox(0, Mix::Mute).valid && clear(ui, 8, 8, in.DisplaySize), "one page: REPEAT in the rows' place");
+  const Box pads = ui.mixBox(0, Mix::Repeat);
+  ui.finger(1, Touch::Down, pads.min.x + 4.0f, pads.min.y + 4.0f);
+  frame(ui);
+  check(ui.perform().repeat(0) == 1.0, "one page: a finger holds a repeat");
+  tapWith(ui, ui.viewBox(0));
+  check(ui.perform().repeat(0) == 0.0 && same(ui.mixBox(1, Mix::Volume), vol), "one page: REPEAT again, by a second finger: the rows are back and the repeat is let go");
+  ui.finger(1, Touch::Up, 0.0f, 0.0f);
+  tapWith(ui, ui.viewBox(1));
+  check(!ui.mixBox(0, Mix::Volume).valid && ui.viewBox(1).valid && clear(ui, 8, 8, in.DisplaySize), "one page: STEMS in the rows' place");
+  click(ui, ui.viewBox(1));
+  check(every(ui, 8), "one page: and closed");
+  ui.setMapping(true);
+  frame(ui, 2);
+  check(ui.pickAt(mid(ui.viewBox(0)).x, mid(ui.viewBox(0)).y), "one page: REPEAT opens with MIDI on");
+  frame(ui, 2);
+  const Box step = ui.targetBox(Target::Repeat, 0, 0);
+  check(step.valid && ui.pickAt(mid(step).x, mid(step).y), "one page: and its steps are picked");
+  ui.setMapping(false);
+  ui.setMixPage(0);
+
+  // Too low for it: pages, on the page the person had; a hand on a fader keeps its value through the change.
+  ui.setMixPage(1);
+  size(ui, 1280, 600);
+  check(!ui.onePage() && ui.mixBox(1, Mix::Page).valid && ui.mixBox(0, Mix::Low).valid && !ui.mixBox(0, Mix::Volume).valid && !ui.viewBox(0).valid &&
+            clear(ui, 8, 8, in.DisplaySize), "1280x600: pages, on the EQ page as before");
+  size(ui, 1280, 800);
+  check(ui.onePage() && every(ui, 8), "1280x800 again: one page");
+  size(ui, 1280, 600);
+  check(ui.mixBox(0, Mix::Low).valid && !ui.mixBox(0, Mix::Volume).valid, "1280x600 again: still the EQ page");
+  ui.setMixPage(0);
+  size(ui, 1280, 800);
+  mix.setVolume(5, 180);
+  frame(ui, 30);
+  const Box held = ui.mixBox(5, Mix::Volume);
+  in.AddMousePosEvent(mid(held).x, mid(held).y);
+  frame(ui);
+  in.AddMouseButtonEvent(0, true);
+  frame(ui, 2);
+  const int under = mix.volume(5);
+  in.DisplaySize = ImVec2(1280, 600);
+  frame(ui, 3);
+  check(!ui.onePage() && std::abs(mix.volume(5) - under) <= 1, "a held fader keeps its value into pages: " + std::to_string(under) + " -> " + std::to_string(mix.volume(5)));
+  in.DisplaySize = ImVec2(1280, 800);
+  frame(ui, 3);
+  check(std::abs(mix.volume(5) - under) <= 1, "and back");
+  in.AddMouseButtonEvent(0, false);
+  frame(ui, 2);
+
+  // The marks: a track's on its head, any track's on a phone's and a low desk's tabs.
+  Ui far(host, make(32, 8));
+  tp::session::MixerState& m = far.perform().mixer();
+  for (const ImVec2 s : {ImVec2(1280, 800), ImVec2(1280, 600), ImVec2(843, 543), ImVec2(475, 694)}) {
+    const std::string at = "marks, " + std::to_string((int)s.x) + "x" + std::to_string((int)s.y) + ": ";
+    size(far, s.x, s.y);
+    check(far.tabMarks() == 0 && !far.headMarks(0).eq && !far.headMarks(0).fx && !far.headMarks(0).mark.valid, at + "none at rest");
+    m.setEq(30, 1, 200);
+    frame(far, 2);
+    const bool tabs = !far.onePage();
+    check(far.tabMarks() == (tabs ? 2 : 0) && !far.headMarks(0).eq, at + "a track off the page marks the EQ tab alone");
+    m.setSend(31, 1, 20);
+    frame(far, 2);
+    check(far.tabMarks() == (tabs ? 6 : 0), at + "and FX");
+    m.setEq(30, 1, 255);
+    m.setSend(31, 1, 0);
+    m.setFilter(0, 300);
+    m.setSend(0, 0, 5);
+    m.setPan(1, 10);
+    far.perform().setRepeat(2, 0.25);
+    m.setSolo(0, true);
+    frame(far, 1);
+    bool fine = far.headMarks(0).eq && far.headMarks(0).fx && far.headMarks(1).eq && !far.headMarks(1).fx;
+    for (int t = 0; t < 3; t++) {
+      const Ui::HeadMarks h = far.headMarks(t);
+      if (t == 2 && !h.fx) continue;   // (the frame lets a repeat go that nothing holds)
+      fine = fine && h.mark.valid && (!h.name.valid || h.name.max.x <= h.mark.min.x) && h.mark.max.x <= far.cellBox(t, 0).max.x + 0.5f;
+    }
+    check(fine, at + "heads say EQ and FX, clear of the name");
+    far.perform().setRepeat(2, 0.0);
+    m.setFilter(0, 0);
+    m.setSend(0, 0, 0);
+    m.setPan(1, tp::session::MixerState::kCentrePan);
+    m.setSolo(0, false);
+    frame(far, 2);
+    check(far.tabMarks() == 0 && !far.headMarks(0).mark.valid, at + "and they go");
+  }
+  in.DisplaySize = was;
+}
+
 }  // namespace phone_tests
 
 // ---- out of sight and the panels over the grid (decision 70) -----------------------------------------------------------
@@ -2581,8 +2779,8 @@ int main() {
           check(stored.tracks[0].eq[0] < 10 && stored.tracks[0].eq[2] == 255, "and the set keeps it");
           press(imp.mixBox(0, C::Page));
           check(imp.mixBox(0, C::Volume).max.x > 0.0f, "and the volume page comes back");
-          // beat repeat on the FX page: held by the mouse, slid to another step, let go
-          press(imp.mixBox(2, C::Page));
+          // beat repeat, opened by REPEAT: held by the mouse, slid to another step, let go
+          press(imp.viewBox(0));
           frame(imp);
           const tp::ui::Ui::Box rep = imp.mixBox(0, C::Repeat), rep1 = imp.mixBox(1, C::Repeat);
           in.AddMousePosEvent(rep.min.x + 4.0f, rep.min.y + 4.0f);
@@ -2617,7 +2815,7 @@ int main() {
           imp.finger(7, T::Down, rep.min.x + 4.0f, rep.min.y + 4.0f);
           imp.finger(0, T::Cancel, 0.0f, 0.0f);
           check(imp.perform().repeat(0) == 0.0, "a cancelled touch lets go");
-          press(imp.mixBox(1, C::Page));
+          press(imp.viewBox(0));   // REPEAT again: the rows are back
           frame(imp);
           const tp::ui::Ui::Box hi = imp.mixBox(0, C::High), fil = imp.mixBox(1, C::Filter);
           imp.finger(3, T::Down, (hi.min.x + hi.max.x) * 0.5f, hi.max.y - 1.0f);
@@ -2628,14 +2826,9 @@ int main() {
           check(imp.perform().mixer().eq(0, 2) == 255 && imp.perform().mixer().filter(1) == 0, "and bring them back");
           imp.finger(3, T::Up, 0.0f, 0.0f);
           imp.finger(4, T::Up, 0.0f, 0.0f);
-          press(imp.mixBox(0, C::Page));
-          // the FX tab's second page: two sliders by two fingers, the delay's time, and the set keeps them
-          press(imp.mixBox(2, C::Page));
-          frame(imp);
-          if (!imp.mixBox(0, C::Delay).valid) press(imp.mixBox(2, C::Page));
-          frame(imp);
+          // delay and reverb: two sliders by two fingers, the delay's time, and the set keeps them
           const tp::ui::Ui::Box dly = imp.mixBox(0, C::Delay), rev = imp.mixBox(1, C::Reverb);
-          check(dly.valid && rev.valid && !imp.mixBox(0, C::Repeat).valid, "a second press on FX is the delay and reverb");
+          check(dly.valid && rev.valid && !imp.mixBox(0, C::Repeat).valid, "the delay and reverb are on the page");
           imp.finger(3, T::Down, dly.max.x - 1.0f, (dly.min.y + dly.max.y) * 0.5f);
           imp.finger(4, T::Down, rev.max.x - 1.0f, (rev.min.y + rev.max.y) * 0.5f);
           imp.finger(3, T::Up, 0.0f, 0.0f);
@@ -2646,8 +2839,6 @@ int main() {
           check(sent.tracks[0].sends[0] == 255 && sent.tracks[1].sends[1] == 255 && sent.tracks[0].echo == 2, "both sliders and the time are in the set");
           imp.perform().mixer().setSend(0, 0, 0);
           imp.perform().mixer().setSend(1, 1, 0);
-          press(imp.mixBox(0, C::Page));
-          frame(imp);
           // a gate pad held while another finger switches CUE on is still let go of
           {
             tp::session::Set gated = imp.perform().set();
@@ -3581,7 +3772,9 @@ int main() {
         boxes.push_back(ui.mixBox(id, Mix::StemName));
         boxes.push_back(ui.mixBox(id, Mix::StemLevel));
       }
-      for (int i = 0; i < 4; i++) boxes.push_back(ui.mixBox(i, Mix::Page));
+      // (one page has REPEAT and STEMS where a low desk and a phone have the tabs)
+      for (int i = 0; i < 4 && !ui.onePage(); i++) boxes.push_back(ui.mixBox(i, Mix::Page));
+      for (int i = 0; i < 2 && ui.onePage(); i++) boxes.push_back(ui.viewBox(i));
       bool inside = true, apart = true;
       for (size_t i = 0; i < boxes.size(); i++) {
         const tp::ui::Ui::Box& a = boxes[i];
@@ -3803,12 +3996,11 @@ int main() {
     learn(MidiTarget::Crossfader, 0, 0, 0xb0, 21, 5);
     learn(MidiTarget::Play, 0, 0, 0x90, 40, 100);
     learn(MidiTarget::NudgeUp, 0, 0, 0x90, 41, 100);
-    click(ui.mixBox(1, Mix::Page));   // the tabs still turn the page
     learn(MidiTarget::Filter, 0, 0, 0xb0, 22, 5);
     learn(MidiTarget::Low, 0, 0, 0xb0, 23, 5);
-    click(ui.mixBox(2, Mix::Page));
+    click(ui.viewBox(0));   // REPEAT still opens
     learn(MidiTarget::Repeat, 0, 3, 0x90, 42, 100);
-    click(ui.mixBox(2, Mix::Page));
+    click(ui.viewBox(0));
     learn(MidiTarget::Reverb, 0, 0, 0xb0, 24, 5);
     check(ui.perform().set().midi.size() == 12, "midi: twelve controls are mapped (" + std::to_string(ui.perform().set().midi.size()) + ")");
     check(mix.volume(1) == 224 && !mix.mute(1) && ui.perform().playing(), "midi: and none of them moved while it was learned");
@@ -4397,6 +4589,7 @@ int main() {
   phone_tests::fingers(host);
   phone_tests::hands(host);
   phone_tests::step6(host, std::filesystem::temp_directory_path() / "tp-ui-step6-test");
+  phone_tests::step7(host);
   away_tests::away(host, std::filesystem::temp_directory_path() / "tp-ui-away-test");
   away_tests::panels(host);
   phone_tests::step6Touch(host, std::filesystem::temp_directory_path() / "tp-ui-step6-test");

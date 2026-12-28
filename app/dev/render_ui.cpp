@@ -198,6 +198,7 @@ int main(int argc, char** argv) {
   std::string home;   // the app's own folder
   double zoom = 0.0;
   bool asked = false;
+  bool marks = false;
   int page = 0;   // the mixer band on its EQ page (1) or its FX page (2)
   std::string import;
   std::string stems;     // a song put on the first pad with eight groups, on the STEMS page; nothing is rendered
@@ -216,6 +217,8 @@ int main(int argc, char** argv) {
     else if (a == "--set" && i + 1 < argc) setPath = argv[++i];
     else if (a == "--playing") playing = true;
     else if (a == "--eq") page = 1;
+    else if (a == "--repeat") page = 2;   // the FX page's first; on a desk, REPEAT open
+    else if (a == "--marks") marks = true;   // EQ, filter, pan and sends off rest on a few tracks, one soloed, one muted
     else if (a == "--edge" && i + 1 < argc) edge = std::atoi(argv[++i]);
     else if (a == "--fx") page = 2;
     else if (a == "--sends") page = 3;
@@ -330,6 +333,19 @@ int main(int argc, char** argv) {
     }, "shot");
     ui.perform().mixer().setEq(2, 0, 0);
     ui.perform().mixer().setMute(1, true);
+  }
+  if (marks) {
+    auto& mix = ui.perform().mixer();
+    const int tracks = ui.perform().set().trackCount();
+    mix.setEq(2 % tracks, 0, 0);
+    mix.setSend(4 % tracks, 0, 61);
+    mix.setFilter(0, -400);
+    mix.setSend(0, 1, 90);
+    mix.setPan(1 % tracks, 40);
+    mix.setMute(1 % tracks, true);
+    mix.setSolo(5 % tracks, true);
+    mix.setSend(5 % tracks, 0, 30);
+    mix.setEq(5 % tracks, 2, 120);
   }
   ui.setCueing(cue);
   if (unsaved || ask) ui.edit([](tp::session::Set* s, std::string*) { s->name = "First Set"; return true; }, "shot");
