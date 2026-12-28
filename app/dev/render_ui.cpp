@@ -204,6 +204,7 @@ int main(int argc, char** argv) {
   bool groups = false;   // ... and its group editor
   bool queue = false;    // the pads' states: with --playing, a queued, two ending and a silent one; a band gone and a mute
   double seconds = 0.6;
+  int edge = 0;   // with --import: 1 IN or 2 OUT picked on the wave
   int width = 1280, height = 800;
   int gridTracks = 0, gridScenes = 0;   // the mockups' set in place of the one that is open
   for (int i = 1; i < argc; i++) {
@@ -212,6 +213,7 @@ int main(int argc, char** argv) {
     else if (a == "--set" && i + 1 < argc) setPath = argv[++i];
     else if (a == "--playing") playing = true;
     else if (a == "--eq") page = 1;
+    else if (a == "--edge" && i + 1 < argc) edge = std::atoi(argv[++i]);
     else if (a == "--fx") page = 2;
     else if (a == "--sends") page = 3;
     else if (a == "--cue") cue = true;
@@ -385,6 +387,7 @@ int main(int argc, char** argv) {
   if (failed) ui.importSelected("/no/such/file.wav");   // after the start and the presses, which would clear it
   if (const tp::session::Clip* clip = ui.perform().set().clip(ui.perform().set().clipAt(0, 1)); zoom > 0.0 && clip)
     ui.zoomWave(zoom, (double)clip->start);
+  if (edge) ui.pickEdge(edge);
   io.DeltaTime = 1.0f / 60.0f;
   ImGui::NewFrame();
   ui.frame();

@@ -317,15 +317,29 @@ class Ui {
   int stemPicked() const { return stemPick_; }
   void showSet(bool on) { setPanel_ = on; }   // the panel's SET tab: the file, the grid's size, the test tone, the log
   Box panelTab(int which) const { return which >= 0 && which < 2 ? panelTab_[which] : Box(); }   // CLIP, SET
-  void setEditing(bool on) { editing_ = on; }   // the EDIT button
+  void setEditing(bool on) { editing_ = waveOpen_ = on; }   // the EDIT button
   void select(int track, int scene) { selectedTrack_ = track; selectedScene_ = scene; }   // as a pad press picks it
-  Box waveBox() const { return waveBox_; }   // the wave EDIT shows; an edge is dragged on it
+  Box waveBox() const { return waveBox_; }   // the wave EDIT (a desk: WAVE) shows; an edge is dragged on it
+  // The wave's IN and OUT marks (0 IN, 1 OUT): a tap picks that edge, and the arrow keys or the two step buttons beside
+  // it (0 earlier, 1 later) move it (decision 69).
+  Box edgeBox(int which) const { return which >= 0 && which < 2 ? edgeBox_[which] : Box(); }
+  Box stepBox(int which) const { return which >= 0 && which < 2 ? stepBox_[which] : Box(); }
+  int pickedEdge() const { return pickedEdge_; }   // 0 none, 1 IN, 2 OUT
+  void pickEdge(int edge);                          // of the picked clip
+  void stepEdge(int edge, int way);                 // way: -1 earlier, 1 later
+  Box zoomBox(int which) const { return which >= 0 && which < 2 ? zoomBox_[which] : Box(); }   // ZOOM - and +
+  Box waveButtonBox() const { return waveButtonBox_; }   // a desk's WAVE
+  Box trimBox() const { return trimBox_; }
+  Box clipCell(int which) const { return which >= 0 && which < kClipCells ? clipCell_[which] : Box(); }
+  // The clip panel's cells (decision 69), in three groups: PLAY, TEMPO, FILE.
+  enum ClipCell { kMode, kQuantize, kLegato, kLoop, kGain, kFree, kSpeed, kStretch, kFileBpm, kHalf, kDouble, kFind,
+                  kWarp, kWave, kImport, kTrim, kClear, kZoomOut, kZoomIn, kClipCells };
   Box warpBox() const { return warpBox_; }
   // Where a frame of the picked clip's file is on the wave, as of the last frame(); for a test's mouse.
   float waveX(double frame) const {
     return waveBox_.min.x + (float)((frame - viewFrom_) / std::max(1.0, viewTo_ - viewFrom_)) * (waveBox_.max.x - waveBox_.min.x);
   }
-  Box syncBox() const { return syncBox_; }   // the clip panel's SYNC
+  Box tempoBox(int which) const { return clipCell(which >= 0 && which < 3 ? kFree + which : -1); }   // FREE, SPEED, STRETCH
   Box loopBox() const { return loopBox_; }   // the clip panel's LOOP
   Box songBox() const { return songBox_; }   // the clip panel's SONG: what its render leaves out
 
@@ -537,7 +551,7 @@ class Ui {
   void forgetStems();
   bool stemClipOn(int clip, int track) const;     // a stem clip that a pad of that track holds
   bool hasGroup(int clip, int id) const;
-  void stemsBand(float left, float top, float width, float height, float mixH, float row, float buttons);
+  void stemsBand(float left, float top, float width, float tabsY, float bottom, float row, float buttons);
   double stemPlace(int clip, session::MidiTarget target, int id) const;   // where its fader is, 0 .. 1
   void stemPut(int clip, session::MidiTarget target, int id, double place);
   // The group editor.
@@ -652,7 +666,32 @@ class Ui {
   std::unique_ptr<SongRenderer> songs_;
   RenderOptions songOptions_;   // what every song is rendered with
   std::vector<SongJob> songJobs_;
-  void waveBand(float left, float top, float width, float height);   // EDIT: the picked clip's wave, in the mixer's place
+  void waveBand(float left, float top, float width, float height);   // the picked clip's wave
+  void zoomStep(double by);                                          // ZOOM - and +
+  bool waveShown() const { return phone_ ? editing_ : waveOpen_; }   // on a desk WAVE opens it as EDIT does
+  bool waveOpen_ = false;
+  // Buttons a finger beyond the first can press, as the last frame drew them.
+  struct Spot {
+    Box box;
+    std::function<void()> act;
+  };
+  std::vector<Spot> spots_;
+  void spot(const Box& box, std::function<void()> act) { spots_.push_back({box, std::move(act)}); }
+  int pickedEdge_ = 0, pickedEdgeClip_ = -1;
+  Box edgeBox_[2], stepBox_[2], zoomBox_[2], waveButtonBox_, trimBox_, clipCell_[kClipCells];
+  // What a press on the wave is so far: nothing changes until it has moved, and a press that did not is a tap.
+  struct Press {
+    ImVec2 at{0.0f, 0.0f};
+    Box box;
+    int clip = -1, edge = 0;   // edge: the one that was tapped, 0 none
+    int64_t start = 0, end = 0;
+    bool moved = false, grabbed = false;   // grabbed: an edge, which goes by how far the finger goes
+  } press_;
+  double tapAt_ = -1.0;   // the last tap away from the edges, for a double tap
+  ImVec2 tapPos_{0.0f, 0.0f};
+  int tapClip_ = -1;
+  void crossRow(float left, float width, float sceneW, float y, float height);   // CURVE and the crossfader
+  void turnCurve();
   std::map<std::string, std::vector<float>> peaks_;   // by stored path; an empty one is on its way (or cannot be read)
   int dragEdge_ = 0;            // while a finger holds one: 1 the start, 2 the end, 3 a warp marker, 4 the view
   int dragMark_ = -1;
@@ -665,7 +704,6 @@ class Ui {
   Box waveBox_;
   float clipBpm_ = 0.0f;        // the tempo field while it is dragged
   bool clipBpmHeld_ = false;
-  Box syncBox_;
   bool editing_ = false;        // EDIT is on: a pad press picks and does not launch
   void toggleEdit();
   void masterCell(const ImVec2& at, const ImVec2& size);
@@ -680,9 +718,14 @@ class Ui {
   Box cueBox_, cueOutBox_[3];
   // The window's parts, from the top (decision 48).
   void topBar(const ImVec2& origin, float width, float height, bool mapping);
-  void gridAndMixer(const ImVec2& origin, float width, float mixY, float mixRowH, float mixBtnH, float mixH, float bandH, bool mixer);
+  // Where the parts below the bar are: the grid ends at `end`, the faders are at mixY, the crossfader's row at xfadeY.
+  struct Bands {
+    float end, mixY, mixRow, mixBtn, fadersEnd, stemsTop, xfadeY, xfadeH;
+    bool faders;
+  };
+  void gridAndMixer(const ImVec2& origin, float width, const Bands& b);
   void pageTab(int tab, const ImVec2& at, const ImVec2& size);
-  void clipPanel(const ImVec2& at, float width, float cellH);
+  void clipPanel(const ImVec2& at, float width, float cellH, bool wave);
   void setPanel(const ImVec2& at, float width, float cellH, float bottom);
   bool setPanel_ = false;        // the panel is about the set, not about a clip
   Box panelTab_[2];

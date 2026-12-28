@@ -1225,3 +1225,26 @@ the margins), on every platform; under 700 it is the Fold's cover. The desk does
 - **Android hides the system's bars** (the crossfader lies where the gesture home starts; a swipe shows them for a moment).
   The window reaches under the cutout; `ThunderActivity` reports the cutout and any bars that stay, the shell asks for them
   twice a second and on a resize, and `Ui::setInsets` leaves that much empty.
+
+## 69. EDIT and STEMS keep the crossfader (design plan step 6)
+
+- **One place.** CURVE and the crossfader have the same box on every page and with EDIT, CUE, MIDI, SET, the question and
+  STEMS; it comes from the window and the set alone (only the group editor, a whole window, has none). On a phone, and on
+  a desk under 480 high, they are at the window's foot and the panel is above them; else the desk's panel stays under them.
+  Both take a second finger, with EDIT on too.
+- **A phone's EDIT** is title line, wave, the clip's controls, crossfader. The grid keeps three scenes where the window
+  can. SET and the question take the same place. A phone has no line of news at all now: errors and refused presses lie
+  over the track heads (decision 68), and so does "no tempo found"; other news is in the SET panel's log.
+- **Folded title line:** UNDO and the tab that is not shown. REDO joins them, left of UNDO, only when there is something to
+  redo, so UNDO never moves and nothing is lost.
+- **Three groups:** PLAY, TEMPO, FILE. FREE / SPEED / STRETCH are three buttons; a press on the lit one is no edit.
+  QUANTIZE says AS SET. A desk has one row, and a second (WARP, TRIM, ZOOM) while its wave is open. WAVE opens it in the
+  faders' place; EDIT still does too. A window too low for the wave has the groups without it, as before.
+- **The wave.** A tap on or near an edge (22 points on touch, 18 with a mouse) picks it; two step buttons appear beside it,
+  and the arrow keys step it. They replace < IN, IN >, < OUT, OUT >. Two taps elsewhere replace ALL (the whole file, and
+  the whole of it in view). A drag near an edge moves that edge by how far it goes; anywhere else it scrolls, which
+  replaces the < > buttons, and no longer brings the nearer edge to the finger. A press that has not moved edits nothing.
+  An edge in the hand is let go of when the wave moves or goes, or the part is changed by something else.
+- **STEMS:** the tabs do not move. Unfolded, the track, the clip and GROUPS stand over them (the mockup has GROUPS under
+  them, which would have moved the tabs), and the cuts are side by side in the faders' last row. Folded, the strips are
+  over the row of tabs, GROUPS and the two cuts under it.

@@ -2,7 +2,7 @@
 
 From the design review of 25 Dec 2026, approved by Matt. Mockups, now beside new: https://claude.ai/artifact/9qWdiGtHESiyJnpt1fHBGV
 
-**Steps 1 to 5 are built, 27 Dec 2026. Next: step 6.**
+**Steps 1 to 6 are built, 27 Dec 2026. Next: step 7.**
 
 | Step | State |
 |---|---|
@@ -10,9 +10,9 @@ From the design review of 25 Dec 2026, approved by Matt. Mockups, now beside new
 | 2 Pads and marks | Merged, PR #27, decision 65 |
 | 3 STOP ALL | Merged, PR #28, decision 66 |
 | 4 Undo and unsaved work | Merged, PR #29, decision 67 |
-| 5 Phone, playing | PR #30, decision 68. **Tell Matt when its build is ready for the Fold** |
-| 6 EDIT and STEMS keep the crossfader | **Next.** Not started |
-| 7 Desktop mixer on one page | Not started |
+| 5 Phone, playing | Merged, PR #30, decision 68. **Tell Matt when its build is ready for the Fold** |
+| 6 EDIT and STEMS keep the crossfader | PR #31, decision 69 |
+| 7 Desktop mixer on one page | **Next.** Not started |
 | 8 Stem groups by name; words and type | Not started |
 | 9 Level per track | The proposal is written (`ENGINE-PROPOSALS.md`, part 3): no engine change is needed. Waits for Matt's answer |
 

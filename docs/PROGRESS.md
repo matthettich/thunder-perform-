@@ -22,14 +22,15 @@ frame it was launched on, and the mixer band changes what is heard. **Start from
 **The window** was redrawn in Thunder Plus's own cells (decision 48, `GUI-AUDIT.md`), and the set the app opens with has sounds.
 
 **The design plan** (25 Dec) is being built: step 1, the bar (decision 64), step 2, pads and marks (decision 65), and step 3,
-STOP ALL (decision 66), step 4, UNDO and unsaved work (decision 67, PR #29), and step 5, the phone while it plays
-(decision 68, PR #30), are done; step 5 waits to be tried on the Fold. **Go on with step 6 from
-`DESIGN-PLAN.md`,** which has the plan, the notes for steps 6 to 8, what the reviews found, and the state of the parked branch
+STOP ALL (decision 66), step 4, UNDO and unsaved work (decision 67, PR #29), step 5, the phone while it plays
+(decision 68, PR #30), and step 6, EDIT and STEMS keeping the crossfader (decision 69, PR #31), are done; steps 5 and 6
+wait to be tried on the Fold. **Go on with step 7 from
+`DESIGN-PLAN.md`,** which has the plan, the notes for steps 7 and 8, what the reviews found, and the state of the parked branch
 `phase5/stem-groups`. The Windows, Mac and Android shell changes of step 4 are only compiled by CI, and none has been tried by hand.
 
 ## What comes next, in order
 
-0. **The design plan, steps 6 to 8** (`DESIGN-PLAN.md`), before the device tests below; step 5 is ready to try on the Fold.
+0. **The design plan, steps 7 and 8** (`DESIGN-PLAN.md`), before the device tests below; steps 5 and 6 are to be tried on the Fold.
 1. **Phase 1, last step:** the grid under real fingers on the Fold (two pads at once: only possible since decision 41, untested on a device), IMPORT and OPEN included.
 2. **Phase 2, tempo on real loops:** detection has only heard synthesized ones. Import a dozen real loops, note what it
    gets wrong, and correct `tempo.cpp` from that.
