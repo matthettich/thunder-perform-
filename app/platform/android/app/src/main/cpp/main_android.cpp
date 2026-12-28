@@ -47,6 +47,11 @@ EGLDisplay gDisplay = EGL_NO_DISPLAY;
 EGLSurface gSurface = EGL_NO_SURFACE;
 EGLContext gContext = EGL_NO_CONTEXT;
 bool gInitialized = false;
+bool gHidden = false;     // between APP_CMD_STOP and APP_CMD_START: nothing of the window is seen
+float gDensity = 0.0f;    // what the UI was made for
+bool gShowing = false;    // the phone was told that the app plays (PlayService), under the name gShown
+bool gTell = false;       // ... and is to be told again
+std::string gShown;
 
 std::unique_ptr<tp::HostCore> gHost;
 std::unique_ptr<tp::ui::Ui> gUi;
@@ -183,7 +188,7 @@ void initGraphics(android_app* app) {
   }
 
   tp::ui::Display display;
-  display.d = windowDensity(app);
+  display.d = gDensity = windowDensity(app);
   display.unitsArePixels = true;
   display.platform = TP_APP_PLATFORM;
   display.touch = true;
@@ -196,8 +201,6 @@ void initGraphics(android_app* app) {
   gInitialized = true;
 }
 
-bool gWasPlaying = false;   // when the app was left
-
 // The finger that is ImGui's mouse, by its pointer id; -1 when there is none. ImGui has one mouse and its Android backend
 // drops every finger after the first, so the others go to the Ui, which knows what it drew where (Ui::finger).
 int32_t gFirst = -1;
@@ -205,7 +208,7 @@ int32_t gFirst = -1;
 void shutdownGraphics() {
   if (!gInitialized) return;
   // Only what draws goes with the surface. Whatever a finger held is let go of: its Up will not come.
-  if (gUi) gUi->finger(0, tp::ui::Ui::Touch::Cancel, 0.0f, 0.0f);
+  if (gUi) gUi->letGoTouches();
   gFirst = -1;
   ImGui_ImplOpenGL3_Shutdown();
   ImGui_ImplAndroid_Shutdown();
@@ -215,8 +218,28 @@ void shutdownGraphics() {
   gInitialized = false;
 }
 
-void drawFrame() {
+// Holds the app up while it plays, or lets go (decision 70), and takes the notification's STOP.
+void keepPlaying() {
+  if (!gUi) return;
+  if (gShowing && tp::android::takeStop()) gUi->stopFromOutside();
+  const bool want = gUi->playingOn();
+  const std::string name = want ? gUi->perform().set().name : std::string();
+  if (!gTell && want == gShowing && name == gShown) return;
+  gShowing = want;
+  gShown = name;
+  gTell = false;
+  tp::android::showPlaying(want ? &gShown : nullptr);
+}
+
+void drawFrame(android_app* app) {
   if (!gInitialized || !gUi) return;
+  // A fold can hand the window to a display of another density without taking it away.
+  static unsigned looks = 0;
+  if (looks++ % 30 == 29 && app->window && windowDensity(app) != gDensity) {
+    shutdownGraphics();
+    initGraphics(app);
+    if (!gInitialized) return;
+  }
   ImGuiIO& io = ImGui::GetIO();
   tp::android::deliver(*gUi);
   // The cutout and any bars that stay (they change with a fold, a turn, multi-window): asked a few times a second.
@@ -250,25 +273,21 @@ void handleCommand(android_app* app, int32_t command) {
       shutdownGraphics();
       break;
     case APP_CMD_PAUSE:
-      // No foreground service yet (docs/REVIEW-PHASE-0.md): the audio stops with the app instead of playing on
-      // silently in the background. The engine goes with it, so the pad has to stop claiming the tone is playing: a
-      // resume starts a fresh engine, and a stale "playing" would send test.stop to it (review finding #6).
-      gWasPlaying = gUi && gUi->perform().playing();
-      if (gUi) {
-        if (!gUi->unsaved()) gUi->forgetAutosave();   // the set file (or the starter set) says it all
-        else gUi->autosaveNow();
-      }
-      if (gUi) gUi->setMidiInput(nullptr);   // a pad pressed on a controller must not start the audio of an app that is away
-      if (gHost) gHost->stop();
-      if (gUi) gUi->onHostStopped();
+      // A set that is heard goes on: another app, the screen off, a fold (decision 70). The engine, the audio and MIDI stay
+      // and PlayService keeps the process up. Else the audio stops with the app, as a pad on a controller must not start it.
+      if (gUi) gUi->leave();
+      else if (gHost) gHost->stop();
+      keepPlaying();   // while the app still counts as in sight, where a service may be started
       break;
     case APP_CMD_RESUME:
-      if (gUi && gMidi) {
-        tp::session::MidiMessage missed;   // what was played on the controller meanwhile is over
-        while (gMidi->read(&missed)) {}
-        gUi->setMidiInput(gMidi.get());
-      }
-      if (gUi && gWasPlaying) gUi->start();   // one that stood still stays so: the next pad or PLAY opens the audio
+      if (gUi) gUi->comeBack(gMidi.get());
+      gTell = true;   // a start the phone refused while the app was away is asked for again
+      break;
+    case APP_CMD_START:
+      gHidden = false;
+      break;
+    case APP_CMD_STOP:
+      gHidden = true;
       break;
     default:
       break;
@@ -340,21 +359,33 @@ void android_main(android_app* app) {
   options.enginePin = TP_ENGINE_PIN;
   gHost.reset(new tp::HostCore(options));
 
+  // This thread asks Java several times a second: attached once, for as long as it runs.
+  JNIEnv* env = nullptr;
+  const bool attached = app->activity->vm->AttachCurrentThread(&env, nullptr) == JNI_OK;
+
+  gHidden = gShowing = gTell = false;
+  gShown.clear();
   while (true) {
     int events = 0;
     android_poll_source* source = nullptr;
-    // While there is no window, block: nothing to draw and nothing to drain.
-    while (ALooper_pollOnce(gInitialized ? 0 : -1, nullptr, &events, reinterpret_cast<void**>(&source)) >= 0) {
+    // With nothing to draw: look in thirty times a second while the audio runs, else block.
+    const auto wait = [] { return gInitialized && !gHidden ? 0 : gHost->running() ? 30 : -1; };
+    while (ALooper_pollOnce(wait(), nullptr, &events, reinterpret_cast<void**>(&source)) >= 0) {
       if (source) source->process(app, source);
       if (app->destroyRequested) {
         shutdownGraphics();
+        if (gUi && gUi->away()) gUi->saveAway();   // swiped away while it played
         gHost->stop();
         if (gUi) gUi->setMidiInput(nullptr);
         gMidi.reset();
         gUi.reset();
+        gHost.reset();
+        if (attached) app->activity->vm->DetachCurrentThread();
         return;
       }
     }
-    drawFrame();
+    if (gInitialized && !gHidden) drawFrame(app);
+    else if (gUi && gHost->running()) gUi->pumpAway();
+    keepPlaying();
   }
 }

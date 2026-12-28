@@ -1248,3 +1248,31 @@ the margins), on every platform; under 700 it is the Fold's cover. The desk does
 - **STEMS:** the tabs do not move. Unfolded, the track, the clip and GROUPS stand over them (the mockup has GROUPS under
   them, which would have moved the tabs), and the cuts are side by side in the faders' last row. Folded, the strips are
   over the row of tabs, GROUPS and the two cuts under it.
+
+## 70. A set that is heard plays on when the phone is left, and CUE and MIDI leave the mixer where it is
+
+From Matt's play on the Fold: folding and leaving the app stopped the sound, CUE moved the screen under a held fader, and
+the CUE button was a little cut off on the cover.
+
+- **Heard, not only running.** The app starts the grid as soon as it opens, so "playing" alone would keep every look away
+  running. What is kept is a grid with a clip playing or due, or the test tone (`Ui::audible`). Then `APP_CMD_PAUSE` leaves
+  the host, the engine, MIDI input and the clock as they are, and `RESUME` touches nothing. Else it is as before: the audio
+  stops and starts again. The autosave is written at pause either way.
+- **Without a window** the loop wakes every 30 ms and does what a frame does for the engine (`Ui::pumpAway`). STOP from
+  the notification or PLAY from a controller stops the grid, and then the host and MIDI input are let go.
+- **`PlayService`** is a foreground service of type mediaPlayback, up while a set is heard (and 2 s after). It is started
+  while the app is in sight, as Android 12 asks; a refusal is logged. Its notification has the set's name, opens the app
+  and has STOP. POST_NOTIFICATIONS is asked for once, at the first start. No wake lock: a playing output holds one.
+- **A lost output** (a route that changes) is opened again by miniaudio itself. Where that fails it stops the device, and
+  the UI then reopens the output under the running host, at the same rate (`HostCore::revive`).
+- **The activity** declares every configuration change and is `singleTask`. If Android ends it anyway, the audio ends with
+  it, and the next start opens the set from the autosave, the grid at zero with nothing launched.
+- **CUE and MIDI on a phone** open between the grid and the mixer. The mixer, crossfader and pads stay exactly where they
+  are; the lowest scenes give way, and the stops move up. MIDI drops its help, then what it heard, where that keeps three
+  scenes (two at least). A window where two do not stay has the old layout. EDIT, STEMS and the question (which on a phone
+  comes from EDIT's SET) are as before.
+- **The camera hole.** The insets are looked up again after a change of configuration or focus and while the app draws,
+  from the window's insets and from the display's cutout, and the most of them counts. A change of density without a new
+  window rebuilds the UI. SET's small print says the window's size, density and insets. The bar's cells draw whole at the
+  cover's pixel sizes, so a cut CUE is most likely the hole, which only the phone can show.
+

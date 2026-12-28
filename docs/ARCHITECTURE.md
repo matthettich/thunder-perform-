@@ -277,7 +277,7 @@ subset (full table and versioning in `docs/CORE-BRIDGE.md`):
 | Input | Win32 messages (`imgui_impl_win32`) | Cocoa events (`imgui_impl_osx`) | `AInputEvent` (`imgui_impl_android`), touch |
 | Scale | `GetDpiForWindow` | `backingScaleFactor` (fonts rasterised at 2×, drawn in points) | display density (`AConfiguration_getDensity`) |
 | Audio | miniaudio → WASAPI | miniaudio → CoreAudio | miniaudio → AAudio |
-| Lifecycle | The window is the app | The window is the app; quitting closes it | The surface can go away (`TERM_WINDOW`): GL and the ImGui context are rebuilt, the host and the engine are not. Pausing stops the audio (no foreground service yet). |
+| Lifecycle | The window is the app | The window is the app; quitting closes it | The surface can go away (`TERM_WINDOW`): GL and the ImGui context are rebuilt, the host and the engine are not. Pausing stops the audio, unless a set is being heard: then everything runs on under a foreground service (decision 70). |
 | `--selftest` | The engine's test tone, no window, exit 0/1 | Same | n/a (APK only) |
 
 `libthunderperform.so` on Android is the whole app: entry point, the document picker's JNI side, UI, host, engine,

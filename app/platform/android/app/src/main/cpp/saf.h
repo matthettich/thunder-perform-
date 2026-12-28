@@ -29,6 +29,12 @@ void deliver(ui::Ui& ui);
 // when it cannot be asked; `out` is then as it was.
 bool safeInsets(int out[4]);
 
+// The activity's PlayService (decision 70): up, with `set` in its notification, or down (null). Java does it on its own
+// thread later; nothing here waits for that.
+void showPlaying(const std::string* set);
+// True once after the notification's STOP was pressed.
+bool takeStop();
+
 // The file the phone keeps its set in: `<the app's private storage>/performance.tpset`. SAVE writes it and the start of
 // the app opens it, so an import survives a restart (docs/DECISIONS.md 30). "" when the app has no storage folder.
 std::string setPath(android_app* app);

@@ -120,6 +120,24 @@ class Ui {
   // the clock goes back to zero, and the meter falls (review finding #6).
   void onHostStopped();
 
+  // ---- out of sight (decision 70): another app, the screen off, a fold that stops the activity
+  // Something is to be heard: the grid runs and a clip plays or is due, or the test tone is on.
+  bool audible() const;
+  // The app is being left. The autosave is written; then, with something to be heard, everything keeps running (true) and
+  // pumpAway() looks after it, else the audio stops as the grid does with it (false).
+  bool leave();
+  bool away() const { return away_; }   // left, and playing on
+  // pump() without a window: nothing is drawn and no ImGui context is needed. Stops the host once the grid has been
+  // stopped from outside.
+  void pumpAway();
+  // The app is in sight again, with the MIDI input the shell has. What kept running is not touched.
+  void comeBack(midi::Input* input);
+  void stopFromOutside();               // the notification's STOP: the grid and the tone
+  // Whether the phone is to hold the app up as one that plays: it is heard, it was a moment ago, or it was left playing.
+  bool playingOn();
+  void letGoTouches();                  // the window is going: no lift will come for what a finger holds
+  void saveAway();                      // the autosave, as leave() writes it
+
   // The last command's failure, "" when there is none. The UI shows it; tests read it.
   const std::string& error() const { return error_; }
   // Loads a .tpset the way a shell's `--set` does: Perform::loadSet (the audio stops first), and the folder the file
@@ -455,6 +473,7 @@ class Ui {
   float gridHead() const;
   float gridStop() const;
   float gridRoom(int scenes) const;
+  float padHeight(float top, float end, float least, int scenes, int* shown) const;   // of `scenes` between the two
   float mixerHeight(float row, float buttons) const;
   void phoneTabs(float left, float top, float width, float row, float buttons);
   float inset_[4] = {0.0f, 0.0f, 0.0f, 0.0f};
@@ -468,6 +487,7 @@ class Ui {
   void turnScenes();
   void turnTracks();
   float midiHelpHeight(float width) const;
+  float midiPanelHigh(float width, int lines) const;   // under its title; `lines` as midiPanel's
   // The mouse's slider, followed so that it does not jump when its box does.
   struct Held {
     unsigned id = 0;
@@ -609,7 +629,9 @@ class Ui {
   char typed_[24] = "";
   bool menuOpened_ = false;
   void drawMidiMarks(ImDrawList* dl);
-  void midiPanel(float width);
+  // `lines`: 3 what was heard, what is picked and the help; 2 no help; 1 only what is picked; 0 the buttons alone (the title
+  // then says it). A phone takes what leaves the grid its scenes (decision 70).
+  void midiPanel(float width, int lines = 3);
 
   HostCore& host_;
   perform::Perform perform_;
@@ -722,6 +744,7 @@ class Ui {
   struct Bands {
     float end, mixY, mixRow, mixBtn, fadersEnd, stemsTop, xfadeY, xfadeH;
     bool faders;
+    float cut;   // a phone's CUE or MIDI lies from here down to the mixer: the grid stays above it; 0 none
   };
   void gridAndMixer(const ImVec2& origin, float width, const Bands& b);
   void pageTab(int tab, const ImVec2& at, const ImVec2& size);
@@ -731,12 +754,14 @@ class Ui {
   Box panelTab_[2];
   int firstTrack_ = 0, firstScene_ = 0, shownTracks_ = 1, shownScenes_ = 1;   // the page of the grid that is drawn
   void cuePad(int track, int scene);
-  void cuePanel(float width);
+  void cuePanel(float width, bool helped = true);
   Box saveBox_;                  // the footer's SAVE button, as of the last frame()
   std::string padErrorSaid_;    // the engine's pad error the log has already said ("" = none yet)
   std::string fileCheckFor_;    // the stored path the footer's file check last ran on ("" = never)
   int fileCheckState_ = 0;      // 0 = not checked, 1 = the file is there, 2 = it is gone
   bool tonePlaying_ = false;
+  bool away_ = false, restart_ = false;   // left playing on; left with a grid that runs, which comeBack() starts again
+  double heardAt_ = -10.0, revivedAt_ = 0.0;
   float level_ = 0.0f;          // the meter, fast attack and a slow decay
   float hold_ = 0.0f;           // the peak tick, slower still
   double lastMeter_ = 0.0;

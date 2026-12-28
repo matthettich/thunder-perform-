@@ -206,6 +206,9 @@ int main(int argc, char** argv) {
   double seconds = 0.6;
   int edge = 0;   // with --import: 1 IN or 2 OUT picked on the wave
   int width = 1280, height = 800;
+  float density = 1.0f;
+  float inset[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+  bool android = false;
   int gridTracks = 0, gridScenes = 0;   // the mockups' set in place of the one that is open
   for (int i = 1; i < argc; i++) {
     const std::string a = argv[i];
@@ -237,6 +240,9 @@ int main(int argc, char** argv) {
     else if (a == "--import" && i + 1 < argc) import = argv[++i];   // into the second scene's first pad, with EDIT on
     else if (a == "--seconds" && i + 1 < argc) seconds = std::atof(argv[++i]);
     else if (a == "--size" && i + 2 < argc) { width = std::atoi(argv[++i]); height = std::atoi(argv[++i]); }
+    else if (a == "--density" && i + 1 < argc) density = (float)std::atof(argv[++i]);   // --size is then in pixels
+    else if (a == "--insets" && i + 4 < argc) for (float& edge : inset) edge = (float)std::atof(argv[++i]);
+    else if (a == "--android") android = true;   // the lines only the phone shows
     else if (a == "--help" || a == "-h") {
       std::printf("usage: %s --out shot.ppm [--playing] [--seconds N] [--size W H] [--set FILE.tpset] [--import AUDIO]\n", argv[0]);
       return 0;
@@ -250,9 +256,9 @@ int main(int argc, char** argv) {
   tp::HostCore host(options);
 
   tp::ui::Display display;
-  display.d = 1.0f;
+  display.d = density;
   display.unitsArePixels = true;
-  display.platform = TP_APP_PLATFORM;
+  display.platform = android ? "android" : TP_APP_PLATFORM;
   display.touch = false;
   tp::ui::init(display);
 
@@ -262,6 +268,7 @@ int main(int argc, char** argv) {
   io.Fonts->SetTexID((ImTextureID)(intptr_t)1);
 
   tp::ui::Ui ui(host);
+  ui.setInsets(inset[0], inset[1], inset[2], inset[3]);
   if (!setPath.empty()) {
     std::string why;
     if (!ui.loadSet(setPath, &why)) std::fprintf(stderr, "set did not load: %s\n", why.c_str());

@@ -25,6 +25,7 @@
 #include "imgui.h"
 #include "transport.h"   // the session's tempo range: what the UI has to clamp to
 #include "ui.h"
+#include "midi_in.h"
 
 namespace {
 
@@ -1200,7 +1201,7 @@ void hands(tp::HostCore& host) {
     // Something else moves a fader that is held after it moved.
     for (int byFinger = 0; byFinger < 2; byFinger++) {
       in.DisplaySize = open;
-      ui.setCueing(false);
+      ui.setInsets(0, 0, 0, 0);
       ui.setMixPage(0);
       m.setVolume(1, 130);
       put(-1, -1);
@@ -1215,7 +1216,7 @@ void hands(tp::HostCore& host) {
         button(true);
       }
       frame(ui, 2);
-      ui.setCueing(true);
+      ui.setInsets(0, 0, 0, 40);   // the fader moves under the hand
       frame(ui, 3);
       const auto move = [&](float to) {
         if (byFinger) ui.finger(1, Touch::Move, to, y);
@@ -1233,7 +1234,7 @@ void hands(tp::HostCore& host) {
         button(false);
       frame(ui, 2);
     }
-    ui.setCueing(false);
+    ui.setInsets(0, 0, 0, 0);
 
     // Two taps a finger's width apart.
     m.setVolume(1, 60);
@@ -1416,7 +1417,7 @@ void fingers(tp::HostCore& host) {
     ui.setEditing(false);
     ui.setCueing(true);
     frame(ui, 3);
-    check(scenesShown(ui, 8) >= (folded ? 4 : 3), "CUE leaves the grid its scenes: " + std::to_string(scenesShown(ui, 8)));
+    check(scenesShown(ui, 8) >= 3, "CUE leaves the grid its scenes: " + std::to_string(scenesShown(ui, 8)));
     ui.setCueing(false);
     frame(ui, 3);
     for (const bool tracks : {false, true}) {
@@ -1716,6 +1717,199 @@ void step6(tp::HostCore& host, const std::filesystem::path& root) {
 }
 
 }  // namespace phone_tests
+
+// ---- out of sight and the panels over the grid (decision 70) -----------------------------------------------------------
+namespace away_tests {
+
+using phone_tests::make;
+using phone_tests::same;
+using phone_tests::scenesShown;
+using tp::ui::Ui;
+using Box = tp::ui::Ui::Box;
+using Mix = tp::ui::Ui::MixControl;
+using Target = tp::session::MidiTarget;
+
+struct FakeInput : tp::midi::Input {
+  std::vector<std::string> devices() const override { return {"fake"}; }
+  unsigned generation() const override { return 1; }
+  void send(int status, int number, int value) { queue_.push({(uint8_t)status, (uint8_t)number, (uint8_t)value}); }
+};
+
+// pumpAway() as the phone calls it, with no ImGui context, for as long as `done` is false (two seconds at most).
+bool awayUntil(Ui& ui, const std::function<bool()>& done) {
+  ImGuiContext* context = ImGui::GetCurrentContext();
+  ImGui::SetCurrentContext(nullptr);
+  bool ok = false;
+  for (int i = 0; i < 200 && !ok; i++) {
+    ui.pumpAway();
+    ok = done();
+    if (!ok) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  }
+  ImGui::SetCurrentContext(context);
+  return ok;
+}
+
+void away(tp::HostCore& host, const std::filesystem::path& root) {
+  namespace fs = std::filesystem;
+  ImGuiIO& in = ImGui::GetIO();
+  const ImVec2 was = in.DisplaySize;
+  in.DisplaySize = ImVec2(475, 694);
+  in.AddMousePosEvent(-1.0f, -1.0f);
+  const fs::path dir = root / "away";
+  fs::remove_all(dir);
+  fs::create_directories(dir);
+  const std::string wav = (dir / "clicks.wav").string();
+  undo_tests::writeClicks(wav, 8, 400.0);
+  {
+    Ui ui(host, make(4, 4));
+    for (int t = 0; t < 2; t++)
+      for (int s = 0; s < 2; s++) {
+        ui.select(t, s);
+        ui.importSelected(wav);
+      }
+    undo_tests::heard(ui);
+    ui.setBpm(400.0);
+    ui.edit([](tp::session::Set* s, std::string*) {
+      tp::session::MidiBinding b;
+      if (tp::session::midiLearn({0x90, 40, 100}, Target::Pad, 1, 0, &b)) s->midi.push_back(b);
+      if (tp::session::midiLearn({0x90, 41, 100}, Target::Play, 0, 0, &b)) s->midi.push_back(b);
+      return true;
+    }, "test");
+    FakeInput keys;
+    ui.setMidiInput(&keys);
+    ui.start();
+    frame(ui, 2);
+
+    check(host.running() && !ui.audible(), "away: a grid that runs with nothing on it is not heard");
+    check(!ui.leave() && !host.running() && !ui.away(), "away: ... so leaving stops the audio, as before");
+    ui.comeBack(&keys);
+    check(host.running() && ui.perform().playing(), "away: and coming back starts it again");
+
+    ui.perform().press(0, 0);
+    check(ui.audible() && ui.playingOn(), "away: a queued launch is something to hear");
+    check(awayUntil(ui, [&] { return ui.perform().playingClip(0) >= 0; }), "away: it starts");
+    frame(ui, 2);
+    const int clip = ui.perform().playingClip(0);
+    check(ui.leave() && ui.away() && host.running() && ui.playingOn(), "away: leaving a set that plays keeps it playing");
+    const int64_t left = host.frames();
+    check(awayUntil(ui, [&] { return host.frames() > left + 96000; }), "away: the clock goes on");
+    check(ui.perform().playingClip(0) == clip, "away: and the clip");
+
+    // A launch queued by hand before, and one from the controller while away.
+    ui.perform().press(0, 1);
+    keys.send(0x90, 40, 100);
+    check(awayUntil(ui, [&] { return ui.perform().playingClip(0) != clip && ui.perform().playingClip(1) >= 0; }),
+          "away: a queued launch lands, and the controller launches");
+    keys.send(0x80, 40, 0);
+    const int64_t before = host.frames();
+    const int now = ui.perform().playingClip(0);
+    ui.comeBack(&keys);
+    frame(ui, 3);
+    check(!ui.away() && host.running() && host.frames() >= before && before > 96000 && ui.perform().playingClip(0) == now,
+          "away: coming back restarts nothing");
+    check(host.reopenOutput() && host.running() && host.frames() >= before, "away: an output opened again keeps the frames");
+    const int64_t reopened = host.frames();
+    check(awayUntil(ui, [&] { return host.frames() > reopened + 4800; }) && ui.perform().playingClip(0) == now && !host.revive(),
+          "away: ... and the clock and the clip go on");
+
+    // STOP from the notification.
+    check(ui.leave(), "away: left again");
+    ui.stopFromOutside();
+    check(awayUntil(ui, [&] { return !host.running(); }) && !ui.away() && !ui.playingOn(), "away: STOP from outside stops the audio");
+    keys.send(0x90, 40, 100);
+    awayUntil(ui, [] { return true; });
+    check(!host.running(), "away: and a pad on the controller does not start it");
+    ui.comeBack(&keys);
+    frame(ui, 3);
+    check(!host.running() && !ui.perform().playing(), "away: what stopped stays stopped");
+
+    // PLAY on the controller stops it too.
+    ui.start();
+    ui.perform().press(0, 0);
+    check(ui.leave(), "away: left with a launch that is only queued");
+    keys.send(0x90, 41, 100);
+    check(awayUntil(ui, [&] { return !host.running(); }) && !ui.away(), "away: the controller's PLAY stops it");
+    ui.comeBack(&keys);
+
+    // Stopped before it is left: nothing changes.
+    check(!ui.leave() && !host.running(), "away: a stopped grid is left stopped");
+    ui.comeBack(&keys);
+    check(!host.running(), "away: and comes back stopped");
+
+    // STOP from outside with the app in sight is the STOP button.
+    ui.start();
+    ui.perform().press(0, 0);
+    ui.stopFromOutside();
+    check(host.running() && !ui.perform().playing() && !ui.playingOn(), "away: STOP from outside, in sight");
+    ui.setMidiInput(nullptr);
+    host.stop();
+    ui.onHostStopped();
+  }
+  in.DisplaySize = was;
+  fs::remove_all(dir);
+}
+
+// CUE and MIDI on a phone: between the grid and the mixer, which does not move, and no pad does.
+void panels(tp::HostCore& host) {
+  ImGuiIO& in = ImGui::GetIO();
+  const ImVec2 was = in.DisplaySize;
+  in.AddMousePosEvent(-1.0f, -1.0f);
+  struct Window { float w, h, l, t, r, b; };
+  for (const Window win : {Window{843, 543, 0, 0, 0, 0}, Window{475, 694, 0, 0, 0, 0}, Window{411, 960, 0, 0, 0, 0}, Window{390, 880, 0, 0, 0, 0},
+                           Window{832, 750, 0, 0, 0, 0}, Window{411, 960, 0, 38, 0, 0}, Window{843, 543, 30, 0, 30, 12}, Window{475, 694, 0, 38, 0, 0}}) {
+    in.DisplaySize = ImVec2(win.w, win.h);
+    const std::string at = "panels, " + std::to_string((int)win.w) + "x" + std::to_string((int)win.h) + (win.t + win.l > 0 ? " inset" : "") + ": ";
+    for (const int scenes : {4, 8}) {
+      Ui ui(host, make(8, scenes));
+      ui.setInsets(win.l, win.t, win.r, win.b);
+      frame(ui, 3);
+      const auto mixer = [&] {
+        std::vector<Box> out;
+        for (int t = 0; t < 8; t++)
+          for (Mix c : {Mix::Volume, Mix::Mute, Mix::Solo, Mix::Assign}) out.push_back(ui.mixBox(t, c));
+        for (int i = 0; i < 4; i++) out.push_back(ui.mixBox(i, Mix::Page));
+        out.push_back(ui.mixBox(0, Mix::Crossfader));
+        out.push_back(ui.mixBox(0, Mix::Curve));
+        return out;
+      };
+      const std::vector<Box> playing = mixer();
+      std::vector<Box> pads;
+      for (int t = 0; t < 8; t++)
+        for (int s = 0; s < scenes; s++) pads.push_back(ui.cellBox(t, s));
+      const int shown = scenesShown(ui, scenes);
+      static const char* const kStates[2] = {"CUE", "MIDI"};
+      for (int state = 0; state < 2; state++) {
+        ui.setCueing(state == 0);
+        ui.setMapping(state == 1);
+        frame(ui, 3);
+        const std::vector<Box> then = mixer();
+        bool still = true;
+        for (size_t i = 0; i < then.size(); i++) still = still && same(then[i], playing[i]);
+        for (int t = 0; t < 8; t++)
+          for (int s = 0; s < scenes; s++)
+            if (ui.cellBox(t, s).valid) still = still && same(ui.cellBox(t, s), pads[(size_t)(t * scenes + s)]);
+        const int left = scenesShown(ui, scenes);
+        const int want = std::min(shown, win.w > 700 && win.l + win.b <= 0.0f ? 3 : 2);   // (three do not fit with the camera hole kept clear)
+        if (!still) {
+          for (size_t i = 0; i < then.size(); i++) if (!same(then[i], playing[i])) { printf("   mix %zu valid %d/%d y %g %g -> %g %g\n", i, then[i].valid, playing[i].valid, then[i].min.y, then[i].max.y, playing[i].min.y, playing[i].max.y); break; }
+          for (int t = 0; t < 8; t++) for (int s = 0; s < scenes; s++) if (ui.cellBox(t, s).valid && !same(ui.cellBox(t, s), pads[(size_t)(t * scenes + s)])) { Box a = ui.cellBox(t,s), b = pads[(size_t)(t*scenes+s)]; printf("   pad %d %d: %g %g %g %g was %g %g %g %g\n", t, s, a.min.x, a.min.y, a.max.x, a.max.y, b.min.x, b.min.y, b.max.x, b.max.y); t = 8; break; }
+        }
+        check(still && left >= want && ui.cellBox(0, 0).valid == pads[0].valid,
+              at + kStates[state] + " moves nothing, " + std::to_string(left) + " of " + std::to_string(shown) + " scenes");
+        const Box in0 = state == 0 ? ui.cueOutBox(0) : ui.midiModeBox();
+        check(in0.valid && in0.min.y >= ui.stopBox(0).max.y && in0.max.y <= playing[0].min.y && phone_tests::clear(ui, 8, scenes, in.DisplaySize),
+              at + kStates[state] + " is between the stops and the mixer");
+      }
+      ui.setCueing(false);
+      ui.setMapping(false);
+      frame(ui, 3);
+      check(scenesShown(ui, scenes) == shown, at + "and the grid is whole again");
+    }
+  }
+  in.DisplaySize = was;
+}
+
+}  // namespace away_tests
 
 int main() {
   tp::HostOptions options;
@@ -3928,6 +4122,8 @@ int main() {
   phone_tests::fingers(host);
   phone_tests::hands(host);
   phone_tests::step6(host, std::filesystem::temp_directory_path() / "tp-ui-step6-test");
+  away_tests::away(host, std::filesystem::temp_directory_path() / "tp-ui-away-test");
+  away_tests::panels(host);
 
   tp::ui::shutdown();
 

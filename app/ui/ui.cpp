@@ -1815,6 +1815,83 @@ void Ui::onHostStopped() {
   perform_.hostStopped();
 }
 
+// ---- out of sight (decision 70) ----------------------------------------------------------------------------------------
+
+bool Ui::audible() const {
+  if (!host_.running()) return false;
+  if (tonePlaying_) return true;
+  if (!perform_.playing()) return false;
+  for (int t = 0; t < perform_.set().trackCount(); t++)
+    if (perform_.queuedClip(t) >= 0 || perform_.playingClip(t) >= 0) return true;
+  return false;
+}
+
+// (the file is written on this thread and reads only what this thread owns: the audio plays on)
+void Ui::saveAway() {
+  if (!unsaved()) forgetAutosave();   // the set file (or the starter set) says it all
+  else autosaveNow();
+}
+
+bool Ui::leave() {
+  saveAway();
+  if (away_) return true;
+  if (audible()) return away_ = true;
+  restart_ = perform_.playing();
+  setMidiInput(nullptr);   // a pad pressed on a controller must not start the audio of an app that is away
+  host_.stop();
+  onHostStopped();
+  return false;
+}
+
+void Ui::pumpAway() {
+  pump();
+  applyRepeats();
+  if (!away_ || perform_.playing() || tonePlaying_) return;
+  saveAway();   // a controller may have changed something since the app was left
+  away_ = restart_ = false;
+  setMidiInput(nullptr);
+  host_.stop();
+  onHostStopped();
+}
+
+void Ui::comeBack(midi::Input* input) {
+  const bool kept = std::exchange(away_, false);
+  if (kept) return;
+  if (input) {
+    session::MidiMessage missed;   // what was played on the controller meanwhile is over
+    while (input->read(&missed)) {}
+    setMidiInput(input);
+  }
+  if (std::exchange(restart_, false)) start();   // one that stood still stays so: the next pad or PLAY opens the audio
+}
+
+void Ui::stopFromOutside() {
+  if (tonePlaying_) toggleTone();
+  if (perform_.playing()) stopGrid();
+}
+
+bool Ui::playingOn() {
+  if (away_) return true;
+  const double now = nowSeconds();
+  if (audible()) {
+    heardAt_ = now;
+    return true;
+  }
+  // Between the audio thread taking a press and saying so nothing shows, and a STOP ALL is often followed by a launch.
+  return host_.running() && perform_.playing() && now - heardAt_ < 2.0;
+}
+
+void Ui::letGoTouches() {
+  finger(0, Touch::Cancel, 0.0f, 0.0f);
+  if (mousePad_ >= 0) perform_.release(mousePad_, mouseClip_);
+  mousePad_ = mouseClip_ = -1;
+  for (double& held : mouseRepeat_) held = 0.0;
+  turn_.key = 0;
+  slower_ = faster_ = false;
+  applyRepeats();
+  applyNudge();
+}
+
 void Ui::setBpm(double bpm) {
   perform_.setBpm(bpm);
   bpm_ = perform_.bpm();
@@ -1950,6 +2027,11 @@ void Ui::pump() {
   readMidi();
   perform_.collect();
   const double now = nowSeconds();
+  // An output that a change of route took away and that could not be opened again at once (decision 70).
+  if (now - revivedAt_ >= 1.0) {
+    revivedAt_ = now;
+    if (host_.revive()) note("audio: the output was opened again");
+  }
   const double dt = std::min(0.25, std::max(0.0, now - lastMeter_));
   lastMeter_ = now;
 
@@ -2066,94 +2148,131 @@ void Ui::frame() {
   phone_ = !desk;
   folded_ = !wide;
   compact_ = false;
+  const float barH = desk ? S(46) : wide ? S(44) : 2.0f * S(44) + S(4);
+  const float gridTop = origin.y + barH + S(phone_ ? 8 : 10);
   // A phone on its side has room for the grid and one thing more: the mixer, or the panel while it is being used.
   const bool asking = ask_ != Ask::None;
-  const bool tight = room.y < S(480), asked = editing_ || cueing_ || mapping || asking || (desk && setPanel_);   // the desk has SET in its bar
-  const bool showPanel = phone_ ? asked : !tight || asked;
+  // A phone's CUE and MIDI open between the grid and the mixer, which stays as it is while playing (decision 70): `over`.
+  // EDIT and STEMS have layouts of their own, and the phone's question comes from the SET panel inside EDIT's. Where two
+  // scenes would not be left, the panel takes the mixer's place.
+  const bool mayOver = phone_ && !editing_ && !asking && mixPage_ != 4 && (cueing_ || mapping);
+  float overH = 0.0f;
+  int midiLines = 3;
+  bool cueHelp = true;
+  Bands b{};
+  float panelY = 0.0f, panelH = 0.0f, waveH = 0.0f, titleH = 0.0f, cellH = 0.0f;
+  bool showPanel = false, clipLike = false;
+  const bool tight = room.y < S(480);
   const float gap = S(4);
-  const float barH = desk ? S(46) : wide ? S(44) : 2.0f * S(44) + gap;
   const float newsH = S(20);
   const float cellRowH = low ? S(38) : S(44);
-  const float gridTop = origin.y + barH + S(phone_ ? 8 : 10);
-
-  // The crossfader's row is in one place whatever is shown (decision 69): its place and height come from the window and the
-  // set alone. On a phone, and on a desk too low for both, it is at the window's foot and the panel is above it; else the
-  // panel is under it.
-  const bool anchored = phone_ || tight;
-  Bands b{};
-  b.faders = phone_ || !tight || !asked;
-  b.mixRow = S(low ? 26 : 32), b.mixBtn = S(low ? 24 : 28);
-  if (phone_) {
-    // Faders and crossfader 44, the rest 36 to 40; a window too low for one pad of 40 above them gives some up.
-    compact_ = gridTop + gridRoom(1) + mixerHeight(S(44), S(folded_ ? 40 : 36)) > bottom - S(1);
-    b.mixRow = S(compact_ ? 36 : 44);
-  }
-  b.xfadeH = b.mixRow;
-  const float under = S(phone_ && (folded_ || compact_) ? 4 : 8);   // between the crossfader's row and what is over it
-  // A phone's clip panel, and the SET panel and the question in the same place: the title, the wave, the groups. CUE and
-  // MIDI are only as high as what is in them. None of them has the line of news under it.
-  const bool bare = phone_ && !asking && (mapping || cueing_), clipLike = phone_ && asked && !bare;
   const float newsY = bottom - newsH;
-  const float titleH = S(phone_ && !bare ? 32 : 24);   // with buttons in it, a finger's height
-  if (anchored) b.xfadeY = (phone_ ? bottom - S(1) : newsY - S(4)) - b.xfadeH;
-  float panelH = titleH + S(6) + (wide ? (low ? S(100) : S(118)) : 3.0f * (cellRowH + gap));
-  float waveH = 0.0f;
-  const float cellH = phone_ ? S(folded_ ? 36 : 40) : cellRowH;
-  if (bare && cueing_ && !mapping) panelH = titleH + S(6) + (wide ? S(34) : 2.0f * S(34) + gap) + gap + S(15);
-  if (bare && mapping && !wide) panelH = titleH + S(6) + 2.0f * (tiny() / 0.74f + S(6)) + 2.0f * S(40) + midiHelpHeight(width) + S(2);
-  if (clipLike) {
-    const float rows = folded_ ? 4.0f : 2.0f, base = titleH + gap + rows * (cellH + gap) - gap;
-    // A window too low for the panel under a row of pads has the grid's low head and stops.
-    if (gridTop + gridRoom(1) > b.xfadeY - under - base) compact_ = true;
-    // The wave's place is kept for SET and the question too, so the title line and its tabs do not move.
-    const float most = b.xfadeY - under - gridTop;
-    waveH = S(folded_ ? 72 : 68);
-    if (base + gap + waveH > most - gridRoom(1)) waveH = std::max(0.0f, most - gridRoom(1) - base - gap);
-    // The wave gives up a little where that keeps three scenes above it.
-    if (const float missing = base + gap + waveH + gridRoom(3) - most; missing > 0.0f && missing <= S(20)) waveH -= missing;
-    if (waveH < S(48)) waveH = 0.0f;
-    panelH = base + (waveH > 0.0f ? waveH + gap : 0.0f);
-  }
-  float panelY = 0.0f;
-  if (anchored) {
-    panelY = b.xfadeY - under - panelH;
-    b.fadersEnd = showPanel ? panelY - S(6) : b.xfadeY - under;
-    if (clipLike) b.faders = false;
-  } else {
-    panelY = newsY - S(4) - panelH;
-    b.xfadeY = panelY - S(10) - b.xfadeH;
-    b.fadersEnd = b.xfadeY - S(8);
-  }
-  const auto fadersHigh = [&] {   // the rows above the crossfader's
-    if (!phone_) return 2.0f * (b.mixRow + gap) + b.mixBtn;
-    return mixerHeight(b.mixRow, b.mixBtn) - b.mixRow - S(folded_ ? 4 : 8);
-  };
-  if (phone_) {
-    const auto size = [&] {
+  const bool anchored = phone_ || tight;
+  const auto lay = [&](bool over) {
+    compact_ = false;
+    b = Bands{};
+    waveH = panelY = 0.0f;
+    const bool asked = !over && (editing_ || cueing_ || mapping || asking || (desk && setPanel_));   // the desk has SET in its bar
+    showPanel = over || (phone_ ? asked : !tight || asked);
+
+    // The crossfader's row is in one place whatever is shown (decision 69): its place and height come from the window and the
+    // set alone. On a phone, and on a desk too low for both, it is at the window's foot and the panel is above it; else the
+    // panel is under it.
+    b.faders = phone_ || !tight || !asked;
+    b.mixRow = S(low ? 26 : 32), b.mixBtn = S(low ? 24 : 28);
+    if (phone_) {
+      // Faders and crossfader 44, the rest 36 to 40; a window too low for one pad of 40 above them gives some up.
+      compact_ = gridTop + gridRoom(1) + mixerHeight(S(44), S(folded_ ? 40 : 36)) > bottom - S(1);
       b.mixRow = S(compact_ ? 36 : 44);
-      b.mixBtn = S(compact_ ? 32 : folded_ ? 40 : 36);
-    };
-    const auto fits = [&] { return gridTop + gridRoom(1) + fadersHigh() <= b.fadersEnd; };
-    size();
-    if (b.faders && !fits()) {
-      compact_ = true;
-      size();
-      if (asked && !fits()) b.faders = false;
     }
-  }
-  b.mixY = b.fadersEnd - fadersHigh();
-  b.end = b.faders ? b.mixY : showPanel && anchored ? panelY : b.xfadeY;
-  b.stemsTop = b.mixY;
-  if (mixPage_ == 4 && !waveShown() && b.faders) {
-    // The STEMS page's faders stand up: it takes scenes from the grid. A phone's keeps three while the window has them to spare.
-    const float three = gridTop + gridRoom(std::min(3, perform_.set().sceneCount())), one = gridTop + gridRoom(1);
-    const bool big = !cueing_ && !mapping && !asking;
-    float top = b.fadersEnd - S(280);
-    if (big) top = phone_ ? three : std::max(three, b.xfadeY - S(290));
-    // The strips stand above the tabs (folded) or the cuts' row: the grid gives up more, down to one scene, for them to be
-    // high enough to set.
-    const float foot = folded_ ? b.mixY : b.fadersEnd - b.mixBtn;
-    b.stemsTop = b.end = std::min(b.mixY, std::max(one, std::min(top, foot - S(130))));
+    b.xfadeH = b.mixRow;
+    const float under = S(phone_ && (folded_ || compact_) ? 4 : 8);   // between the crossfader's row and what is over it
+    // A phone's clip panel, and the SET panel and the question in the same place: the title, the wave, the groups. CUE and
+    // MIDI are only as high as what is in them. None of them has the line of news under it.
+    const bool bare = phone_ && !asking && (mapping || cueing_);
+    clipLike = phone_ && asked && !bare;
+    titleH = S(phone_ && !bare ? 32 : 24);   // with buttons in it, a finger's height
+    if (anchored) b.xfadeY = (phone_ ? bottom - S(1) : newsY - S(4)) - b.xfadeH;
+    panelH = titleH + S(6) + (wide ? (low ? S(100) : S(118)) : 3.0f * (cellRowH + gap));
+    cellH = phone_ ? S(folded_ ? 36 : 40) : cellRowH;
+    if (bare && cueing_ && !mapping) panelH = titleH + S(6) + (wide ? S(34) : 2.0f * S(34) + gap) + gap + S(15);
+    if (bare && mapping && !wide) panelH = titleH + S(6) + 2.0f * (tiny() / 0.74f + S(6)) + 2.0f * S(40) + midiHelpHeight(width) + S(2);
+    if (clipLike) {
+      const float rows = folded_ ? 4.0f : 2.0f, base = titleH + gap + rows * (cellH + gap) - gap;
+      // A window too low for the panel under a row of pads has the grid's low head and stops.
+      if (gridTop + gridRoom(1) > b.xfadeY - under - base) compact_ = true;
+      // The wave's place is kept for SET and the question too, so the title line and its tabs do not move.
+      const float most = b.xfadeY - under - gridTop;
+      waveH = S(folded_ ? 72 : 68);
+      if (base + gap + waveH > most - gridRoom(1)) waveH = std::max(0.0f, most - gridRoom(1) - base - gap);
+      // The wave gives up a little where that keeps three scenes above it.
+      if (const float missing = base + gap + waveH + gridRoom(3) - most; missing > 0.0f && missing <= S(20)) waveH -= missing;
+      if (waveH < S(48)) waveH = 0.0f;
+      panelH = base + (waveH > 0.0f ? waveH + gap : 0.0f);
+    }
+    if (anchored) {
+      panelY = b.xfadeY - under - panelH;
+      b.fadersEnd = showPanel && !over ? panelY - S(6) : b.xfadeY - under;
+      if (clipLike) b.faders = false;
+    } else {
+      panelY = newsY - S(4) - panelH;
+      b.xfadeY = panelY - S(10) - b.xfadeH;
+      b.fadersEnd = b.xfadeY - S(8);
+    }
+    const auto fadersHigh = [&] {   // the rows above the crossfader's
+      if (!phone_) return 2.0f * (b.mixRow + gap) + b.mixBtn;
+      return mixerHeight(b.mixRow, b.mixBtn) - b.mixRow - S(folded_ ? 4 : 8);
+    };
+    if (phone_) {
+      const auto size = [&] {
+        b.mixRow = S(compact_ ? 36 : 44);
+        b.mixBtn = S(compact_ ? 32 : folded_ ? 40 : 36);
+      };
+      const auto fits = [&] { return gridTop + gridRoom(1) + fadersHigh() <= b.fadersEnd; };
+      size();
+      if (b.faders && !fits()) {
+        compact_ = true;
+        size();
+        if (asked && !fits()) b.faders = false;
+      }
+    }
+    b.mixY = b.fadersEnd - fadersHigh();
+    b.end = b.faders ? b.mixY : showPanel && anchored ? panelY : b.xfadeY;
+    b.stemsTop = b.mixY;
+    if (mixPage_ == 4 && !waveShown() && b.faders) {
+      // The STEMS page's faders stand up: it takes scenes from the grid. A phone's keeps three while the window has them to spare.
+      const float three = gridTop + gridRoom(std::min(3, perform_.set().sceneCount())), one = gridTop + gridRoom(1);
+      const bool big = !cueing_ && !mapping && !asking;
+      float top = b.fadersEnd - S(280);
+      if (big) top = phone_ ? three : std::max(three, b.xfadeY - S(290));
+      // The strips stand above the tabs (folded) or the cuts' row: the grid gives up more, down to one scene, for them to be
+      // high enough to set.
+      const float foot = folded_ ? b.mixY : b.fadersEnd - b.mixBtn;
+      b.stemsTop = b.end = std::min(b.mixY, std::max(one, std::min(top, foot - S(130))));
+    }
+    if (over) {
+      panelH = overH;
+      panelY = b.mixY - S(4) - panelH;
+      b.cut = panelY - S(4);
+    }
+  };
+  lay(false);
+  bool over = false;
+  if (mayOver) {
+    // The panel that says most and leaves three scenes; else the most that leaves two.
+    lay(true);   // the playing layout, which sets compact_
+    int full = 1;
+    const int scenes = perform_.set().sceneCount();
+    const float rows = gridTop + gridHead() + S(4), pad = padHeight(gridTop, b.end, S(48), scenes, &full);
+    const float head = S(24) + S(6);
+    for (int want = std::min(3, full); want >= std::min(2, full) && !over; want--) {
+      for (int lines = 3; lines >= 0 && !over; lines--) {
+        overH = head + (mapping ? midiPanelHigh(width, lines) : (width > S(700) ? S(34) : 2.0f * S(34) + gap) + (lines > 1 ? gap + S(15) : 0.0f));
+        const float cut = b.mixY - S(8) - overH;
+        if (rows + (float)want * (pad + gap) + gridStop() <= cut + S(1)) over = true, midiLines = lines, cueHelp = lines > 1;
+      }
+    }
+    lay(over);
   }
 
   topBar(origin, width, barH, mapping);
@@ -2196,7 +2315,15 @@ void Ui::frame() {
     // Folded, the line has room for UNDO and the other tab; REDO joins them, left of UNDO, only when there is something for it.
     const int shownTabs = !folded_ ? 4 : redo_.empty() ? 2 : 3;
     if (aboutSet) title = "SET  ·  " + set.name;
-    else if (mapping) title = "MIDI";
+    else if (mapping) {
+      title = "MIDI";
+      // What midiPanel() has no line for.
+      if (midiLines == 1 && !heard_.empty()) title += "  ·  " + heard_;
+      else if (midiLines == 0) {
+        const session::MidiBinding* found = hasPicked_ ? bindingFor(picked_) : nullptr;
+        title += !hasPicked_ ? std::string("  ·  PRESS A CONTROL") : "  ·  " + targetText(found ? *found : picked_) + "  <  " + (found ? session::midiSourceText(*found) : std::string("move one"));
+      }
+    }
     else if (cueing_) {
       title = "CUE";
       if (phone_) {   // the panel has no line for it
@@ -2269,8 +2396,8 @@ void Ui::frame() {
     const float panelEnd = anchored ? panelY + panelH : newsY - S(4);
     ImGui::SetCursorScreenPos(at);
     if (ask_ != Ask::None) askPanel(at, width, panelEnd - at.y);
-    else if (mapping) midiPanel(width);
-    else if (cueing_) cuePanel(width);
+    else if (mapping) midiPanel(width, midiLines);
+    else if (cueing_) cuePanel(width, cueHelp);
     else if (setPanel_) setPanel(at, width, cellRowH, panelEnd);
     else if (phone_) {
       const float above = waveH > 0.0f ? waveH + gap : 0.0f;
@@ -2685,6 +2812,13 @@ float Ui::mixerHeight(float row, float buttons) const {
   return folded_ ? S(compact_ ? 30 : 36) + S(4) + row + S(4) + buttons + S(4) + row : row + S(4) + buttons + S(8) + row;
 }
 
+// The pads of a grid from `top` to the band that starts at `end`: how high, and in *shown how many rows of them.
+float Ui::padHeight(float top, float end, float least, int scenes, int* shown) const {
+  const float gap = S(4), roomH = end - S(8) - top - gridHead() - gap - gridStop();
+  *shown = std::min(scenes, std::max(1, (int)((roomH + (phone_ ? S(1.5f) : 0.0f)) / (least + gap))));
+  return std::min(S(112), roomH / (float)*shown - gap);
+}
+
 void Ui::turnScenes() {
   const int scenes = gridScenes_;
   firstScene_ = firstScene_ + shownScenes_ >= scenes ? 0 : std::min(firstScene_ + shownScenes_, scenes - shownScenes_);
@@ -2751,16 +2885,18 @@ void Ui::gridAndMixer(const ImVec2& origin, float width, const Bands& bands) {
   const int tracks = set.trackCount(), scenes = set.sceneCount();
   const float sceneW = phone_ ? std::floor(std::min(S(100), std::max(S(44), width * 0.128f + 0.5f))) : std::min(S(116), std::max(S(44), width * 0.13f));
   const float headerH = gridHead(), stopH = gridStop();
-  const float roomH = bands.end - S(8) - origin.y - headerH - gap - stopH;
 
   // As many as fit at a size a finger can hit; the rest are a page away. The page keeps up when the set shrinks.
   // A phone shows eight tracks at most, four when folded, and pads of 48 while there is nothing else to make room for.
   // Folded, four whatever the screen's density, unless they would be slivers.
   shownTracks_ = std::min(tracks, std::max(1, (int)((width - sceneW) / (S(phone_ && folded_ ? 44 : 58) + gap))));
   if (phone_) shownTracks_ = std::min(shownTracks_, folded_ ? 4 : 8);
-  const bool squeezed = editing_ || cueing_ || mapping_ || ask_ != Ask::None || mixPage_ == 4 || compact_ || safeMax_.y - ImGui::GetWindowPos().y < S(500);
+  // A panel that lies over the grid's foot (bands.cut) leaves the pads as they are while playing: only rows give way.
+  const bool squeezed = (bands.cut <= 0.0f && (editing_ || cueing_ || mapping_ || ask_ != Ask::None)) || mixPage_ == 4 || compact_ || safeMax_.y - ImGui::GetWindowPos().y < S(500);
   const float padH = S(!phone_ ? 34 : squeezed ? 40 : 48);
-  shownScenes_ = std::min(scenes, std::max(1, (int)((roomH + (phone_ ? S(1.5f) : 0.0f)) / (padH + gap))));
+  const float cellH = padHeight(origin.y, bands.end, padH, scenes, &shownScenes_);
+  if (bands.cut > 0.0f)
+    shownScenes_ = std::min(shownScenes_, std::max(1, (int)((bands.cut - stopH - origin.y - headerH - gap + S(1)) / (cellH + gap))));
   // EDIT takes rows from a phone's grid: it turns to the pad that is picked, which is what EDIT is about.
   if (phone_ && editing_ && !wasEditing_ && set.inGrid(selectedTrack_, selectedScene_)) {
     firstTrack_ = std::min(std::max(firstTrack_, selectedTrack_ - shownTracks_ + 1), selectedTrack_);
@@ -2770,7 +2906,6 @@ void Ui::gridAndMixer(const ImVec2& origin, float width, const Bands& bands) {
   firstTrack_ = std::min(std::max(0, firstTrack_), tracks - shownTracks_);
   firstScene_ = std::min(std::max(0, firstScene_), scenes - shownScenes_);
   const float cellW = (width - sceneW - gap * (float)shownTracks_) / (float)shownTracks_;
-  const float cellH = std::min(S(112), roomH / (float)shownScenes_ - gap);
 
   // The layout the pads are drawn at, kept for cellBox() (and so for a test or a controller's pointer). One set of
   // numbers: the loop below asks padOrigin() for every corner it draws.
@@ -4030,6 +4165,11 @@ void Ui::setPanel(const ImVec2& at, float width, float h, float bottom) {
   std::snprintf(about, sizeof about, "%d tracks x %d scenes  ·  engine %s", set.trackCount(), set.sceneCount(), host_.options().enginePin.c_str());
   say(setPath_.empty() ? std::string("not saved yet") : setPath_, kInk);
   say(about, kMuted);
+  if (gDisplay.platform == "android") {   // to be read out: what the phone gave us to draw in
+    const ImVec2 size = ImGui::GetIO().DisplaySize;
+    std::snprintf(about, sizeof about, "window %.0f x %.0f at %g, clear of %.0f %.0f %.0f %.0f", size.x, size.y, gDisplay.d, inset_[0], inset_[1], inset_[2], inset_[3]);
+    say(about, kMuted);
+  }
   for (size_t i = log_.size() > 5 ? log_.size() - 5 : 0; i < log_.size(); i++)
     if (log_[i][0] != '{') say(log_[i], kMuted);
 }
@@ -4075,7 +4215,7 @@ void Ui::cuePad(int track, int scene) {
   if (!perform_.cue(track, scene, &why)) refuse(why);
 }
 
-void Ui::cuePanel(float width) {
+void Ui::cuePanel(float width, bool helped) {
   const float gap = ImGui::GetStyle().ItemSpacing.x * 0.5f;
   ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(gap, S(6)));
   const session::Clip* clip = perform_.set().clip(perform_.cuedClip());
@@ -4115,7 +4255,8 @@ void Ui::cuePanel(float width) {
                            : host_.cueOut() == CueOut::Outs34 ? "The mix stays on outputs 1 and 2."
                            : pair                             ? "Pick where the headphones are."
                                                               : "This output is stereo only. SPLIT makes the mix mono, on the right side.";
-  if (phone_) {   // one line under the buttons
+  if (phone_ && !helped) {
+  } else if (phone_) {   // one line under the buttons
     const float y = top + (width > S(700) ? h : 2.0f * h + S(4)) + S(4), size = tiny();
     ImGui::GetWindowDrawList()->AddText(gFont, size, ImVec2(left, y), kMuted, fit(help, gFont, size, width).c_str());
   } else {
@@ -4946,9 +5087,15 @@ void Ui::drawMidiMarks(ImDrawList* dl) {
 // The longest of the MIDI panel's help lines, as it wraps.
 float Ui::midiHelpHeight(float width) const { return gFont->CalcTextSizeA(ImGui::GetFontSize(), FLT_MAX, width, kMidiHelp).y; }
 
-void Ui::midiPanel(float width) {
+float Ui::midiPanelHigh(float width, int lines) const {
+  const float sp = S(lines == 3 ? 6 : 4), line = ImGui::GetFontSize() + sp;
+  const float buttons = width > S(700) ? S(34) : 2.0f * S(34) + sp;
+  return (float)std::min(lines, 2) * line + buttons + (lines == 3 ? sp + midiHelpHeight(width) : 0.0f) + S(2);
+}
+
+void Ui::midiPanel(float width, int lines) {
   const float gap = ImGui::GetStyle().ItemSpacing.x * 0.5f;
-  ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(gap, S(6)));
+  ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(gap, S(lines == 3 ? 6 : 4)));
   // (all seven in one row where the window is over 700)
   const float each = width > S(700) ? std::min(S(110), (width - 6.0f * gap) / 7.0f) : std::min(S(110), (width - 3.0f * gap) / 4.0f), h = S(34);
 
@@ -4956,7 +5103,7 @@ void Ui::midiPanel(float width) {
   if (midi_)
     for (const std::string& n : midi_->devices()) devices += (devices.empty() ? "" : ", ") + n;
   const std::string from = !midi_ ? "THIS BUILD HAS NO MIDI" : devices.empty() ? "NO CONTROLLER IS PLUGGED IN" : devices;
-  ImGui::TextUnformatted(fit(heard_.empty() ? from : heard_ + "  ·  " + from, gFont, ImGui::GetFontSize(), width).c_str());
+  if (lines > 1) ImGui::TextUnformatted(fit(heard_.empty() ? from : heard_ + "  ·  " + from, gFont, ImGui::GetFontSize(), width).c_str());
 
   // A copy: the buttons below change the set it is in.
   const MidiBinding* found = hasPicked_ ? bindingFor(picked_) : nullptr;
@@ -4964,7 +5111,7 @@ void Ui::midiPanel(float width) {
   const MidiBinding b = found ? *found : picked_;
   const std::string what = !hasPicked_ ? std::string("PRESS A CONTROL ON THE SCREEN")
                                        : targetText(b) + "  <  " + (learned ? session::midiSourceText(b) : std::string("move one on the controller"));
-  ImGui::TextUnformatted(fit(what, gFont, ImGui::GetFontSize(), width).c_str());
+  if (lines > 0) ImGui::TextUnformatted(fit(what, gFont, ImGui::GetFontSize(), width).c_str());
 
   const auto change = [&](const std::function<void(MidiBinding*)>& f) {
     changeMap([&](std::vector<MidiBinding>* map) {
@@ -5023,11 +5170,13 @@ void Ui::midiPanel(float width) {
     askClear_ = !askClear_;
   }
   ImGui::EndDisabled();
-  ImGui::PushStyleColor(ImGuiCol_Text, ImGui::ColorConvertU32ToFloat4(kMuted));
-  ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + width);
-  ImGui::TextUnformatted(learned && choice ? kHelp[(int)b.mode] : kMidiHelp);
-  ImGui::PopTextWrapPos();
-  ImGui::PopStyleColor();
+  if (lines == 3) {
+    ImGui::PushStyleColor(ImGuiCol_Text, ImGui::ColorConvertU32ToFloat4(kMuted));
+    ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + width);
+    ImGui::TextUnformatted(learned && choice ? kHelp[(int)b.mode] : kMidiHelp);
+    ImGui::PopTextWrapPos();
+    ImGui::PopStyleColor();
+  }
   ImGui::PopStyleVar();
 }
 

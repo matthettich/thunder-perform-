@@ -28,6 +28,11 @@ wait to be tried on the Fold. **Go on with step 7 from
 `DESIGN-PLAN.md`,** which has the plan, the notes for steps 7 and 8, what the reviews found, and the state of the parked branch
 `phase5/stem-groups`. The Windows, Mac and Android shell changes of step 4 are only compiled by CI, and none has been tried by hand.
 
+**From the Fold (27 Dec, decision 70):** a set that is heard plays on when the phone is folded, locked or left; CUE and
+MIDI no longer move the mixer or the pads; the insets are looked for harder. **To try on the Fold:** fold and unfold while
+it plays, screen off for some minutes, another app, STOP in the notification, headphones pulled out, and CUE on the cover
+(else read out the "window ..." line in SET).
+
 ## What comes next, in order
 
 0. **The design plan, steps 7 and 8** (`DESIGN-PLAN.md`), before the device tests below; steps 5 and 6 are to be tried on the Fold.

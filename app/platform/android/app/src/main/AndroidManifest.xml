@@ -7,8 +7,14 @@
     <!-- MIDI controllers are used where there is MIDI; the app installs and runs without it. -->
     <uses-feature android:name="android.software.midi" android:required="false" />
 
-    <!-- hasCode is true for two classes: ThunderActivity, a NativeActivity that forwards the document picker's result to
-         native code (docs/DECISIONS.md 29), and MidiPorts, which opens MIDI devices for it. Everything else is the native library. -->
+    <!-- A set that plays goes on when the app is left: PlayService (docs/DECISIONS.md 70). Without the permission to post
+         notifications it still does; only its notification is not shown. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+
+    <!-- hasCode is true for three classes: ThunderActivity, a NativeActivity that forwards the document picker's result to
+         native code (docs/DECISIONS.md 29), and MidiPorts, which opens MIDI devices for it, and PlayService. Everything else is the native library. -->
     <application
         android:label="@string/app_name"
         android:icon="@mipmap/ic_launcher"
@@ -20,11 +26,13 @@
              android_main draws the app (app/ui) over the engine (docs/ARCHITECTURE.md). It is Java only because
              Android hands activity results (the Storage Access Framework's picker) to Java; the app is otherwise
              native and has no web view. configChanges: folding and unfolding the Z Fold must not recreate the
-             activity (and the engine). -->
+             activity (and the engine), whatever a fold changes. singleTask: never a second one in this process, whose
+             native side there is one of. -->
         <activity
             android:name="app.thunderperform.ThunderActivity"
             android:exported="true"
-            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|density|uiMode"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|touchscreen|density|uiMode|colorMode|fontScale|fontWeightAdjustment|layoutDirection|locale|mcc|mnc|grammaticalGender"
+            android:launchMode="singleTask"
             android:resizeableActivity="true">
 
             <meta-data android:name="android.app.lib_name" android:value="thunderperform" />
@@ -34,6 +42,11 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <service
+            android:name="app.thunderperform.PlayService"
+            android:exported="false"
+            android:foregroundServiceType="mediaPlayback" />
     </application>
 
 </manifest>

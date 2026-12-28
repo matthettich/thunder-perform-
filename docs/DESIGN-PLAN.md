@@ -148,7 +148,7 @@ Tests: scenes and tracks shown at both sizes; the panel is absent when playing a
 - STEMS page: tabs in their place, strips with names on top (two lines), tall faders, GROUPS button at the left under the tabs, the cuts row, then the crossfader; it takes scenes from the grid as FlatStems.png (3 scenes). A stem that is OFF is hatched (step 2). MIDI targets and fingers as before.
 Tests: the crossfader's box is the same on all pages and with EDIT/CUE/MIDI/SET at the three sizes, and it moves by mouse and by second finger in each; every old control reachable; the three-way tempo choice; arrows, drag-scroll, double-tap; nothing overlaps.
 
-### Step 7: Desktop mixer on one page (decision 70, branch `design/7-desk`)
+### Step 7: Desktop mixer on one page (decision 71, branch `design/7-desk`)
 
  Mockup Desk.png; marks also Main/FlatEq/Fold.
 - Desk (wider than 1060) with enough height: no mixer pages. Rows with labels in the scene column: VOLUME (one fader), EQ (three columns), FILTER / PAN (two), DELAY / REVERB (two), then REPEAT and STEMS buttons in the scene column beside M S side, then the crossfader row. REPEAT opens the beat repeat pads in place of these rows, STEMS the stems page there; pressed again they close. The delay's TIME must stay reachable: it has no place in the mockup; put it where it is natural (e.g. right-click menu is not enough on its own; a small cell with the DELAY fader, or on the REPEAT view) and say so.
@@ -160,7 +160,7 @@ Tests: the crossfader's box is the same on all pages and with EDIT/CUE/MIDI/SET 
 - EDIT on the desk: in Desk.png a right click or a press picks the pad, and there is no EDIT button. Keep EDIT in the bar.
 Tests: every control's box valid at once on 1280x800 with 8 tracks, no overlap, nothing outside; fallback at 1280x600; marks appear and go; second finger, menu, MIDI on each control; REPEAT and STEMS open and close.
 
-### Step 8: Stem groups by name; words and type (decision 71, branch `design/8-words`)
+### Step 8: Stem groups by name; words and type (decision 72, branch `design/8-words`)
 
  Mockup States.png lower left.
 - Group editor: a track's group button shows "4 PERCUSSION v" and opens a list of the eight groups by name plus REST; a press picks. The list stays in the window, closes on outside press / Escape / second press. The old drag over rows to give several tracks a group: keep it if it does not fight the list; else say what replaced it. Names are still edited (the names' fields stay, or in the list). NOTE: another branch (phase5/stem-groups) will add SONG'S STEMS / PICK TRACKS to this screen later: keep groupsEditor's structure so that it merges easily; do not build that.
