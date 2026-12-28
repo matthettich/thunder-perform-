@@ -635,6 +635,13 @@ void testSongStems() {
   const tp::SongStems on = stemsOf(stemsong::project(stemsong::effects(1, 2, 3, true)), "the spare switched on");
   check(on.groups.size() == 4 && on.groups[3].id == 4 && on.groups[3].name == "Tick", "switched on, it counts");
 
+  // A name made up from a track's is cut at a space; the song's own is as the song has it.
+  std::string longName = stemsong::project(stemsong::effects(), R"(["Percussion and noises"])");
+  longName.replace(longName.find("\"Synths\""), 8, "\"Percussion and noises loop\"");
+  const tp::SongStems words = stemsOf(longName, "long names");
+  check(words.groups.size() == 3 && words.groups[0].name == "Percussion and n" && words.groups[2].name == "Percussion and noises",
+        "made-up names end at a word");
+
   // Group 3 on the lead itself, 1 on the bus it plays into.
   std::string fx = "[[],[],[],[" + stemsong::stem(3) + "],[" + stemsong::stem(1) + "]]";
   const tp::SongStems inside = stemsOf(stemsong::project(fx), "a group inside a bus");

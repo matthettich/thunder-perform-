@@ -1130,15 +1130,27 @@ there is no copy in this repository.
 - **Which groups a song has** is the engine's rule (`thunder_render_stem_groups`), read from the file with no render: a STEM
   slot switched on in one of its tracks, buses included. A STEM only an FXO switches on is not counted.
 - **Names** are the song's `stemNm`, cleaned (whole characters, no controls, 16 of them), else what the group's tracks are
-  called, else `Group n`.
+  called, else `Group n`. A made-up name that is too long is cut at a space.
 - **A song with STEM gets its stems without asking,** after its plain render is on the pad. The render's sidecar says what
   groups the song has, so the file is read on the render's thread.
 - **The clip follows the song.** When the file is rendered again or imported again over the clip, its groups are the new
   ones: faders of ids that stay are kept, the others dropped, new ones at 0 dB. Tracks picked in this app are not replaced.
-- **CLEAR turns it off for that clip** (`stemsOff` in the set), through later renders and imports, until MAKE.
+  Imported again before the last import has landed, the faders are those of the last one that was ready.
+- **The same song** is one with the same file name (or the name the app numbered `-2` to keep it beside another). A
+  different song on the pad takes no fader by its group's number.
+- **CLEAR turns it off for that clip** (`stemsOff` in the set), through later renders and imports of the same song, until
+  MAKE. Importing a different song turns it on again.
 - **UNDO (decision 67):** stems a song makes by itself are no step. The history's copies of the clip follow the song too,
   so UNDO and REDO do not lose them, and REDO stays. CLEAR and MAKE are a person's steps; UNSAVED is not set by the app's
-  own following.
+  own following. UNDO and REDO leave a live fader where it is only between two states of the same song, for the ids both
+  have.
+- **Stems that land on a playing clip** act from its next loop start (a one-shot's next launch): the sounding voice keeps
+  the pad it started on. The news line says so.
+- **Memory:** a stem pad is 4 bytes a frame a layer, so eight groups and REST are about 4.5 times the plain clip (a 3
+  minute song: about 310 MB against 69). A clip's plain sound comes before any clip's stems: a song whose layers do not
+  fit plays as one file and says so, and a plain clip imported later takes its room, unless that pad is playing or queued.
+- **Reading the layers** is on a worker thread when stems land, one layer at a time. Opening a set and editing a stem clip
+  still read them on the window's thread.
 - **The group editor** of such a song offers SONG'S STEMS (first, unless the clip has picked tracks) or PICK TRACKS. A song
   without STEM has the screen it had.
 - **A group inside another's bus** is named in one line when the inner one has the higher number: the lower is taken out first

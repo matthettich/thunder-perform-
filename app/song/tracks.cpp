@@ -77,6 +77,18 @@ std::string soundOf(const thunder::Song& song, const thunder::Json& voices, cons
   return out;
 }
 
+// A name made up from a track's or a sound's: cut to `most` characters at a space where there is one.
+std::string madeName(std::string_view text, int most) {
+  std::string out = cleanName(text, most);
+  const std::string more = cleanName(text, most + 1);
+  if (more.size() > out.size() && more.back() != ' ') {
+    const size_t space = out.find_last_of(' ');
+    if (space != std::string::npos) out.resize(space);
+  }
+  while (!out.empty() && out.back() == ' ') out.pop_back();
+  return out;
+}
+
 std::string_view trackName(const thunder::Song& song, int track) {
   return song.S.arr("mix").at(static_cast<size_t>(track)).str("nm");
 }
@@ -144,13 +156,13 @@ bool readSongStems(const SongFile& file, SongStems* out) {
         bool first = true;
         for (int t = 0; t < thunder::kSongNT; t++) {
           if (!(g.tracks >> t & 1u)) continue;
-          const std::string name = cleanName(trackName(*song, t), 24);
+          const std::string name = madeName(trackName(*song, t), 24);
           if (first) shared = name;
           else if (name != shared) shared.clear();
           first = false;
           if (lead.empty()) lead = !name.empty() ? name : soundOf(*song, voices, trackInstruments(*song, t));
         }
-        g.name = !shared.empty() ? shared : cleanName(std::string_view(lead).substr(0, lead.find(',')), 24);
+        g.name = !shared.empty() ? shared : madeName(std::string_view(lead).substr(0, lead.find(',')), 24);
         if (g.name.empty()) g.name = "Group " + std::to_string(id);
       }
       out->groups.push_back(std::move(g));

@@ -14,7 +14,7 @@ frame it was launched on, and the mixer band changes what is heard. **Start from
 | 2 | Stretch, tempo detection, warp markers, clip editor | 95% | Tempo found on import, clips follow the set by speed or stretched, start / end, warp markers and zoom on the wave; trying real recordings is left |
 | 3 | DJ EQ / filter, sends, FX, cue output | 90% | EQ with kills, filter, held beat repeat, delay and reverb on every track, a cue on 3 / 4 or split; trying the cue on a real interface is left |
 | 4 | MIDI Learn, controller profiles | 85% | Every control on the grid and the mixer can be learned, kept in the set and as one stored map (decision 47); trying it with a real controller is left, on all three platforms |
-| 5 | STEM module (Thunder Plus `beta` + `native`) | 90% | Approved (decision 60). Stages S1 to S8 are in `PHASE-5-PLAN.md`. The engine's pin (`fa4622ae`, thunder-plus #1011) has STEM and silenced renders (S3, S4) and layered pads (S5); S6 to S8 are in the app (decisions 61 and 62), and a song's own STEM groups make its stems on import (decision 63). Left: the "done when" checks of the plan, a STEM song tried on the Fold and with a controller |
+| 5 | STEM module (Thunder Plus `beta` + `native`) | 80% | Approved (decision 60). Stages S1 to S8 are in `PHASE-5-PLAN.md`. The engine's pin (`fa4622ae`, thunder-plus #1011) has STEM and silenced renders (S3, S4) and layered pads (S5); S6 to S8 are in the app (decisions 61 and 62), and a song's own STEM groups make its stems on import (decision 63). Left: the "done when" checks of the plan, a STEM song tried on the Fold and with a controller |
 | 6 | Rendered Thunder Plus clips, stem faders | 95% | IMPORT takes a `.thunder`, which is rendered in the background and plays as a clip: samples, sliced and synced instruments, moving effect settings, the song's own impulse responses and General MIDI sounds included (decisions 50 to 59). Stems of chosen tracks are rendered and played as one layered pad, faders saved with the clip (decision 61); the STEMS mixer page, the group editor and MIDI for them (decision 62); the STEM effect's own groups, automatic on import (decision 63). Left: trying them on the Fold and with a controller, and MUT / GEN |
 | 7 | Live Thunder Plus clips | 0% | |
 | 8 | Ableton Link, sample browser, soak tests, alpha | 0% | |
@@ -82,7 +82,8 @@ The rolling Android build, from the last green push:
 - **A level on every track** (`ENGINE-PROPOSALS.md`, part 3): it needs no engine change. Shall the bar show the track before its
   fader (recommended: a track that plays with its fader down is seen) or after it?
 - **A song with STEM on the Fold** (made in Thunder Plus, build 900 or later): IMPORT it; do its stems arrive by themselves, how long
-  does it take, and do the STEMS faders take out what they say?
+  does it take, and do the STEMS faders take out what they say? With a long song of many groups: how much memory does the app
+  take, and how long does the window stand still when the stems land (and when that set is opened)?
 - **A song on the Fold:** EDIT, press an empty pad, IMPORT, pick a `.thunder`. How long does it take to reach 100%, and does it loop cleanly?
 - The Fold: **uninstall the old test build once** (its key changed with every build, decision 49), then install the new one and follow `docs/REVIEW-PHASE-0.md`, then press around the grid.
 - GitHub Pages for the old web app can be turned off (repo settings).

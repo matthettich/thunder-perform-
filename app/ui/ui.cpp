@@ -802,6 +802,20 @@ void Ui::setSongRenderer(std::unique_ptr<SongRenderer> renderer) {
   askSongs();
 }
 
+namespace {
+// Whether the file picked is the song a clip has: its name, or the one keepSong() numbered "-2" to keep it beside another.
+bool sameSong(const std::string& stored, const std::string& picked) {
+  const auto name = [](const std::string& p) {
+    const std::string file = p.substr(p.find_last_of("/\\") + 1);
+    return file.substr(0, file.find_last_of('.'));
+  };
+  const std::string had = name(stored), now = name(picked);
+  if (stored.empty() || had.rfind(now, 0) != 0) return false;
+  const std::string more = had.substr(now.size());
+  return more.empty() || (more.size() > 1 && more[0] == '-' && more.find_first_not_of("0123456789", 1) == std::string::npos);
+}
+}  // namespace
+
 bool Ui::importSong(const std::string& path, std::string* error) {
   const int track = selectedTrack_, scene = selectedScene_;
   SongJob job;
@@ -821,18 +835,21 @@ bool Ui::importSong(const std::string& path, std::string* error) {
       session::Clip* clip = set->clip(cell.clip);
       index = cell.clip;
       // A song put there a moment ago and not ready yet is not something to go back to.
+      const bool again = sameSong(clip->song, path);   // as what is on the pad now
       job.before = *clip;
       for (const SongJob& j : songJobs_)
         if (j.clip == index && j.import) job.before = j.before, job.fresh = j.fresh;
       clip->song = stored;
       clip->songKey.clear();
       clip->songNotes.clear();
-      // The same clip with another render of a song: the faders of the STEM groups that stay are kept (followStems).
-      const bool own = !clip->stemGroups.empty() && clip->stemGroups.front().kind == session::StemGroup::Kind::Effect;
-      session::StemFader faders[session::kStemIds];
-      std::copy(clip->faders, clip->faders + session::kStemIds, faders);
+      // The same song again: the faders of the STEM groups that stay are kept (followStems), from the last one that was
+      // ready, and CLEAR stays. Another song has neither: its group 2 is not this one's.
+      const session::Clip& was = job.before;
+      const bool own = sameSong(was.song, path) && !was.stemGroups.empty() &&
+                       was.stemGroups.front().kind == session::StemGroup::Kind::Effect;
       clip->clearStems();
-      if (own) std::copy(faders, faders + session::kStemIds, clip->faders);
+      if (own) std::copy(was.faders, was.faders + session::kStemIds, clip->faders);
+      if (!again) clip->stemsOff = false;
       return true;
     }
     session::Clip clip;
@@ -1077,6 +1094,17 @@ void Ui::takeSongs() {
       i++;
       continue;
     }
+    // Stems that are made are read into layers on the side first: the job waits, and the window goes on.
+    if (wanted && waiting.stems && state.status == SongStatus::Ready && !clip->stemGroups.empty() && clip->songKey == state.key &&
+        state.stemKey == stemsKey(state.key, clip->stemGroups)) {
+      session::Clip next = *clip;
+      applyStems(&next, state.stemKey, state.layers);
+      if (!perform_.prepareStems(waiting.clip, next)) {
+        waiting.progress = 1.0;
+        i++;
+        continue;
+      }
+    }
     // From here on it is off the list: the edits below may start others.
     const SongJob job = std::move(waiting);
     songJobs_.erase(songJobs_.begin() + (std::ptrdiff_t)i);
@@ -1101,7 +1129,14 @@ void Ui::takeSongs() {
           if (c->song == job.song && c->songKey == state.key && !c->stemGroups.empty() && state.stemKey == stemsKey(state.key, c->stemGroups))
             applyStems(c, state.stemKey, state.layers);
         });
-        if (put && !same) say(name + ": its stems are ready");
+        if (put && !same) {
+          // A voice that is sounding plays the old pad until it starts again: the faders act from there.
+          std::string when;
+          for (int t = 0; t < perform_.set().trackCount() && when.empty(); t++)
+            if (perform_.playingClip(t) == job.clip)
+              when = perform_.set().clip(job.clip)->loop ? ". Their faders act from the next loop" : ". Their faders act from the next launch";
+          say(name + ": its stems are ready" + when);
+        }
       } else if (state.status == SongStatus::Failed) {
         stemFail_[job.clip] = state.message.empty() ? "the stems could not be rendered" : state.message;
         say(name + ": " + stemFail_[job.clip]);

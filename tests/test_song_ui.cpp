@@ -51,14 +51,15 @@ std::string wav(int rate, int frames) {
 std::atomic<bool> release{false};
 std::atomic<int> renders{0};
 
-// The song's text says what happens: "wait" renders until released, "fail" fails. 8 beats at 120 BPM.
+// The song's text says what happens: "wait" renders until released, "fail" fails. 8 beats at 120 BPM, or with "long" 30 s.
 // Stems of the stand-in's song: a silent 16-bit layer a group, and REST.
 std::atomic<int> stemRenders{0};
-bool stems(const std::string&, const tp::RenderOptions& o, const std::vector<tp::session::StemGroup>& groups, const std::string&,
+int seconds(const std::string& bytes) { return bytes.find("long") != std::string::npos ? 30 : 4; }
+bool stems(const std::string& song, const tp::RenderOptions& o, const std::vector<tp::session::StemGroup>& groups, const std::string&,
            const std::string& prefix, const std::function<void(double)>&, const std::atomic<bool>*,
            std::vector<tp::session::StemLayer>* layers, std::string*) {
   stemRenders++;
-  const uint32_t data = 4 * (uint32_t)o.sampleRate * 4;
+  const uint32_t data = (uint32_t)(seconds(song) * o.sampleRate) * 4;
   std::string bytes = wav(o.sampleRate, 0).substr(0, 44) + std::string(data, '\0');
   const auto le = [&bytes](int at, uint32_t v, int n) { for (int i = 0; i < n; i++) bytes[(size_t)(at + i)] = (char)((v >> (8 * i)) & 0xff); };
   le(4, 36 + data, 4); le(20, 1, 2); le(28, (uint32_t)o.sampleRate * 4, 4); le(32, 4, 2); le(34, 16, 2); le(40, data, 4);
@@ -79,9 +80,9 @@ std::unique_ptr<tp::SongRenderer> renderer(const fs::path& folder) {
     while (bytes.find("wait") != std::string::npos && !release.load() && !cancel->load()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
     if (cancel->load()) return false;
     if (bytes.find("fail") != std::string::npos) { *error = "No good."; return false; }
-    writeAll(out, wav(o.sampleRate, 4 * o.sampleRate));
+    writeAll(out, wav(o.sampleRate, seconds(bytes) * o.sampleRate));
     info->sampleRate = o.sampleRate;
-    info->musicalFrames = info->fileFrames = 4 * o.sampleRate;
+    info->musicalFrames = info->fileFrames = seconds(bytes) * o.sampleRate;
     info->bpm = 120;
     info->beats = 8;
     info->peak = 0.2;
@@ -306,6 +307,125 @@ void testOwnStemsAndUndo(tp::HostCore& host, const fs::path& root) {
             !ui.stemBox(Spot::GroupButton, 0).valid && !ui.stemBox(Spot::ListItem, 1).valid,
         "are listed, with no group buttons to change them by");
   ui.closeGroups();
+}
+
+// A clip's plain sound comes before any clip's stems: with a budget that one 30 s song of 8 stems nearly fills, two plain
+// songs beside it are heard, on a set opened again and when they are imported later.
+void testPlainBeforeStems(tp::HostCore& host, const fs::path& root) {
+  const fs::path home = root / "roomhome", shows = root / "roomshow", from = root / "roomsongs";
+  std::error_code ec;
+  for (const fs::path& p : {home, shows, from}) fs::create_directories(p, ec);
+  for (const char* name : {"big", "one", "two"}) writeAll(from / (std::string(name) + ".thunder"), std::string("{long ") + name + "}");
+  const uint64_t budget = 60ull << 20;   // plain: 11 MB each; big's nine layers: 52
+  const std::string alone = (shows / "alone.tpset").string(), all = (shows / "all.tpset").string();
+  std::vector<tp::session::StemGroup> eight;
+  for (int id = 1; id <= 8; id++) eight.push_back({"", id, Kind::Tracks, 1u << (id - 1)});
+  const auto engine = [&home] { return renderer(home / "songs"); };
+  const auto idle = [](const tp::ui::Ui& ui) {
+    bool done = true;
+    for (int s = 0; s < 3; s++) {
+      const int i = ui.perform().set().clipAt(0, s);
+      done = done && (i < 0 || (ui.songProgress(i) < 0 && ui.stemProgress(i) < 0));
+    }
+    return done;
+  };
+  const auto import = [&](tp::ui::Ui& ui, int scene, const char* name) {
+    std::string why;
+    ui.select(0, scene);
+    const bool ok = ui.importSelected((from / (std::string(name) + ".thunder")).string(), &why);
+    check(ok && until(ui, [&] { return idle(ui); }), std::string("imported ") + name + " " + why);
+  };
+  const auto heard = [](const tp::ui::Ui& ui, int scene) { return ui.perform().deadClip(ui.perform().set().clipAt(0, scene)).empty(); };
+  const auto layered = [](const tp::ui::Ui& ui) { return ui.perform().layered(ui.perform().set().clipAt(0, 0)); };
+  tp::session::Set set;
+  set.reset(1, 3);
+  std::string why;
+  {
+    // With room to spare: the stems are made, and the set is saved with big alone and with all three.
+    tp::ui::Ui ui(host, set, shows.string());
+    ui.perform().anchorClock(48000, 120.0);
+    ui.setSongRenderer(engine());
+    frame(ui);
+    import(ui, 0, "big");
+    check(ui.setClipStems(ui.perform().set().clipAt(0, 0), eight, &why) && until(ui, [&] { return idle(ui); }) && layered(ui),
+          "big has its eight stems " + why);
+    check(ui.perform().saveSet(alone, &why), "saved alone " + why);
+    import(ui, 1, "one");
+    import(ui, 2, "two");
+    check(ui.perform().saveSet(all, &why), "saved all three " + why);
+  }
+  {
+    tp::ui::Ui ui(host, set, shows.string());
+    ui.perform().enginePads()->setPadBudget(budget);
+    ui.perform().anchorClock(48000, 120.0);
+    ui.setSongRenderer(engine());
+    check(ui.loadSet(all, &why) && until(ui, [&] { return idle(ui); }), "opened with little room " + why);
+    frame(ui, 3);
+    check(heard(ui, 0) && heard(ui, 1) && heard(ui, 2), "all three sound");
+    check(!layered(ui) && ui.perform().padError().find("big: there is no room for its stems") == 0,
+          "the song with stems plays as one file and says so: " + ui.perform().padError());
+  }
+  {
+    tp::ui::Ui ui(host, set, shows.string());
+    ui.perform().enginePads()->setPadBudget(budget);
+    check(ui.perform().play(&why), "playing " + why);
+    ui.setSongRenderer(engine());
+    check(ui.loadSet(alone, &why) && until(ui, [&] { return idle(ui); }) && layered(ui), "alone, big keeps its stems " + why);
+    import(ui, 1, "one");
+    import(ui, 2, "two");
+    frame(ui, 3);
+    check(heard(ui, 0) && heard(ui, 1) && heard(ui, 2) && !layered(ui), "plain imports win over its stems: " + ui.perform().padError());
+    ui.perform().stop();
+  }
+}
+
+// Faders and CLEAR belong to a song: another song has neither, the same one keeps both.
+void testFadersAndSongs(tp::HostCore& host, const fs::path& root) {
+  const fs::path home = root / "fadehome", shows = root / "fadeshow", from = root / "fadesongs";
+  std::error_code ec;
+  for (const fs::path& p : {home, shows, from}) fs::create_directories(p, ec);
+  writeAll(from / "tune.thunder", stemsong::project());
+  writeAll(from / "other.thunder", stemsong::project(stemsong::effects(1, 5, 3)));
+  const auto idle = [](const tp::ui::Ui& ui) {
+    const int i = ui.perform().set().clipAt(0, 0);
+    return ui.songProgress(i) < 0 && ui.stemProgress(i) < 0;
+  };
+  tp::session::Set set;
+  set.reset(2, 2);
+  std::string why;
+  tp::ui::Ui ui(host, set, shows.string());
+  ui.perform().anchorClock(48000, 120.0);
+  ui.setSongRenderer(std::make_unique<tp::SongRenderer>((home / "songs").string()));
+  frame(ui);
+  const auto import = [&](const char* file) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(1100));   // (a second import at once would be the same step)
+    ui.select(0, 0);
+    check(ui.importSelected((from / file).string(), &why), std::string("imports ") + file + " " + why);
+  };
+  const auto landed = [&] { return until(ui, [&] { return idle(ui) && !at(ui, 0, 0)->layers.empty(); }); };
+  const auto index = [&] { return ui.perform().set().clipAt(0, 0); };
+  const auto level = [&](int id) { return (double)ui.perform().stemFader(index(), id).level; };
+  import("tune.thunder");
+  check(landed(), "tune's stems");
+  ui.perform().setStemFader(index(), 1, {0.5, 0.0, 0.0});
+  ui.perform().setStemFader(index(), 2, {0.25, 0.0, 0.0});
+
+  import("other.thunder");
+  check(landed() && level(1) == 1.0 && level(5) == 1.0, "another song takes no fader by its group's number");
+  check(ui.undo() && until(ui, [&] { return idle(ui); }) && level(1) == 0.5 && level(2) == 0.25,
+        "UNDO gives tune its faders back");
+
+  import("tune.thunder");
+  import("tune.thunder");   // before the one above has landed
+  check(landed() && level(1) == 0.5 && level(2) == 0.25, "imported twice at once, the faders stay");
+
+  check(ui.setClipStems(index(), {}, &why), "CLEAR " + why);
+  import("tune.thunder");
+  check(until(ui, [&] { return idle(ui); }), "the same song again");
+  frame(ui, 5);
+  check(at(ui, 0, 0)->stemsOff && at(ui, 0, 0)->stemGroups.empty(), "it keeps CLEAR");
+  import("other.thunder");
+  check(landed() && !at(ui, 0, 0)->stemsOff && ids(at(ui, 0, 0)) == "135", "another song has its own stems");
 }
 
 }  // namespace
@@ -559,6 +679,8 @@ int main() {
 
   testSongsOwnStems(host, root);
   testOwnStemsAndUndo(host, root);
+  testPlainBeforeStems(host, root);
+  testFadersAndSongs(host, root);
 
   tp::ui::shutdown();
   fs::remove_all(root, ec);

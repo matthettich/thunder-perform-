@@ -230,7 +230,12 @@ bool Perform::loadEnginePads(const session::Set& set) {
   if (!padsStale_ || pads_ != &enginePads_ || !enginePads_.ready()) return false;
   padsStale_ = false;
   std::string why;
-  if (enginePads_.loadPads(set, mediaFolder_, &why)) padError_.clear();
+  const auto sounding = [this](int clip) {
+    for (int t = 0; t < session::kMaxTracks; t++)
+      if (playingClip(t) == clip || (trackQueued(t) && queuedClip(t) == clip)) return true;
+    return false;
+  };
+  if (enginePads_.loadPads(set, mediaFolder_, &why, sounding)) padError_.clear();
   else padError_ = why.empty() ? "a clip's audio did not load" : why;
   return true;
 }

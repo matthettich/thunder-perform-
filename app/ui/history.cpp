@@ -80,11 +80,18 @@ bool Ui::travel(std::deque<Step>& from, std::deque<Step>& to, const char* said) 
   const std::string label = from.back().label;
   ids.resize(next.clips.size(), 0);
   next.midi = current.midi;   // the controller's map is not undone
-  // The stem faders are live: they stay where they are for a clip that has stems on both sides.
+  // The stem faders are live: they stay where they are for a clip that has the same song's stems on both sides, for each
+  // group that both have (and REST). Another song's, or a group only one side has, is as the history has it.
+  const auto has = [](const session::Clip& clip, int id) {
+    bool found = id == 0;
+    for (const session::StemGroup& g : clip.stemGroups) found = found || g.id == id;
+    return found && !clip.stemGroups.empty();
+  };
   for (size_t i = 0; i < next.clips.size(); i++) {
     const int k = clipOf(ids[i]);
-    if (k < 0 || k >= (int)current.clips.size() || current.clips[(size_t)k].stemGroups.empty() || next.clips[i].stemGroups.empty()) continue;
-    for (int id = 0; id < session::kStemIds; id++) next.clips[i].faders[id] = current.clips[(size_t)k].faders[id];
+    if (k < 0 || k >= (int)current.clips.size() || current.clips[(size_t)k].song != next.clips[i].song) continue;
+    for (int id = 0; id < session::kStemIds; id++)
+      if (has(current.clips[(size_t)k], id) && has(next.clips[i], id)) next.clips[i].faders[id] = current.clips[(size_t)k].faders[id];
   }
 
   // What a track plays, waits for or has in the headphones is known by its index: that index keeps its clip.
