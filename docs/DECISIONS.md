@@ -1237,17 +1237,31 @@ the margins), on every platform; under 700 it is the Fold's cover. The desk does
   over the track heads (decision 68), and so does "no tempo found"; other news is in the SET panel's log.
 - **Folded title line:** UNDO and the tab that is not shown. REDO joins them, left of UNDO, only when there is something to
   redo, so UNDO never moves and nothing is lost.
+  On a phone the line drops the scene's name before the length and the beats.
 - **Three groups:** PLAY, TEMPO, FILE. FREE / SPEED / STRETCH are three buttons; a press on the lit one is no edit.
   QUANTIZE says AS SET. A desk has one row, and a second (WARP, TRIM, ZOOM) while its wave is open. WAVE opens it in the
-  faders' place; EDIT still does too. A window too low for the wave has the groups without it, as before.
+  faders' place; EDIT still does too. A window too low for the wave has the groups without it, as before; a desk under 480
+  high has no WAVE button, and TRIM and WARP stand in the row. Folded, the zoom cells say ZOOM.
+- **A second finger** presses the panel's buttons and opens its lists (MODE, QUANTIZE, SONG, REPLACE); a list is then
+  picked from with the first. GAIN and FILE BPM are drags and answer the first finger only.
 - **The wave.** A tap on or near an edge (22 points on touch, 18 with a mouse) picks it; two step buttons appear beside it,
-  and the arrow keys step it. They replace < IN, IN >, < OUT, OUT >. Two taps elsewhere replace ALL (the whole file, and
-  the whole of it in view). A drag near an edge moves that edge by how far it goes; anywhere else it scrolls, which
-  replaces the < > buttons, and no longer brings the nearer edge to the finger. A press that has not moved edits nothing.
-  An edge in the hand is let go of when the wave moves or goes, or the part is changed by something else.
+  and the arrow keys step it. They replace < IN, IN >, < OUT, OUT >. The buttons stay where a pick, a scroll or a zoom put
+  them, so that tapping one again and again works however far the edge goes; a tap within 0.6 s of a step neither unpicks
+  nor counts towards a double tap. Two taps elsewhere replace ALL (the whole file, and the whole of it in view), a step of
+  UNDO of its own. A drag near an edge moves that edge by how far it goes; anywhere else it scrolls, which replaces the
+  < > buttons, and no longer brings the nearer edge to the finger. A press that has not moved edits nothing. An edge out of
+  view has no tag and cannot be taken. An edge in the hand is let go of when the wave moves or goes, or the part is changed
+  by something else.
+- **Warp markers by touch** are taken within a quarter of a beat (14 points at most), and only where a beat is 44 points or
+  more; closer in, a drag scrolls and the wave says ZOOM IN TO MOVE A MARKER. The mouse is as before.
 - **STEMS:** the tabs do not move. Unfolded, the track, the clip and GROUPS stand over them (the mockup has GROUPS under
   them, which would have moved the tabs), and the cuts are side by side in the faders' last row. Folded, the strips are
   over the row of tabs, GROUPS and the two cuts under it.
+- **How high the stem faders are:** about 200 points at most; the rest is the grid's. A desk has 168, and 146 where it is
+  low. With CUE on, a phone keeps two scenes at least. On a desk and in a low window on its side the cuts stand in a
+  column right of the strips. In a low folded window they are one row over the tabs, and the strips are under them.
+- **What did not fit:** a 1280x800 desk showed eight scenes on STEMS before the crossfader and the panel stayed under
+  the faders; it has six now. Eight would leave faders of under 100 points.
 
 ## 70. A set that is heard plays on when the phone is left, and CUE and MIDI leave the mixer where it is
 

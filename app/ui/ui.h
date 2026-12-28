@@ -571,7 +571,9 @@ class Ui {
   void forgetStems();
   bool stemClipOn(int clip, int track) const;     // a stem clip that a pad of that track holds
   bool hasGroup(int clip, int id) const;
-  void stemsBand(float left, float top, float width, float tabsY, float bottom, float row, float buttons);
+  // `aside`: the cuts in a column right of the strips. `over`: folded and low, the cuts in a row over the tabs, the
+  // strips under them.
+  void stemsBand(float left, float top, float width, float tabsY, float bottom, float row, float buttons, bool aside, bool over);
   double stemPlace(int clip, session::MidiTarget target, int id) const;   // where its fader is, 0 .. 1
   void stemPut(int clip, session::MidiTarget target, int id, double place);
   // The group editor.
@@ -692,6 +694,8 @@ class Ui {
   void zoomStep(double by);                                          // ZOOM - and +
   bool waveShown() const { return phone_ ? editing_ : waveOpen_; }   // on a desk WAVE opens it as EDIT does
   bool waveOpen_ = false;
+  bool tightDesk_ = false;   // a desk under 480 high
+  int openCell_ = -1;        // the clip panel's list a second finger asked for
   // Buttons a finger beyond the first can press, as the last frame drew them.
   struct Spot {
     Box box;
@@ -710,6 +714,11 @@ class Ui {
     bool moved = false, grabbed = false;   // grabbed: an edge, which goes by how far the finger goes
   } press_;
   double tapAt_ = -1.0;   // the last tap away from the edges, for a double tap
+  double steppedAt_ = -10.0;   // the last step of an edge
+  // Where the step buttons were put (from the wave's left), and what for: the edge, the view, the wave's width.
+  int stepFor_ = 0;
+  float stepLeft_ = 0.0f, stepWave_ = 0.0f;
+  double stepViewFrom_ = 0.0, stepViewTo_ = 0.0;
   ImVec2 tapPos_{0.0f, 0.0f};
   int tapClip_ = -1;
   void crossRow(float left, float width, float sceneW, float y, float height);   // CURVE and the crossfader
@@ -744,6 +753,7 @@ class Ui {
   struct Bands {
     float end, mixY, mixRow, mixBtn, fadersEnd, stemsTop, xfadeY, xfadeH;
     bool faders;
+    bool cutsAside, cutsOver;   // STEMS: where its cuts are (stemsBand)
     float cut;   // a phone's CUE or MIDI lies from here down to the mixer: the grid stays above it; 0 none
   };
   void gridAndMixer(const ImVec2& origin, float width, const Bands& b);

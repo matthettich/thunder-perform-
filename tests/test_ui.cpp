@@ -902,9 +902,10 @@ tp::session::Set make(int tracks, int scenes) {
 
 ImVec2 mid(const Box& b) { return ImVec2((b.min.x + b.max.x) * 0.5f, (b.min.y + b.max.y) * 0.5f); }
 float high(const Box& b) { return b.valid ? b.max.y - b.min.y : 0.0f; }
+float border = 1.5f;   // in units: more where a point is several of them
 bool over(const Box& a, const Box& b) {   // more than the border two neighbours share
-  return a.valid && b.valid && std::min(a.max.x, b.max.x) - std::max(a.min.x, b.min.x) > 1.5f &&
-         std::min(a.max.y, b.max.y) - std::max(a.min.y, b.min.y) > 1.5f;
+  return a.valid && b.valid && std::min(a.max.x, b.max.x) - std::max(a.min.x, b.min.x) > border &&
+         std::min(a.max.y, b.max.y) - std::max(a.min.y, b.min.y) > border;
 }
 bool same(const Box& a, const Box& b) { return a.valid == b.valid && a.min.x == b.min.x && a.min.y == b.min.y && a.max.x == b.max.x && a.max.y == b.max.y; }
 
@@ -1647,7 +1648,7 @@ void step6(tp::HostCore& host, const std::filesystem::path& root) {
     // Two taps away from the edges show all of it; one does nothing.
     const Box wave = ui.waveBox();
     const ImVec2 middle(wave.min.x + (wave.max.x - wave.min.x) * 0.3f, wave.max.y - 4.0f);
-    frame(ui, 30);
+    frame(ui, 45);   // well after the last step
     tapAt(ui, middle);
     check(clip(ui).start == 480 && ui.pickedEdge() == 0, at + "one tap changes nothing");
     tapAt(ui, middle);
@@ -1713,6 +1714,190 @@ void step6(tp::HostCore& host, const std::filesystem::path& root) {
     }
   }
   in.DisplaySize = was;
+  fs::remove_all(dir);
+}
+
+// The review of decision 69, with a finger on the glass: it makes the window again with touch on, so it comes last.
+void step6Touch(tp::HostCore& host, const std::filesystem::path& root) {
+  namespace fs = std::filesystem;
+  const fs::path dir = root / "step6touch";
+  fs::remove_all(dir);
+  fs::create_directories(dir);
+  const std::string wav = (dir / "clicks.wav").string();
+  undo_tests::writeClicks(wav, 8, 100.0);
+  const auto window = [](float d, ImVec2 size) {
+    tp::ui::Display x;
+    x.d = d;
+    x.unitsArePixels = true;
+    x.platform = "linux";
+    x.touch = true;
+    tp::ui::init(x);
+    ImGuiIO& io = ImGui::GetIO();
+    io.DisplaySize = size;
+    io.Fonts->Build();
+    io.Fonts->SetTexID((ImTextureID)(intptr_t)1);
+    border = 1.5f * d;
+  };
+  const auto clip = [](Ui& ui) -> const tp::session::Clip& { return *ui.perform().set().clip(ui.perform().set().clipAt(0, 0)); };
+  const auto put = [](ImVec2 at) { ImGui::GetIO().AddMousePosEvent(at.x, at.y); };
+  const auto button = [](bool down) { ImGui::GetIO().AddMouseButtonEvent(0, down); };
+  const auto tapAt = [&](Ui& ui, ImVec2 at) {
+    put(at);
+    frame(ui);
+    button(true);
+    frame(ui);
+    button(false);
+    frame(ui, 2);
+  };
+  const auto drag = [&](Ui& ui, ImVec2 from, float by) {
+    put(from);
+    frame(ui);
+    button(true);
+    frame(ui);
+    put(ImVec2(from.x + by, from.y));
+    frame(ui, 2);
+    button(false);
+    frame(ui, 2);
+  };
+
+  for (const ImVec2 size : {ImVec2(1280, 800), ImVec2(843, 543), ImVec2(600, 900), ImVec2(475, 694)}) {
+    window(1.0f, size);
+    const std::string at = "step 6 by touch, " + std::to_string((int)size.x) + ": ";
+    Ui ui(host, make(8, 8));
+    std::string why;
+    ui.select(0, 0);
+    ui.importSelected(wav, &why);
+    undo_tests::heard(ui);
+    ui.setEditing(true);
+    frame(ui, 40);
+    const int64_t all = clip(ui).frames, beat = all / 8;
+    // A list opens for a second finger, as its button does for the first.
+    for (const int cell : {(int)Ui::kMode, (int)Ui::kQuantize}) {
+      ui.finger(2, Touch::Down, mid(ui.clipCell(cell)).x, mid(ui.clipCell(cell)).y);
+      ui.finger(2, Touch::Up, 0.0f, 0.0f);
+      frame(ui, 3);
+      check(ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel), at + "a second finger opens a list");
+      tapAt(ui, ImVec2(2.0f, 2.0f));
+      frame(ui, 30);
+    }
+    const Box wave = ui.waveBox();
+    const float wide = wave.max.x - wave.min.x;
+    const ImVec2 low(wave.min.x + wide * 0.3f, wave.max.y - 4.0f);
+
+    // The step buttons stay where they are while one edge is picked, and a tap among the steps unpicks nothing.
+    tapAt(ui, mid(ui.edgeBox(1)));
+    const Box earlier = ui.stepBox(0), later = ui.stepBox(1);
+    bool stayed = earlier.valid && later.valid;
+    for (int i = 0; i < 4; i++) {
+      tapAt(ui, mid(earlier));
+      frame(ui, 4);
+      stayed = stayed && same(earlier, ui.stepBox(0)) && same(later, ui.stepBox(1));
+    }
+    check(stayed && clip(ui).regionEnd() == all - 4 * beat, at + "four quick steps under one finger");
+    tapAt(ui, low);
+    tapAt(ui, low);
+    check(ui.pickedEdge() == 2 && clip(ui).regionEnd() == all - 4 * beat, at + "two taps that just missed are no double tap");
+    tapAt(ui, mid(ui.edgeBox(0)));
+    check(ui.pickedEdge() == 1 && !same(earlier, ui.stepBox(0)), at + "another pick moves them");
+
+    // ALL is a step of UNDO of its own, also right after a drag.
+    frame(ui, 45);
+    ui.setRegion(0, 0);
+    frame(ui, 80);
+    const int depth = ui.undoDepth();
+    drag(ui, ImVec2(ui.waveBox().max.x - 3.0f, mid(wave).y), -wide * 0.25f);
+    tapAt(ui, low);
+    tapAt(ui, low);
+    check(clip(ui).end == 0 && ui.undoDepth() == depth + 2, at + "a drag and ALL are two steps: " + std::to_string(ui.undoDepth() - depth));
+
+    // A warped clip with beats close together scrolls under a finger; zoomed in, its markers are taken.
+    ui.edit([&](tp::session::Set* set, std::string*) {
+      tp::session::Clip* c = set->clip(set->clipAt(0, 0));
+      c->warp.clear();
+      for (int i = 0; i <= 64; i++) {
+        tp::session::WarpMarker m;
+        m.frame = all * i / 64;
+        m.beat = i;
+        c->warp.push_back(m);
+      }
+      c->rewarp();
+      return true;
+    }, "warp");
+    frame(ui, 40);
+    const auto marks = [&] {
+      std::vector<int64_t> out;
+      for (const tp::session::WarpMarker& m : clip(ui).warp) out.push_back(m.frame);
+      return out;
+    };
+    const std::vector<int64_t> were = marks();
+    ui.zoomWave(2.0, (double)all * 0.5);
+    frame(ui, 2);
+    int scrolled = 0;
+    for (int i = 0; i < 12; i++) {
+      const float x0 = ui.waveX(0.0);
+      drag(ui, ImVec2(wave.min.x + wide * (0.3f + 0.03f * (float)i), mid(wave).y), i % 2 ? 60.0f : -60.0f);
+      scrolled += std::fabs(ui.waveX(0.0) - x0) > 20.0f;
+    }
+    check(scrolled == 12 && marks() == were, at + "twelve drags among close markers scroll: " + std::to_string(scrolled));
+    // An edge out of sight has no tag and is not dragged from the window's side.
+    check(!ui.edgeBox(0).valid && !ui.edgeBox(1).valid, at + "no tag for an edge out of view");
+    drag(ui, ImVec2(wave.max.x - 6.0f, wave.max.y - 6.0f), -100.0f);
+    check(clip(ui).start == 0 && clip(ui).end == 0, at + "and the corner edits nothing");
+    ui.zoomWave(0.001, 0.0);
+    frame(ui);
+    ui.zoomWave(16.0, (double)all * 0.5);
+    frame(ui, 2);
+    drag(ui, ImVec2(ui.waveX((double)were[32]), mid(wave).y), 30.0f);
+    check(marks() != were, at + "zoomed in, a marker is dragged");
+  }
+
+  // The Fold's screens, with what the system covers: the crossfader stays, nothing lies on anything, the faders are capped.
+  const auto stemmed = [] {
+    tp::session::Set set = make(8, 8);
+    tp::session::Clip& c = set.clips[(size_t)set.clipAt(0, 0)];
+    c.song = "x.json";
+    std::vector<tp::session::StemGroup> groups;
+    for (int i = 0; i < 8; i++) {
+      tp::session::StemGroup g;
+      g.id = i + 1;
+      g.name = "Percussion and noises";
+      g.tracks = 1u << i;
+      groups.push_back(g);
+    }
+    c.setStemGroups(groups);
+    return set;
+  };
+  struct Screen {
+    float d, w, h, least, scenes;
+  };
+  for (const Screen s : {Screen{2.625f, 1080, 2520, 165, 3}, Screen{2.625f, 2520, 1080, 30, 1}, Screen{2.625f, 2184, 1968, 165, 3},
+                         Screen{2.625f, 1968, 2184, 165, 3}, Screen{1, 1280, 800, 165, 6}, Screen{1, 1280, 600, 145, 2},
+                         Screen{1, 800, 380, 89, 1}, Screen{1, 694, 475, 40, 1}}) {
+    const ImVec2 size(s.w, s.h);
+    window(s.d, size);
+    const std::string at = "step 6 by touch, " + std::to_string((int)s.w) + "x" + std::to_string((int)s.h) + ": ";
+    Ui ui(host, stemmed());
+    ui.select(0, 0);
+    if (s.d > 1.0f) ui.setInsets(0, 100, 0, 60);
+    const ImVec2 to(s.w, s.h - (s.d > 1.0f ? 60.0f : 0.0f)), from(0.0f, s.d > 1.0f ? 100.0f : 0.0f);
+    frame(ui, 3);
+    const Box fade = ui.mixBox(0, Mix::Crossfader);
+    static const char* const kStates[4] = {"playing", "EDIT", "STEMS", "STEMS with CUE"};
+    for (int state = 0; state < 4; state++) {
+      ui.setEditing(state == 1);
+      ui.setCueing(state == 3);
+      ui.setMixPage(state >= 2 ? 4 : 0);
+      frame(ui, 3);
+      check(same(fade, ui.mixBox(0, Mix::Crossfader)) && clear(ui, 8, 8, to, from), at + "crossfader and no overlap, " + kStates[state]);
+      if (state == 2) {
+        const float fader = high(ui.mixBox(1, Mix::StemLevel)) / s.d;
+        check(fader >= s.least && fader <= 205.0f && (float)scenesShown(ui, 8) >= s.scenes,
+              at + "stem faders " + std::to_string((int)fader) + ", scenes " + std::to_string(scenesShown(ui, 8)));
+      }
+      if (state == 3) check(scenesShown(ui, 8) >= (s.w == 2520 ? 1 : 2), at + "CUE leaves pads to press");
+    }
+  }
+  border = 1.5f;
   fs::remove_all(dir);
 }
 
@@ -4124,6 +4309,7 @@ int main() {
   phone_tests::step6(host, std::filesystem::temp_directory_path() / "tp-ui-step6-test");
   away_tests::away(host, std::filesystem::temp_directory_path() / "tp-ui-away-test");
   away_tests::panels(host);
+  phone_tests::step6Touch(host, std::filesystem::temp_directory_path() / "tp-ui-step6-test");
 
   tp::ui::shutdown();
 

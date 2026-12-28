@@ -343,10 +343,10 @@ bool dragCell(const char* id, const char* label, const char* text, const ImVec2&
 }
 
 // A launch quantize to pick from a list. True when a person picked another one. A clip's list starts at SET (the set's own).
-bool quantizeCell(const char* id, const char* label, const ImVec2& at, const ImVec2& size, bool withInherit, session::Quantize* q) {
+bool quantizeCell(const char* id, const char* label, const ImVec2& at, const ImVec2& size, bool withInherit, session::Quantize* q, bool open = false) {
   bool changed = false;
   ImGui::PushID(id);
-  if (cellButton("##open", label, quantizeShort(*q), at, size)) ImGui::OpenPopup("##list");
+  if (cellButton("##open", label, quantizeShort(*q), at, size) || open) ImGui::OpenPopup("##list");
   if (ImGui::BeginPopup("##list")) {
     for (int i = withInherit ? -1 : 0; i <= (int)session::Quantize::Bar8; i++) {
       const session::Quantize one = (session::Quantize)i;
@@ -1216,6 +1216,8 @@ void Ui::zoomWave(double by, double around) {
 void Ui::stepEdge(int edge, int way) {
   const session::Clip* clip = perform_.set().clip(perform_.set().clipAt(selectedTrack_, selectedScene_));
   if (!clip || clip->audio.empty() || clip->frames <= 0 || (edge != 1 && edge != 2) || (way != -1 && way != 1)) return;
+  steppedAt_ = ImGui::GetTime();   // a finger is among the step buttons: see the wave's tap
+  tapAt_ = -1.0;
   const int64_t from = clip->start, to = clip->regionEnd();
   if (clip->warped()) {
     const auto beatsOn = [&](int64_t frame, double n) { return (int64_t)std::llround(clip->frameAt(clip->beatAt((double)frame) + n)); };
@@ -1240,6 +1242,7 @@ void Ui::stepEdge(int edge, int way) {
 void Ui::pickEdge(int edge) {
   pickedEdge_ = edge == 1 || edge == 2 ? edge : 0;
   pickedEdgeClip_ = perform_.set().clipAt(selectedTrack_, selectedScene_);
+  stepFor_ = 0;   // a new pick places the step buttons anew
 }
 
 // ZOOM - and +: about the place touched last, or the middle when that is out of sight.
@@ -1278,22 +1281,35 @@ void Ui::waveBand(float left, float top, float width, float height) {
   if (pickedEdgeClip_ != index) pickedEdge_ = 0;
   double span = viewTo_ - viewFrom_;
   auto xOf = [&](double frame) { return a.x + (float)((frame - viewFrom_) / span) * w; };
+  const auto inView = [&](int64_t frame) { return (double)frame >= viewFrom_ - 0.5 && (double)frame <= viewTo_ + 0.5; };
   auto frameOf = [&](float x) { return (int64_t)(viewFrom_ + (double)std::min(1.0f, std::max(0.0f, (x - a.x) / w)) * span); };
   const auto onBeat = [&](int64_t at) { return (int64_t)std::llround(clip->frameAt(std::round(clip->beatAt((double)at)))); };
   const float beatW = clip->warped() ? (float)(w * (double)clip->regionFrames() / span / std::max(1.0, clip->beats())) : 0.0f;
   waveBox_ = rectOf(a, b);
+  // A marker is taken only where beats are far enough apart to tell. A finger needs more room than a mouse, and must be
+  // able to scroll between two of them.
+  const bool markersTaken = gDisplay.touch ? beatW >= S(44) : beatW > S(10);
+  const float markReach = gDisplay.touch ? std::min(S(14), beatW * 0.25f) : S(14);
 
   // The two step buttons beside the picked edge. They are made before the wave, so a press on them is not one on it.
   bool stepHit[2] = {false, false};
   const float stepW = std::min(S(40), w * 0.2f), stepH = std::min(S(36), height - S(20));
   if (pickedEdge_ && stepH >= S(28)) {
-    const float edge = xOf((double)(pickedEdge_ == 1 ? clip->start : clip->regionEnd()));
     const float both = 2.0f * stepW + S(4), away = S(24);
-    // Inside the part that plays; on the other side where the window's edge is in the way.
-    float x = pickedEdge_ == 1 ? edge + away : edge - away - both;
-    if (x + both > b.x - S(2)) x = edge - away - both;
-    if (x < a.x + S(2)) x = edge + away;
-    x = std::max(a.x + S(2), std::min(x, b.x - S(2) - both));
+    // They are placed by a pick, a scroll or a zoom and then stay, under the finger, however far the edge is stepped.
+    if (stepFor_ != pickedEdge_ || stepViewFrom_ != viewFrom_ || stepViewTo_ != viewTo_ || stepWave_ != w) {
+      const float edge = xOf((double)(pickedEdge_ == 1 ? clip->start : clip->regionEnd()));
+      // Inside the part that plays; on the other side where the window's edge is in the way.
+      float x = pickedEdge_ == 1 ? edge + away : edge - away - both;
+      if (x + both > b.x - S(2)) x = edge - away - both;
+      if (x < a.x + S(2)) x = edge + away;
+      stepLeft_ = std::max(a.x + S(2), std::min(x, b.x - S(2) - both)) - a.x;
+      stepFor_ = pickedEdge_;
+      stepViewFrom_ = viewFrom_;
+      stepViewTo_ = viewTo_;
+      stepWave_ = w;
+    }
+    const float x = a.x + stepLeft_;
     for (int i = 0; i < 2; i++) {
       const ImVec2 at(x + (float)i * (stepW + S(4)), a.y + S(2));
       ImGui::SetCursorScreenPos(at);
@@ -1307,16 +1323,20 @@ void Ui::waveBand(float left, float top, float width, float height) {
   // IN and OUT, at the foot of their edges; each takes a press on a place a finger can hit.
   // (under the step buttons; a tap anywhere near an edge picks it too)
   const float tagW = S(28), tagH = S(18), hitH = std::max(tagH, std::min(S(34), height - S(38)));
+  // One that is out of sight has no tag, and leaves the other its whole place.
   const auto tagsAt = [&](int64_t from, int64_t to, float out[2]) {
-    out[0] = std::max(a.x, std::min(xOf((double)from), b.x - 2.0f * tagW - S(2)));
+    out[0] = !inView(from) ? a.x - tagW - S(2) : std::max(a.x, std::min(xOf((double)from), b.x - (inView(to) ? 2.0f * tagW + S(2) : tagW)));
     out[1] = std::min(b.x - tagW, std::max(xOf((double)to) - tagW, out[0] + tagW + S(2)));
   };
+  const bool seen[2] = {inView(clip->start), inView(clip->regionEnd())};
   float tagX[2];
   tagsAt(clip->start, clip->regionEnd(), tagX);
   for (int i = 0; i < 2; i++) {
+    edgeBox_[i] = Box();
+    if (!seen[i]) continue;
     const float grow = S(6);
     float x0 = tagX[i] - grow, x1 = tagX[i] + tagW + grow;
-    if (tagX[1] - (tagX[0] + tagW) < 2.0f * grow) {
+    if (seen[0] && seen[1] && tagX[1] - (tagX[0] + tagW) < 2.0f * grow) {
       const float between = (tagX[0] + tagW + tagX[1]) * 0.5f;
       if (i == 0) x1 = between;
       else x0 = between;
@@ -1338,17 +1358,19 @@ void Ui::waveBand(float left, float top, float width, float height) {
     press_.end = dragEnd_ = clip->regionEnd();
     focus_ = (double)at;
     dragFrom_ = (double)at;
-    dragEdge_ = std::llabs(at - dragStart_) <= std::llabs(at - dragEnd_) ? 1 : 2;
     const float reachEdge = S(gDisplay.touch ? 22 : 18);
-    const float edge = std::fabs(m.x - xOf((double)(dragEdge_ == 1 ? dragStart_ : dragEnd_)));
+    const float toStart = inView(dragStart_) ? std::fabs(m.x - xOf((double)dragStart_)) : FLT_MAX;
+    const float toEnd = inView(dragEnd_) ? std::fabs(m.x - xOf((double)dragEnd_)) : FLT_MAX;
+    dragEdge_ = toStart <= toEnd ? 1 : 2;
+    const float edge = std::min(toStart, toEnd);
     const int tag = edgeBox_[0].contains(m) ? 1 : edgeBox_[1].contains(m) ? 2 : 0;
     press_.edge = tag ? tag : edge <= reachEdge ? dragEdge_ : 0;
     // Close in, or among markers, only what is under the finger is taken; anywhere else it moves the view.
     float reach = edge;
-    if (!tag && clip->warped() && beatW > S(10)) {
+    if (!tag && clip->warped() && markersTaken) {
       for (size_t i = 0; i < clip->warp.size(); i++) {
         const float d = std::fabs(m.x - xOf((double)clip->warp[i].frame));
-        if (d < std::min(reach, S(14)) && d + S(1) < edge) {
+        if (d < std::min(reach, markReach) && d + S(1) < edge) {
           reach = d;
           dragEdge_ = 3;
           press_.edge = 0;
@@ -1408,12 +1430,22 @@ void Ui::waveBand(float left, float top, float width, float height) {
       if (press_.edge) {
         pickEdge(press_.edge);
         tapAt_ = -1.0;
+      } else if (ImGui::GetTime() - steppedAt_ < 0.6) {
+        // A tap that just missed a step button, or came with the next step: it neither unpicks nor counts.
+        tapAt_ = -1.0;
       } else if (tapAt_ >= 0.0 && tapClip_ == index && ImGui::GetTime() - tapAt_ <= (double)io.MouseDoubleClickTime && std::hypot(press_.at.x - tapPos_.x, press_.at.y - tapPos_.y) <= S(16)) {
         tapAt_ = -1.0;
         pickedEdge_ = 0;
         viewFrom_ = 0.0;
         viewTo_ = frames;
-        if (clip->start != 0 || clip->end != 0) setRegion(0, 0);
+        if (clip->start != 0 || clip->end != 0) {
+          // Its own step of UNDO, not one with the drag or the steps before it.
+          edit([&](session::Set* set, std::string*) {
+            session::Clip* c = set->clip(index);
+            if (c) c->setRegion(0, 0);
+            return c != nullptr;
+          }, "whole file");
+        }
       } else {
         pickedEdge_ = 0;
         tapAt_ = ImGui::GetTime();
@@ -1464,7 +1496,7 @@ void Ui::waveBand(float left, float top, float width, float height) {
       if (x < a.x - S(4) || x > b.x + S(4)) continue;
       const bool bar = std::fmod(std::fabs(std::round(clip->warp[i].beat - clip->beatAt((double)clip->start))), 4.0) == 0.0;
       dl->AddLine(ImVec2(x, a.y), ImVec2(x, held || beatW > S(10) ? b.y : a.y + (bar ? S(12) : S(6))), held ? kPink : kGreen, held ? S(2) : S(1));
-      if (beatW > S(10)) dl->AddTriangleFilled(ImVec2(x - S(4), a.y), ImVec2(x + S(4), a.y), ImVec2(x, a.y + S(7)), held ? kPink : kGreen);
+      if (markersTaken) dl->AddTriangleFilled(ImVec2(x - S(4), a.y), ImVec2(x + S(4), a.y), ImVec2(x, a.y + S(7)), held ? kPink : kGreen);
     }
   } else if (beat > 0.0 && (double)(x1 - x0) / ((double)(to - from) / beat) > (double)S(3)) {
     int n = 0;
@@ -1488,6 +1520,15 @@ void Ui::waveBand(float left, float top, float width, float height) {
   } else {
     dl->AddText(gFont, smallSize, ImVec2(a.x + S(10), mid), kMuted, "reading the file...");
   }
+  if (clip->warped() && beatW > S(3) && !markersTaken && gDisplay.touch && !pickedEdge_) {
+    const char* const say = "ZOOM IN TO MOVE A MARKER";
+    const float sayW = gFont->CalcTextSizeA(smallSize, FLT_MAX, 0.0f, say).x;
+    if (sayW + S(16) <= w && b.y - a.y >= S(48)) {
+      const ImVec2 at(a.x + (w - sayW) * 0.5f, a.y + S(10));
+      dl->AddRectFilled(ImVec2(at.x - S(4), at.y - S(1)), ImVec2(at.x + sayW + S(4), at.y + smallSize + S(1)), kPanel);
+      dl->AddText(gFont, smallSize, at, kInk, say);
+    }
+  }
   dl->AddRectFilled(ImVec2(x0 - S(1), a.y), ImVec2(x0 + S(2), b.y), kPink);
   dl->AddRectFilled(ImVec2(x1 - S(2), a.y), ImVec2(x1 + S(1), b.y), kPink);
   if (perform_.playingClip(selectedTrack_) == index) {
@@ -1498,6 +1539,7 @@ void Ui::waveBand(float left, float top, float width, float height) {
   }
   tagsAt(from, to, tagX);
   for (int i = 0; i < 2; i++) {
+    if (!inView(i ? to : from)) continue;
     const bool picked = pickedEdge_ == i + 1;
     const ImVec2 p(tagX[i], b.y - tagH), q(p.x + tagW, b.y);
     dl->AddRectFilled(p, q, picked ? kInk : kPink);
@@ -2163,6 +2205,7 @@ void Ui::frame() {
   float panelY = 0.0f, panelH = 0.0f, waveH = 0.0f, titleH = 0.0f, cellH = 0.0f;
   bool showPanel = false, clipLike = false;
   const bool tight = room.y < S(480);
+  tightDesk_ = tight && desk;
   const float gap = S(4);
   const float newsH = S(20);
   const float cellRowH = low ? S(38) : S(44);
@@ -2240,15 +2283,34 @@ void Ui::frame() {
     b.end = b.faders ? b.mixY : showPanel && anchored ? panelY : b.xfadeY;
     b.stemsTop = b.mixY;
     if (mixPage_ == 4 && !waveShown() && b.faders) {
-      // The STEMS page's faders stand up: it takes scenes from the grid. A phone's keeps three while the window has them to spare.
-      const float three = gridTop + gridRoom(std::min(3, perform_.set().sceneCount())), one = gridTop + gridRoom(1);
-      const bool big = !cueing_ && !mapping && !asking;
-      float top = b.fadersEnd - S(280);
-      if (big) top = phone_ ? three : std::max(three, b.xfadeY - S(290));
-      // The strips stand above the tabs (folded) or the cuts' row: the grid gives up more, down to one scene, for them to be
-      // high enough to set.
-      const float foot = folded_ ? b.mixY : b.fadersEnd - b.mixBtn;
-      b.stemsTop = b.end = std::min(b.mixY, std::max(one, std::min(top, foot - S(130))));
+      // The STEMS page's faders stand up: it takes scenes from the grid, for strips of about 200 and no more, and what is
+      // over goes back to the grid. A phone's keeps three scenes while the window has them to spare.
+      const int scenes = perform_.set().sceneCount();
+      const float one = gridTop + gridRoom(1), two = gridTop + gridRoom(std::min(2, scenes)), three = gridTop + gridRoom(std::min(3, scenes));
+      // The cuts stand beside the strips on a desk and in a low window on its side; in a low folded one they are one row
+      // over the tabs and the strips are under them.
+      b.cutsAside = !folded_ && (!phone_ || compact_ || tight);
+      b.cutsOver = folded_ && (compact_ || room.y < S(520));
+      const float foot = folded_ ? b.mixY : b.cutsAside ? b.fadersEnd : b.fadersEnd - b.mixBtn - gap;
+      const float number = tiny() + S(2), name = S(34) + S(2);
+      // Where the strips begin for faders that high.
+      const auto topFor = [&](float fader) { return foot - fader - name - number - (folded_ ? S(compact_ ? 30 : 36) + S(4) : 0.0f); };
+      float top;
+      if (b.cutsOver) {
+        top = std::max(one, b.mixY - gap - b.mixBtn - gap);
+      } else if (!phone_) {
+        // A desk: faders of 168 where two scenes are left, and never under 146 (a low one has the one-line names then).
+        top = std::max(two, topFor(S(168)));
+        top = std::max(one, std::min(top, foot - S(24 + 2) - number - S(146)));
+      } else {
+        const bool big = !cueing_ && !mapping && !asking;
+        top = std::max(three, topFor(S(200)));
+        top = std::min(top, (folded_ ? b.mixY : b.fadersEnd - b.mixBtn) - S(130));
+        // With CUE on the pads are what is pressed: two scenes at least, three while the faders have some height.
+        if (!big && cueing_) top = std::max(two, std::min(std::max(three, topFor(S(200))), foot - S(96)));
+        top = std::max(one, top);
+      }
+      b.stemsTop = b.end = std::min(b.mixY, top);
     }
     if (over) {
       panelH = overH;
@@ -2308,7 +2370,8 @@ void Ui::frame() {
     dl->AddRectFilled(ImVec2(0.0f, panelY), ImVec2(io.DisplaySize.x, panelY + titleH), kPanel2);
     dl->AddLine(ImVec2(0.0f, panelY + titleH), ImVec2(io.DisplaySize.x, panelY + titleH), kInk, S(1));
     const float tabW = S(58);
-    std::string title;
+    std::string title, shortTitle;   // shortTitle: the track alone, for where the line is short
+    size_t sceneAt = 0;
     bool missing = false;
     const bool aboutSet = asking || (!mapping && !cueing_ && setPanel_);
     const bool mark = aboutSet && checkUnsaved(true), tabs = asking || (!mapping && !cueing_);
@@ -2333,8 +2396,10 @@ void Ui::frame() {
     }
     else if (!picked) title = "CLIP";
     else {
-      title = set.tracks[(size_t)selectedTrack_].name + " / " + set.scenes[(size_t)selectedScene_].name + "  ·  " +
-              (clip ? clip->name : sel.kind == session::CellKind::Stop ? "stop" : "empty");
+      shortTitle = set.tracks[(size_t)selectedTrack_].name;
+      title = shortTitle + " / " + set.scenes[(size_t)selectedScene_].name;
+      sceneAt = title.size();
+      title += "  ·  " + std::string(clip ? clip->name : sel.kind == session::CellKind::Stop ? "stop" : "empty");
       if (clip) {
         // The stored file's state, re-checked only when the selected clip (or its stored path) changes, never per frame.
         const std::string resolved = clip->audio.empty() ? std::string() : session::resolveSetPath(setFolder_, clip->audio);
@@ -2358,7 +2423,15 @@ void Ui::frame() {
     }
     const float titleSize = tiny() * 1.12f;
     const float markW = mark ? gBold->CalcTextSizeA(tiny(), FLT_MAX, 0.0f, "UNSAVED").x + S(10) : 0.0f;
-    title = fit(title, gBold, titleSize, width - (tabs ? (float)shownTabs * tabW : 0.0f) - S(28) - (mark ? markW + S(6) : 0.0f));
+    const float titleRoom = width - (tabs ? (float)shownTabs * tabW : 0.0f) - S(28) - (mark ? markW + S(6) : 0.0f);
+    // The scene's name goes before the length and the beats do.
+    if (sceneAt && gBold->CalcTextSizeA(titleSize, FLT_MAX, 0.0f, title.c_str()).x > titleRoom) {
+      title = shortTitle + title.substr(sceneAt);
+      // Then the room around the dots.
+      for (size_t dot; gBold->CalcTextSizeA(titleSize, FLT_MAX, 0.0f, title.c_str()).x > titleRoom && (dot = title.find("  ·  ")) != std::string::npos;)
+        title.replace(dot, sizeof("  ·  ") - 1, " · ");
+    }
+    title = fit(title, gBold, titleSize, titleRoom);
     const float titleW = gBold->CalcTextSizeA(titleSize, FLT_MAX, 0.0f, title.c_str()).x + S(16);
     const ImU32 chip = missing ? kPink : !aboutSet && (mapping || cueing_) ? kGreen : kInk;
     dl->AddRectFilled(ImVec2(origin.x, panelY + S(3)), ImVec2(origin.x + titleW, panelY + titleH - S(3)), chip);
@@ -3228,7 +3301,7 @@ void Ui::gridAndMixer(const ImVec2& origin, float width, const Bands& bands) {
     for (int i = 0; i < 4; i++) pageTab(i, ImVec2(origin.x, tabY[i]), ImVec2(sceneW, i == 2 ? mixBtnH : mixRowH));
   }
   if (mixPage_ == 4) {
-    stemsBand(origin.x, bands.stemsTop, width, mixY, bands.fadersEnd, mixRowH, mixBtnH);
+    stemsBand(origin.x, bands.stemsTop, width, mixY, bands.fadersEnd, mixRowH, mixBtnH, bands.cutsAside, bands.cutsOver);
     return;
   }
 
@@ -3395,7 +3468,7 @@ void Ui::gridAndMixer(const ImVec2& origin, float width, const Bands& bands) {
 // Unfolded and on a desk: the tabs stay where the mixer has them, at the left, with whose stems these are and GROUPS over
 // them; the strips stand beside, and the picked strip's cuts are under them, in the faders' last row. Folded: the strips are
 // over the row of tabs, and GROUPS and the cuts under it. `tabsY` is where the faders start on every page, `bottom` their end.
-void Ui::stemsBand(float left, float top, float width, float tabsY, float bottom, float row, float buttons) {
+void Ui::stemsBand(float left, float top, float width, float tabsY, float bottom, float row, float buttons, bool aside, bool over) {
   ImDrawList* dl = ImGui::GetWindowDrawList();
   const session::Set& set = perform_.set();
   const float gap = S(4), small = tiny();
@@ -3412,7 +3485,7 @@ void Ui::stemsBand(float left, float top, float width, float tabsY, float bottom
 
   const float under = tabsY + S(compact_ ? 30 : 36) + gap;   // folded: below the tabs
   const float x0 = column ? gridX_ : left, across = left + width - x0;
-  const float cutRowY = column ? bottom - buttons : under;
+  const float cutRowY = over ? tabsY - gap - buttons : column ? bottom - buttons : under;
   const bool head = !column && tabsY - top >= S(130);
 
   const int track = selectedTrack_ >= 0 && selectedTrack_ < set.trackCount() ? selectedTrack_ : 0;
@@ -3439,7 +3512,12 @@ void Ui::stemsBand(float left, float top, float width, float tabsY, float bottom
   }
   const float titleSize = small * 1.12f;
   const std::string& trackName = set.tracks[(size_t)track].name;
-  float areaTop = top, cutsX = x0;
+  float areaTop = over ? under : top, cutsX = x0;
+  // The strips are the groups and REST. Cuts that stand aside have what the strips leave, within reason.
+  const int count = hasStems ? (int)clip->stemGroups.size() + 1 : 0;
+  const float between = S(2);
+  const float sideW = aside && hasStems ? std::min(S(280), std::max(S(160), across - (float)count * S(94))) : 0.0f;
+  const float stripsW = across - (sideW > 0.0f ? sideW + gap : 0.0f);
   const auto groupsButton = [&](const ImVec2& at, const ImVec2& size) {
     if (cellButton("##groups", nullptr, "GROUPS", at, size)) openGroups(index);
     groupsBox_ = rectOf(ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
@@ -3453,6 +3531,8 @@ void Ui::stemsBand(float left, float top, float width, float tabsY, float bottom
       if (h >= S(32)) {
         groupsButton(ImVec2(left, columnEnd - h), ImVec2(sceneW_, h));
         columnEnd -= h + gap;
+      } else if (aside) {   // no room over the tabs: at the top of the cuts' column
+        groupsButton(ImVec2(x0 + across - sideW, top), ImVec2(sideW, S(32)));
       } else {   // no room over the tabs: at the start of the cuts' row
         groupsButton(ImVec2(x0, cutRowY), ImVec2(S(74), buttons));
         cutsX += S(74) + gap;
@@ -3478,13 +3558,13 @@ void Ui::stemsBand(float left, float top, float width, float tabsY, float bottom
     dl->AddText(gBold, titleSize, ImVec2(x0 + S(2), top + (headH - titleSize) * 0.5f), *status ? kPink : kInk, fit(title, gBold, titleSize, across - S(4)).c_str());
     areaTop += headH + gap;
   }
-  // Folded: GROUPS at the left under the tabs, as high as the two rows of cuts beside it.
+  // Folded: GROUPS at the left of the cuts, as high as they are.
   if (!column && hasStems) {
-    groupsButton(ImVec2(left, under), ImVec2(sceneW_, bottom - under));
+    groupsButton(ImVec2(left, cutRowY), ImVec2(sceneW_, over ? buttons : bottom - under));
     cutsX += sceneW_ + gap;
   }
 
-  const float areaBottom = (column ? (hasStems ? cutRowY : bottom) : tabsY) - gap;
+  const float areaBottom = over || aside ? bottom : (column ? (hasStems ? cutRowY : bottom) : tabsY) - gap;
   if (!hasStems) {
     const char* const say = clip ? "THIS SONG HAS NO STEMS YET" : "PICK A SONG CLIP ON A TRACK";
     const float mid = (areaTop + areaBottom) * 0.5f;
@@ -3517,11 +3597,10 @@ void Ui::stemsBand(float left, float top, float width, float tabsY, float bottom
   strips.push_back({0, "REST"});
   if (!hasGroup(index, stemPick_)) stemPick_ = strips.front().first;
   const int n = (int)strips.size();
-  const float between = S(2);
-  const float colW = std::min(S(92), (across - (float)(n - 1) * between) / (float)n);
+  const float colW = std::min(S(92), (stripsW - (float)(n - 1) * between) / (float)n);
   const float nameSize = small * 0.86f;
   // Very low (a folded window on its side): one line of name and no numbers, so that the faders keep some height.
-  const bool flat = areaBottom - areaTop < S(64);
+  const bool flat = areaBottom - areaTop < S(over ? 84 : 64);
   const float nameH = flat ? S(20) : lowBand ? S(24) : S(34), valueH = flat ? 0.0f : small + S(2);
   const float faderTop = areaTop + nameH + S(2), faderH = std::max(S(16), areaBottom - faderTop - valueH);
   for (int i = 0; i < n; i++) {
@@ -3535,6 +3614,12 @@ void Ui::stemsBand(float left, float top, float width, float tabsY, float bottom
     dl->AddRectFilled(ImVec2(x, areaTop), ImVec2(x + colW, areaTop + nameH), fade(picked ? kInk : kPanel2));
     std::string lines[2];
     twoLines(strips[(size_t)i].second, nameSize, colW - S(4), lines);
+    // Two words or more break between words only: a first word too long for its line is cut, the rest goes under it.
+    const std::string& whole = strips[(size_t)i].second;
+    if (const size_t space = whole.find(' '); space != std::string::npos && gBold->CalcTextSizeA(nameSize, FLT_MAX, 0.0f, whole.substr(0, space).c_str()).x > colW - S(4)) {
+      lines[0] = fit(whole.substr(0, space), gBold, nameSize, colW - S(4));
+      lines[1] = fit(whole.substr(space + 1), gBold, nameSize, colW - S(4));
+    }
     if (flat && !lines[1].empty()) lines[0] = fit(strips[(size_t)i].second, gBold, nameSize, colW - S(4)), lines[1].clear();
     const float block = lines[1].empty() ? nameSize : 2.0f * nameSize + S(1);
     for (int k = 0; k < 2; k++) {
@@ -3579,14 +3664,17 @@ void Ui::stemsBand(float left, float top, float width, float tabsY, float bottom
     ImGui::PopID();
   }
 
-  // The picked strip's cuts: side by side under the strips, or folded one over the other.
-  const float cutW = column ? (left + width - cutsX - gap) * 0.5f : left + width - cutsX;
+  // The picked strip's cuts: side by side under the strips (or, low and folded, over the tabs), folded one over the
+  // other, or one over the other in a column beside the strips.
+  const bool oneRow = column ? !aside : over;
+  const float cutW = aside ? sideW : oneRow ? (left + width - cutsX - gap) * 0.5f : left + width - cutsX;
+  const float sideH = std::min(S(36), (bottom - top - gap) * 0.5f);
   for (int k = 0; k < 2; k++) {
     const bool high = k == 1;
     const session::MidiTarget target = high ? session::MidiTarget::StemHighCut : session::MidiTarget::StemLowCut;
-    const float x = column ? cutsX + (float)k * (cutW + gap) : cutsX;
-    const float y = column ? cutRowY : under + (float)k * (row + gap);
-    const float h = column || high ? buttons : row;
+    const float x = aside ? x0 + across - sideW : oneRow ? cutsX + (float)k * (cutW + gap) : cutsX;
+    const float y = aside ? bottom - (float)(2 - k) * sideH - (float)(1 - k) * gap : oneRow ? cutRowY : under + (float)k * (row + gap);
+    const float h = aside ? sideH : oneRow || high ? buttons : row;
     ImGui::PushID(31000 + k);
     int v = (int)std::lround(stemPlace(index, target, stemPick_) * 1000.0);
     slot(ImVec2(x, y), ImVec2(cutW, h));
@@ -3829,14 +3917,18 @@ void Ui::clipPanel(const ImVec2& at, float width, float h, bool wave) {
   const bool song = target && target->fromSong();
   const float gap = S(4);
   char text[32];
+  // A list a second finger asked for is opened here, where its id is (finger() is outside the frame).
+  const int opening = std::exchange(openCell_, -1);
+  const auto opensFor = [this](int which, const Box& box) { spot(box, [this, which] { openCell_ = which; }); };
 
   const auto cell = [&](int which, const ImVec2& p, const ImVec2& size) {
     const auto box = [&] { return rectOf(ImGui::GetItemRectMin(), ImGui::GetItemRectMax()); };
     // A button, which a second finger presses too.
     const auto button = [&](const char* id, const char* label, const char* value, bool enabled, const std::function<void()>& act,
-                            bool on = false, ImU32 onFill = kInk, ImU32 onInk = kInverse) {
+                            bool on = false, ImU32 onFill = 0, ImU32 onInk = 0) {   // 0: the usual ink on, and white type
+      // (not as default values: MSVC refuses them in this lambda, C2648 and C2587)
       ImGui::BeginDisabled(!enabled);
-      const bool hit = cellButton(id, label, value, p, size, on, onFill, onInk);
+      const bool hit = cellButton(id, label, value, p, size, on, onFill ? onFill : kInk, onInk ? onInk : kInverse);
       clipCell_[which] = box();
       ImGui::EndDisabled();
       if (enabled) spot(clipCell_[which], act);
@@ -3846,8 +3938,9 @@ void Ui::clipPanel(const ImVec2& at, float width, float h, bool wave) {
     switch (which) {
       case kMode:
         ImGui::BeginDisabled(!target);
-        if (cellButton("##mode", "MODE", modeShort(shown.mode), p, size)) ImGui::OpenPopup("##modes");
+        if (cellButton("##mode", "MODE", modeShort(shown.mode), p, size) || (opening == which && target)) ImGui::OpenPopup("##modes");
         clipCell_[which] = box();
+        if (target) opensFor(which, clipCell_[which]);
         tip("what a press does");
         if (ImGui::BeginPopup("##modes")) {
           for (int i = 0; i <= (int)session::LaunchMode::Repeat; i++) {
@@ -3861,9 +3954,10 @@ void Ui::clipPanel(const ImVec2& at, float width, float h, bool wave) {
       case kQuantize: {
         ImGui::BeginDisabled(!target);
         session::Quantize q = shown.quantize;
-        const bool picks = quantizeCell("##clipq", narrow ? "QUANT" : "QUANTIZE", p, size, true, &q);
+        const bool picks = quantizeCell("##clipq", narrow ? "QUANT" : "QUANTIZE", p, size, true, &q, opening == which && target);
         ImGui::EndDisabled();
         clipCell_[which] = rectOf(p, ImVec2(p.x + size.x, p.y + size.y));
+        if (target) opensFor(which, clipCell_[which]);
         if (picks) change([q](session::Clip* c) { c->quantize = q; });
         break;
       }
@@ -3936,8 +4030,9 @@ void Ui::clipPanel(const ImVec2& at, float width, float h, bool wave) {
           if (done >= 0.0) std::snprintf(text, sizeof text, "%d%%", (int)(done * 100.0));
           else if (notes) std::snprintf(text, sizeof text, notes == 1 ? "1 NOTE" : "%d NOTES", (int)notes);
           else std::snprintf(text, sizeof text, "%s", target->songKey.empty() ? "NONE" : "WHOLE");
-          if (cellButton("##song", "SONG", text, p, size, notes > 0 && done < 0.0, kPink, kInk)) ImGui::OpenPopup("##songnotes");
+          if (cellButton("##song", "SONG", text, p, size, notes > 0 && done < 0.0, kPink, kInk) || opening == which) ImGui::OpenPopup("##songnotes");
           songBox_ = clipCell_[which] = box();
+          opensFor(which, songBox_);
           tip("the Thunder Plus song this clip is, and what is missing from it here");
           ImGui::SetNextWindowSizeConstraints(ImVec2(0.0f, 0.0f), ImVec2(FLT_MAX, ImGui::GetIO().DisplaySize.y * 0.6f));
           if (ImGui::BeginPopup("##songnotes")) {
@@ -3969,12 +4064,14 @@ void Ui::clipPanel(const ImVec2& at, float width, float h, bool wave) {
         const bool enabled = picked && sel.kind != session::CellKind::Stop;
         const bool has = target && (!target->audio.empty() || song);
         ImGui::BeginDisabled(!enabled);
-        if (cellButton("##import", nullptr, has ? "REPLACE" : "IMPORT", p, size, picked && !target && sel.kind == session::CellKind::Empty)) {
+        const bool hit = cellButton("##import", nullptr, has ? "REPLACE" : "IMPORT", p, size, picked && !target && sel.kind == session::CellKind::Empty);
+        if (hit || (opening == which && enabled)) {
           std::string why;
           if (chooser_) browseImport(&why);   // a refusal lands in error_, which is shown; a cancel says nothing
           else ImGui::OpenPopup("##path");
         }
         clipCell_[which] = box();
+        if (enabled) opensFor(which, clipCell_[which]);
         tip("a sound file, or a Thunder Plus song, for this pad");
         ImGui::EndDisabled();
         if (ImGui::BeginPopup("##path")) {   // no dialog in this build: the path is typed
@@ -4005,7 +4102,8 @@ void Ui::clipPanel(const ImVec2& at, float width, float h, bool wave) {
       case kZoomOut:
       case kZoomIn: {
         const int i = which - kZoomOut;
-        button(i ? "##zoomin" : "##zoomout", nullptr, i ? "+" : "-", wave && file, [this, i] { zoomStep(i ? 2.0 : 0.5); });
+        // Folded they stand in the FILE row with no name beside them, so each says what it does.
+        button(i ? "##zoomin" : "##zoomout", folded_ ? "ZOOM" : nullptr, i ? "+" : "-", wave && file, [this, i] { zoomStep(i ? 2.0 : 0.5); });
         zoomBox_[i] = clipCell_[which];
         tip("how much of the file the wave shows");
         break;
@@ -4023,7 +4121,11 @@ void Ui::clipPanel(const ImVec2& at, float width, float h, bool wave) {
   static const float kFlatW[kClipCells] = {84, 84, 74, 64, 74, 84, 84, 84, 98, 50, 50, 60, 69, 0, 84, 62, 92, 90, 91};
   const bool desk = !phone_;
   std::vector<std::vector<Group>> rows;
-  if (desk) {
+  if (desk && tightDesk_) {   // no room for a wave: WAVE would open nothing, and TRIM and WARP need none
+    rows.push_back({{"PLAY", {kMode, kQuantize, kLegato, kLoop, kGain}},
+                    {"TEMPO", {kFree, kSpeed, kStretch, kFileBpm, kHalf, kDouble, kFind}},
+                    {"FILE", {kImport, kClear, kTrim, kWarp}}});
+  } else if (desk) {
     rows.push_back({{"PLAY", {kMode, kQuantize, kLegato, kLoop, kGain}},
                     {"TEMPO", {kFree, kSpeed, kStretch, kFileBpm, kHalf, kDouble, kFind}},
                     {"FILE", {kWave, kImport, kClear}}});
@@ -4050,7 +4152,7 @@ void Ui::clipPanel(const ImVec2& at, float width, float h, bool wave) {
       for (int c : g.cells) weights += folded_ ? 1.0f : desk ? kDeskW[c] : kFlatW[c], count++;
     // A desk's second row keeps its cells the size of the first's.
     float unit = (width - (float)rows[r].size() * labelW - (float)(count - 1) * gap) / weights;
-    if (desk) unit = std::min(unit, (width - 3.0f * labelW - 14.0f * gap) / 1036.0f);
+    if (desk && !tightDesk_) unit = std::min(unit, (width - 3.0f * labelW - 14.0f * gap) / 1036.0f);
     for (const Group& g : rows[r]) {
       ImGui::GetWindowDrawList()->AddText(gFont, small, ImVec2(x, y + (h - small) * 0.5f), kMuted, g.name);
       x += labelW;
@@ -4068,6 +4170,7 @@ void Ui::clipPanel(const ImVec2& at, float width, float h, bool wave) {
   const char* const hint = !picked   ? "Press a pad to play it. EDIT, or the right mouse button, picks one without playing it."
                            : !target ? "IMPORT puts a sound on this pad."
                            : target->audio.empty() ? "This pad has a name and no sound yet: IMPORT a file into it."
+                                                   : tightDesk_   ? "Double-click a fader to reset it."
                                                    : "WAVE shows the wave. Double-click a fader to reset it.";
   ImGui::GetWindowDrawList()->AddText(gFont, tiny() * 1.05f, ImVec2(at.x, at.y + (float)rows.size() * (h + gap) + S(4)), kMuted, hint);
 }
