@@ -90,6 +90,12 @@ struct FileRequest {
 // shell's own pointer (its window), handed back on every call.
 typedef bool (*FileChooser)(void* user, const FileRequest& request, std::string* path, std::string* error);
 
+// Where a short fader's value goes beside its cap (capLo .. capHi), inside a .. b. It is at `*x` if it is clear there; else
+// on the wider side of the cap, without its unit if only that fits, else it is empty: a number is never cut or covered,
+// since what is left of it would read as another.
+std::string placeValue(const std::string& value, float a, float b, float capLo, float capHi, float pad,
+                       const std::function<float(const std::string&)>& width, float* x);
+
 // Creates the ImGui context, the style and the fonts. Call once per context, on the thread that will build the
 // frames, before the shell initialises its renderer backend (fonts must be in place for the first frame).
 void init(const Display& display);
@@ -490,7 +496,7 @@ class Ui {
   float deskRows() const;
   void toggleView(int page);
   void turnSide(int track);
-  bool shaped(int track) const;   // EQ, filter or pan not at rest
+  bool shaped(int track, bool pan) const;   // EQ or filter not at rest, or (with `pan`) pan
   bool sent(int track) const;     // a send or a repeat
   Box viewBox_[2];
   std::vector<HeadMarks> headMarks_;

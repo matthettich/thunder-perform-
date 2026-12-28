@@ -1303,21 +1303,25 @@ the CUE button was a little cut off on the cover.
 
 - **One page** where four scenes (or all, if fewer) with pads of 34 stay above it: VOLUME, EQ, FILTER / PAN, DELAY /
   REVERB, M / S / side, the crossfader with CURVE at its left, then the panel. The window and the set alone decide it, so
-  nothing moves with what is shown. 1280x720 has it, 1280x600 does not: there the pages are as before, on the page the
-  person had.
+  nothing moves with what is shown. 1280x600 has it (with strips that are not narrow), 1280x560 does not: there the pages
+  are as before, on the page the person had.
 - **REPEAT and STEMS** are two buttons beside M / S / side. REPEAT puts its pads in the rows' place; M, S and side stay.
-  STEMS takes the rows' place and, as in decision 69, scenes from the grid for its faders. A repeat whose pads close is let
-  go of, a finger on it or not. A controller's MIDI mode opens them by a press, as it did the tabs. On pages 2 is REPEAT
+  STEMS takes the rows' place and, as in decision 69, scenes from the grid for its faders. On one page a repeat whose pads
+  close is let go of, a finger on it or not; a phone and a low desk hold it as before, so that another finger can bring up
+  its send. A controller's MIDI mode opens them by a press, as it did the tabs. On pages 2 is REPEAT
   and 4 is STEMS (`setMixPage`); closing returns to the page it was opened from.
 - **The delay's TIME** is a cell between DELAY and REVERB on each track. Where strips are narrower than 96 (many tracks, a
   narrow desk) it has a row of its own, named DELAY TIME, and one page needs 22 more.
 - **The panel is one row of 38** whatever it is about. CUE has its help beside the level. MIDI has its buttons; what is
-  picked and what was heard are in the title, and the help lines are gone (the mode button's meaning is in decision 47).
-  SET has its buttons and, beside them, the file, the size and the log's last line: the five lines of log are on a low
-  desk and a phone. The question stands in one line with its three answers. WAVE is in the rows' place with WARP, TRIM
+  picked and what was heard are in the title, and what the picked mode does is beside WIPE ALL. SET has its buttons and,
+  beside them, a line with the file and the size and the log's last two lines that are not the engine's JSON or the news
+  line's: the five lines of log are on a low desk and a phone. The question stands in one line with its three answers. WAVE is in the rows' place with WARP, TRIM
   and ZOOM under it. The line of hints under the clip's cells is gone.
 - **Marks, on every size.** A track's head says EQ (EQ, filter or pan not at rest) and FX (a send, or a held repeat); the
   name gives way, and a head too narrow for the words has a small square for each. White on a soloed head, dark green on a
-  muted one. On a phone and a low desk the EQ and FX tabs have a square when any track of the set has something there.
+  muted one. On a phone and a low desk the EQ and FX tabs have a square when any track of the set has something there
+  (a low desk's EQ tab does not count PAN, which is not on that page).
+- **Short faders.** A value is never cut or under the cap: beside it, without "%" or its unit, or not shown. An EQ
+  column's name moves to the top before the cap strikes it.
 - **A second finger** now turns the crossfader side too (it did not before).
 - **TIME and the side button have no MIDI target,** as before this step.

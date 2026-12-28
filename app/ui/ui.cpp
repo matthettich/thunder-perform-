@@ -15,6 +15,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <cstdlib>
 #include <cctype>
 
@@ -382,12 +383,9 @@ void drawFader(ImDrawList* dl, float at, float from, const char* label, const ch
     // At the far end; before the cap when the cap is there, or at the near end when no name is.
     const bool covered = x + cap * 0.5f > b.x - w - S(12);
     float tx = !covered ? b.x - w - S(8) : named ? x - cap * 0.5f - w - S(8) : a.x + S(8);
-    // A short fader can have the cap over both: then the value takes the wider side of it.
-    if (covered && !named && x - cap * 0.5f < tx + w) {
-      const float before = x - cap * 0.5f - a.x, after = b.x - x - cap * 0.5f;
-      tx = before >= after ? std::max(a.x + S(1), x - cap * 0.5f - w - S(2)) : std::min(b.x - w - S(1), x + cap * 0.5f + S(2));
-    }
-    dl->AddText(gBold, size, ImVec2(tx, y), fade(kInk), value);
+    const std::string shown = placeValue(value, a.x, b.x, x - cap * 0.5f, x + cap * 0.5f, S(1),
+                                         [size](const std::string& text) { return gBold->CalcTextSizeA(size, FLT_MAX, 0.0f, text.c_str()).x; }, &tx);
+    if (!shown.empty()) dl->AddText(gBold, size, ImVec2(tx, y), fade(kInk), shown.c_str());
   }
   dl->AddRectFilled(ImVec2(x - cap * 0.5f, a.y + S(1)), ImVec2(x + cap * 0.5f, b.y - S(1)), ImGui::IsItemActive() ? kPink : fade(kInk));
 }
@@ -410,7 +408,17 @@ void drawColumn(ImDrawList* dl, float at, const char* label) {
   else dl->AddRectFilled(ImVec2(a.x, y), b, fade(kPanel2));
   dl->AddRect(a, b, fade(kInk), 0.0f, 0, S(1));
   const float size = tiny(), w = gBold->CalcTextSizeA(size, FLT_MAX, 0.0f, label).x;
-  dl->AddText(gBold, size, ImVec2((a.x + b.x - w) * 0.5f, at < 0.35f ? a.y + S(6) : b.y - size - S(6)), fade(kInk), label);
+  // The name is at the foot; where the cap would strike it there, at the top, and where that is struck too (a low column),
+  // in the middle of the wider side of the cap.
+  float ty = b.y - size - S(6);
+  if (y + cap * 0.5f > ty) {
+    ty = a.y + S(6);
+    if (y - cap * 0.5f < ty + size) {
+      const float above = y - cap * 0.5f - a.y, below = b.y - y - cap * 0.5f;
+      ty = above >= below ? a.y + std::max(S(1), (above - size) * 0.5f) : y + cap * 0.5f + std::max(0.0f, (below - size) * 0.5f);
+    }
+  }
+  dl->AddText(gBold, size, ImVec2((a.x + b.x - w) * 0.5f, ty), fade(kInk), label);
   dl->AddRectFilled(ImVec2(a.x + S(1), y - cap * 0.5f), ImVec2(b.x - S(1), y + cap * 0.5f), ImGui::IsItemActive() ? kPink : fade(kInk));
 }
 
@@ -451,6 +459,27 @@ void drawStacked(ImDrawList* dl, float at, const char* label, const char* value)
 }
 
 }  // namespace
+
+std::string placeValue(const std::string& value, float a, float b, float capLo, float capHi, float pad,
+                       const std::function<float(const std::string&)>& width, float* x) {
+  const float w = width(value);
+  if (*x >= a + pad && *x + w <= b - pad && (*x + w <= capLo || *x >= capHi)) return value;
+  const bool before = capLo - a >= b - capHi;
+  const float room = (before ? capLo - a : b - capHi) - 2.0f * pad;
+  std::string text = value;
+  if (w > room)
+    for (const char* unit : {"%", " dB", " Hz"}) {
+      const size_t n = std::strlen(unit);
+      if (text.size() > n && text.compare(text.size() - n, n, unit) == 0) {
+        text.resize(text.size() - n);
+        break;
+      }
+    }
+  const float narrow = width(text);
+  if (narrow > room) return std::string();
+  *x = before ? capLo - pad - narrow : capHi + pad;
+  return text;
+}
 
 void init(const Display& display) {
   if (ImGui::GetCurrentContext()) ImGui::DestroyContext();
@@ -2209,7 +2238,8 @@ void Ui::frame() {
       mousePad_ = mouseClip_ = -1;
     }
     for (double& held : mouseRepeat_) held = 0.0;
-    for (Finger& f : fingers_) f.repeat = 0.0;   // the pads went with the mixer
+    if (oneDesk_)
+      for (Finger& f : fingers_) f.repeat = 0.0;   // the pads went with the mixer
     applyRepeats();
     groupsEditor(ImGui::GetCursorScreenPos(), ImGui::GetContentRegionAvail().x, ImGui::GetContentRegionAvail().y);
     ImGui::End();
@@ -2268,7 +2298,7 @@ void Ui::frame() {
     const int scenes = std::min(4, perform_.set().sceneCount());
     deskNarrow_ = deskStrip(width, perform_.set().trackCount()) < S(96);
     const float above = barH + S(10) + gridHead() + gap + (float)scenes * (S(34) + gap) + gridStop() + S(8);
-    const float below = S(8 + 34 + 10 + 24 + 6) + S(kDeskCell) + gap + newsH;
+    const float below = S(8 + 34 + 8 + 24 + 6) + S(kDeskCell) + gap + newsH;
     oneDesk_ = above + deskRows() + below <= room.y + 0.5f;
   }
   const bool anchored = phone_ || tight;
@@ -2323,7 +2353,7 @@ void Ui::frame() {
       if (clipLike) b.faders = false;
     } else {
       panelY = newsY - S(4) - panelH;
-      b.xfadeY = panelY - S(10) - b.xfadeH;
+      b.xfadeY = panelY - S(oneDesk_ ? 8 : 10) - b.xfadeH;
       b.fadersEnd = b.xfadeY - S(8);
     }
     const auto fadersHigh = [&] {   // the rows above the crossfader's
@@ -2421,8 +2451,10 @@ void Ui::frame() {
     perform_.release(mousePad_, mouseClip_);
     mousePad_ = mouseClip_ = -1;
   }
-  for (Finger& f : fingers_)   // a repeat whose pads have closed is let go of
-    if (f.repeat > 0.0 && !mixBox(f.track, MixControl::Repeat).valid) f.repeat = 0.0;
+  // On one page a repeat whose pads have closed is let go of. Elsewhere a finger holds it through a change of page: one
+  // holds a repeat while another brings up its send.
+  for (Finger& f : fingers_)
+    if (oneDesk_ && f.repeat > 0.0 && !mixBox(f.track, MixControl::Repeat).valid) f.repeat = 0.0;
   applyRepeats();   // once, with every track's finger known: a repeat must not be let go of for a moment
 
   // ---- the panel: a rule, its title on ink, its tabs at the far end, and what it is about
@@ -2544,7 +2576,7 @@ void Ui::frame() {
     if (ask_ != Ask::None) askPanel(at, width, panelEnd - at.y);
     else if (mapping) midiPanel(width, oneDesk_ ? 0 : midiLines);
     else if (cueing_) cuePanel(width, cueHelp);
-    else if (setPanel_) setPanel(at, width, cellRowH, panelEnd);
+    else if (setPanel_) setPanel(at, width, oneDesk_ ? cellH : cellRowH, panelEnd);
     else if (phone_) {
       const float above = waveH > 0.0f ? waveH + gap : 0.0f;
       if (waveH > 0.0f) waveBand(at.x, at.y, width, waveH);
@@ -2934,7 +2966,7 @@ void Ui::pageTab(int i, const ImVec2& at, const ImVec2& size) {
   mixBox_[(int)MixControl::Page][i] = rectOf(ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
   // A green square: some track, on the page or not, has its EQ, filter or pan (the EQ tab), or a send or a repeat (FX).
   bool marked = false;
-  for (int t = 0; t < perform_.set().trackCount() && !marked && (i == 1 || i == 2); t++) marked = i == 1 ? shaped(t) : sent(t);
+  for (int t = 0; t < perform_.set().trackCount() && !marked && (i == 1 || i == 2); t++) marked = i == 1 ? shaped(t, phone_) : sent(t);   // PAN is on a phone's EQ page only
   if (marked) {
     const ImVec2 q(ImGui::GetItemRectMax().x - S(4), ImGui::GetItemRectMin().y + S(4));
     ImGui::GetWindowDrawList()->AddRectFilled(ImVec2(q.x - S(6), q.y), ImVec2(q.x, q.y + S(6)), fade(on == i ? kGreenLight : kGreenDark));
@@ -2942,9 +2974,9 @@ void Ui::pageTab(int i, const ImVec2& at, const ImVec2& size) {
   }
 }
 
-bool Ui::shaped(int track) const {
+bool Ui::shaped(int track, bool pan) const {
   const session::MixerState& mix = perform_.mixer();
-  return mix.eq(track, 0) < 255 || mix.eq(track, 1) < 255 || mix.eq(track, 2) < 255 || mix.filter(track) != 0 || mix.pan(track) != session::MixerState::kCentrePan;
+  return mix.eq(track, 0) < 255 || mix.eq(track, 1) < 255 || mix.eq(track, 2) < 255 || mix.filter(track) != 0 || (pan && mix.pan(track) != session::MixerState::kCentrePan);
 }
 
 bool Ui::sent(int track) const {
@@ -3008,7 +3040,7 @@ float Ui::mixerHeight(float row, float buttons) const {
 // The pads of a grid from `top` to the band that starts at `end`: how high, and in *shown how many rows of them.
 float Ui::padHeight(float top, float end, float least, int scenes, int* shown) const {
   const float gap = S(4), roomH = end - S(8) - top - gridHead() - gap - gridStop();
-  *shown = std::min(scenes, std::max(1, (int)((roomH + (phone_ ? S(1.5f) : 0.0f)) / (least + gap))));
+  *shown = std::min(scenes, std::max(1, (int)((roomH + (phone_ ? S(1.5f) : oneDesk_ ? S(0.5f) : 0.0f)) / (least + gap))));
   return std::min(S(112), roomH / (float)*shown - gap);
 }
 
@@ -3159,7 +3191,7 @@ void Ui::gridAndMixer(const ImVec2& origin, float width, const Bands& bands) {
     // What is not at rest on this track, in green at the far end; the name gives way to it. White on a soloed head; a head
     // too narrow for the words has a square for each in its corner.
     HeadMarks marks;
-    marks.eq = shaped(t);
+    marks.eq = shaped(t, true);
     marks.fx = sent(t);
     const char* const words = marks.eq && marks.fx ? "EQ FX" : marks.eq ? "EQ" : marks.fx ? "FX" : "";
     const float wordsW = *words ? gBold->CalcTextSizeA(smallSize, FLT_MAX, 0.0f, words).x : 0.0f;
@@ -4491,7 +4523,21 @@ void Ui::setPanel(const ImVec2& at, float width, float h, float bottom) {
   };
   char about[160];
   std::snprintf(about, sizeof about, "%d tracks x %d scenes  ·  engine %s", set.trackCount(), set.sceneCount(), host_.options().enginePin.c_str());
-  say(setPath_.empty() ? std::string("not saved yet") : setPath_, kInk);
+  const std::string file = setPath_.empty() ? std::string("not saved yet") : setPath_;
+  if (oneDesk_) {   // one line for both: the two under it are the log's
+    say(file + "  ·  " + about, kInk);
+    const std::string news = error_.empty() ? lastNews() : error_;
+    std::vector<const std::string*> last;
+    bool skipped = false;
+    for (size_t i = log_.size(); i-- > 0 && last.size() < 2;) {
+      if (log_[i].empty() || log_[i][0] == '{') continue;
+      if (!skipped && log_[i] == news) skipped = true;   // the news line has it
+      else last.push_back(&log_[i]);
+    }
+    for (size_t i = last.size(); i-- > 0;) say(*last[i], kMuted);
+    return;
+  }
+  say(file, kInk);
   say(about, kMuted);
   if (gDisplay.platform == "android") {   // to be read out: what the phone gave us to draw in
     const ImVec2 size = ImGui::GetIO().DisplaySize;
@@ -4499,8 +4545,7 @@ void Ui::setPanel(const ImVec2& at, float width, float h, float bottom) {
     say(about, kMuted);
     if (!gDisplay.build.empty()) say("build " + gDisplay.build, kMuted);
   }
-  const size_t lines = oneDesk_ ? 1 : 5;   // (one page: the last of them)
-  for (size_t i = log_.size() > lines ? log_.size() - lines : 0; i < log_.size(); i++)
+  for (size_t i = log_.size() > 5 ? log_.size() - 5 : 0; i < log_.size(); i++)
     if (log_[i][0] != '{') say(log_[i], kMuted);
 }
 
@@ -5516,7 +5561,17 @@ void Ui::midiPanel(float width, int lines) {
     if (askClear_) changeMap([](std::vector<MidiBinding>* m) { m->clear(); });
     askClear_ = !askClear_;
   }
+  const ImVec2 end = ImGui::GetItemRectMax();
   ImGui::EndDisabled();
+  if (lines == 0 && learned && choice) {   // no line under the buttons: what the mode does is beside them
+    const float x = end.x + S(10), room = ImGui::GetWindowPos().x + ImGui::GetWindowSize().x - x - S(12), size = tiny();
+    if (room > S(120)) {
+      std::string help[2];
+      twoLines(kHelp[(int)b.mode], size, room, help);
+      for (int i = 0; i < 2; i++)
+        ImGui::GetWindowDrawList()->AddText(gFont, size, ImVec2(x, end.y - h + (h - 2.0f * size - S(2)) * 0.5f + (float)i * (size + S(2))), kMuted, help[i].c_str());
+    }
+  }
   if (lines == 3) {
     ImGui::PushStyleColor(ImGuiCol_Text, ImGui::ColorConvertU32ToFloat4(kMuted));
     ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + width);

@@ -2043,15 +2043,58 @@ void step7(tp::HostCore& host) {
   ui.setMapping(false);
   ui.setMixPage(0);
 
+  // A short fader's value is whole, without its unit, or not there: never under the cap.
+  {
+    const auto wide = [](const std::string& t) { return 6.0f * (float)t.size(); };
+    const auto place = [&](const char* value, float cap, float width, float* x) {
+      *x = width - wide(value) - 8.0f;
+      return tp::ui::placeValue(value, 0.0f, width, cap - 3.0f, cap + 3.0f, 1.0f, wide, x);
+    };
+    float x = 0.0f;
+    check(place("35%", 9.0f, 100.0f, &x) == "35%" && x == 74.0f, "value: at the far end when that is clear");
+    check(place("35%", 16.0f, 31.0f, &x) == "35" || place("35%", 16.0f, 31.0f, &x).empty(), "value: no room for the unit");
+    check(place("35%", 12.0f, 31.0f, &x) == "35" && x >= 15.0f && x + 12.0f <= 30.0f, "value: without its unit, beside the cap");
+    check(place("100%", 15.0f, 31.0f, &x).empty(), "value: nothing rather than a cut number");
+    check(place("35%", 40.0f, 48.0f, &x) == "35%" && x + 18.0f <= 37.0f, "value: before the cap");
+  }
+
+  // The EQ's tab counts PAN only where PAN is on that page.
+  mix.setPan(6, 30);
+  size(ui, 1280, 560);
+  check(!ui.onePage() && ui.tabMarks() == 0 && ui.headMarks(6).eq, "marks: a low desk's EQ tab has no PAN, its head says EQ");
+  size(ui, 843, 543);
+  check(ui.tabMarks() == 2, "marks: a phone's EQ tab has its PAN");
+  mix.setPan(6, tp::session::MixerState::kCentrePan);
+
+  // A phone holds a repeat through a change of page.
+  ui.setMixPage(2);
+  frame(ui, 3);
+  const Box hold = ui.mixBox(0, Mix::Repeat);
+  ui.finger(1, Touch::Down, hold.min.x + 4.0f, hold.min.y + 4.0f);
+  frame(ui);
+  ui.setMixPage(3);
+  frame(ui, 3);
+  check(ui.mixBox(0, Mix::Delay).valid && ui.perform().repeat(0) == 1.0, "a phone's repeat stays held while its send is up");
+  ui.finger(1, Touch::Up, 0.0f, 0.0f);
+  frame(ui);
+  check(ui.perform().repeat(0) == 0.0, "and goes with the finger");
+  ui.setMixPage(0);
+
+  // 1280x600 has the one page, for eight scenes too.
+  size(ui, 1280, 600);
+  check(ui.onePage() && every(ui, 8) && clear(ui, 8, 8, in.DisplaySize) && scenesShown(ui, 8) >= 4 && high(ui.cellBox(0, 0)) >= 33.5f,
+        "1280x600: one page, " + std::to_string(scenesShown(ui, 8)) + " scenes");
+  size(ui, 1280, 800);
+
   // Too low for it: pages, on the page the person had; a hand on a fader keeps its value through the change.
   ui.setMixPage(1);
-  size(ui, 1280, 600);
+  size(ui, 1280, 560);
   check(!ui.onePage() && ui.mixBox(1, Mix::Page).valid && ui.mixBox(0, Mix::Low).valid && !ui.mixBox(0, Mix::Volume).valid && !ui.viewBox(0).valid &&
-            clear(ui, 8, 8, in.DisplaySize), "1280x600: pages, on the EQ page as before");
+            clear(ui, 8, 8, in.DisplaySize), "1280x560: pages, on the EQ page as before");
   size(ui, 1280, 800);
   check(ui.onePage() && every(ui, 8), "1280x800 again: one page");
-  size(ui, 1280, 600);
-  check(ui.mixBox(0, Mix::Low).valid && !ui.mixBox(0, Mix::Volume).valid, "1280x600 again: still the EQ page");
+  size(ui, 1280, 560);
+  check(ui.mixBox(0, Mix::Low).valid && !ui.mixBox(0, Mix::Volume).valid, "1280x560 again: still the EQ page");
   ui.setMixPage(0);
   size(ui, 1280, 800);
   mix.setVolume(5, 180);
@@ -2062,7 +2105,7 @@ void step7(tp::HostCore& host) {
   in.AddMouseButtonEvent(0, true);
   frame(ui, 2);
   const int under = mix.volume(5);
-  in.DisplaySize = ImVec2(1280, 600);
+  in.DisplaySize = ImVec2(1280, 560);
   frame(ui, 3);
   check(!ui.onePage() && std::abs(mix.volume(5) - under) <= 1, "a held fader keeps its value into pages: " + std::to_string(under) + " -> " + std::to_string(mix.volume(5)));
   in.DisplaySize = ImVec2(1280, 800);
@@ -2074,7 +2117,7 @@ void step7(tp::HostCore& host) {
   // The marks: a track's on its head, any track's on a phone's and a low desk's tabs.
   Ui far(host, make(32, 8));
   tp::session::MixerState& m = far.perform().mixer();
-  for (const ImVec2 s : {ImVec2(1280, 800), ImVec2(1280, 600), ImVec2(843, 543), ImVec2(475, 694)}) {
+  for (const ImVec2 s : {ImVec2(1280, 800), ImVec2(1280, 560), ImVec2(843, 543), ImVec2(475, 694)}) {
     const std::string at = "marks, " + std::to_string((int)s.x) + "x" + std::to_string((int)s.y) + ": ";
     size(far, s.x, s.y);
     check(far.tabMarks() == 0 && !far.headMarks(0).eq && !far.headMarks(0).fx && !far.headMarks(0).mark.valid, at + "none at rest");
@@ -2359,6 +2402,20 @@ static LONG WINAPI sayCrash(EXCEPTION_POINTERS* info) {
   std::printf("CRASH %08lx at %p\n", info->ExceptionRecord->ExceptionCode, info->ExceptionRecord->ExceptionAddress);
   if (info->ExceptionRecord->NumberParameters >= 2)
     std::printf("CRASH   %s %p\n", info->ExceptionRecord->ExceptionInformation[0] ? "writing" : "reading", (void*)info->ExceptionRecord->ExceptionInformation[1]);
+  {
+    const CONTEXT& c = *info->ContextRecord;
+    const struct { const char* name; DWORD64 value; } registers[] = {
+        {"rax", c.Rax}, {"rbx", c.Rbx}, {"rcx", c.Rcx}, {"rdx", c.Rdx}, {"rsi", c.Rsi}, {"rdi", c.Rdi}, {"rbp", c.Rbp}, {"rsp", c.Rsp},
+        {"r8", c.R8},   {"r9", c.R9},   {"r10", c.R10}, {"r11", c.R11}, {"r12", c.R12}, {"r13", c.R13}, {"r14", c.R14}, {"r15", c.R15}};
+    std::printf("CRASH   rsp %% 16 = %u\n", (unsigned)(c.Rsp % 16));
+    for (const auto& r : registers) std::printf("CRASH   %s %016llx\n", r.name, (unsigned long long)r.value);
+    unsigned char code[16] = {};
+    SIZE_T got = 0;
+    ReadProcessMemory(process, reinterpret_cast<const void*>(c.Rip), code, sizeof code, &got);
+    std::printf("CRASH   at rip:");
+    for (SIZE_T i = 0; i < got; i++) std::printf(" %02x", code[i]);
+    std::printf("\n");
+  }
   CONTEXT context = *info->ContextRecord;
   STACKFRAME64 at = {};
   at.AddrPC.Offset = context.Rip, at.AddrFrame.Offset = context.Rbp, at.AddrStack.Offset = context.Rsp;
