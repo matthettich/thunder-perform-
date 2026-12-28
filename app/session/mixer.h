@@ -241,9 +241,7 @@ class MixerState {
     return snapped < 0.0 ? 0 : snapped > 255.0 ? 255 : (int)snapped;
   }
   static int toMilli(double position) {
-    // By value: std::min and std::max hand references to temporaries around, and MSVC's optimiser read one after its place
-    // on the stack was used again (the crash in test_ui's step6: the window's size taken for an address).
-    const double t = !std::isfinite(position) || position < 0.0 ? 0.0 : position > 1.0 ? 1.0 : position;
+    const double t = within(std::isfinite(position) ? position : 0.0, 0.0, 1.0);
     return (int)std::lround(t * (double)kFaderSteps);
   }
 

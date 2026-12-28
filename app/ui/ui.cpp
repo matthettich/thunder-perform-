@@ -558,6 +558,7 @@ Ui::Ui(HostCore& host, session::Set set, std::string setFolder)
 
 void Ui::tell(const std::string& text) {
   news_ = text;
+  toldOver_ = errorSerial_;
   note(text);
 }
 
@@ -565,6 +566,39 @@ void Ui::refuse(const std::string& why) {
   tell(why);
   refusal_ = why;
   refusalAt_ = ImGui::GetCurrentContext() ? ImGui::GetTime() : 0.0;
+}
+
+bool Ui::errorShown() const {
+  return !error_.empty() && stripGone_ != errorSerial_ && !(toldOver_ == errorSerial_ && news_ != error_);
+}
+
+std::string Ui::deadPads() const {
+  const session::Set& set = perform_.set();
+  std::string first, why;
+  int count = 0;
+  for (int t = 0; t < set.trackCount(); t++)
+    for (int s = 0; s < set.sceneCount(); s++) {
+      const int clip = set.clipAt(t, s);
+      if (clip < 0 || songProgress(clip) >= 0.0) continue;
+      const std::string dead = perform_.deadClip(clip);
+      if (dead.empty()) continue;
+      if (count++ == 0) first = set.clip(clip)->name, why = dead;
+    }
+  if (count == 0) return std::string();
+  if (count == 1) return first + " cannot play: " + why;
+  return std::to_string(count) + " pads cannot play their files: " + first + " and " + std::to_string(count - 1) + " more";
+}
+
+void Ui::setMute(int track, bool on) {
+  if (track < 0 || track >= perform_.set().trackCount() || perform_.mixer().mute(track) == on) return;
+  perform_.mixer().setMute(track, on);
+  tell(perform_.set().tracks[(size_t)track].name + (on ? " muted" : " unmuted"));
+}
+
+void Ui::setSolo(int track, bool on) {
+  if (track < 0 || track >= perform_.set().trackCount() || perform_.mixer().solo(track) == on) return;
+  perform_.mixer().setSolo(track, on);
+  tell(perform_.set().tracks[(size_t)track].name + (on ? " soloed" : " solo off"));
 }
 
 void Ui::note(const std::string& text) {
@@ -607,6 +641,7 @@ bool Ui::loadSet(const std::string& path, std::string* error) {
   if (perform_.set().midi.empty() && !profileFolder_.empty() && fileExists(midiMapPath().c_str())) recallMidi();
   askSongs();
   markSaved();
+  if (deadSaid_ = deadPads(); !deadSaid_.empty()) refuse(deadSaid_);
   if (error) error->clear();
   return true;
 }
@@ -1412,7 +1447,7 @@ void Ui::waveBand(float left, float top, float width, float height) {
   const float tagW = S(28), tagH = S(18), hitH = std::max(tagH, std::min(S(34), height - S(38)));
   // One that is out of sight has no tag, and leaves the other its whole place.
   const auto tagsAt = [&](int64_t from, int64_t to, float out[2]) {
-    out[0] = !inView(from) ? a.x - tagW - S(2) : std::max(a.x, std::min(xOf((double)from), b.x - (inView(to) ? 2.0f * tagW + S(2) : tagW)));
+    out[0] = !inView(from) ? a.x - tagW - S(2) : session::within(xOf((double)from), a.x, b.x - (inView(to) ? 2.0f * tagW + S(2) : tagW));
     out[1] = std::min(b.x - tagW, std::max(xOf((double)to) - tagW, out[0] + tagW + S(2)));
   };
   const bool seen[2] = {inView(clip->start), inView(clip->regionEnd())};
@@ -1832,6 +1867,7 @@ bool Ui::saveTo(const std::string& path, std::string* error) {
   // already absolute stays as it is (it names the same file wherever the set goes). Only a set with no file yet can
   // change folders — a save to a known file always writes next to its own media.
   const std::string folder = session::setFolderFor(path);
+  std::vector<std::string> left;   // the songs that stayed where they were
   if (folder != setFolder_) {
     session::Set copy = perform_.liveSet();
     if (!setFolder_.empty()) {
@@ -1850,7 +1886,8 @@ bool Ui::saveTo(const std::string& path, std::string* error) {
       const std::string file = session::resolveSetPath(setFolder_, clip.song);
       std::string stored, whyNot;
       if (!keepSong(folder, file, &stored, &whyNot)) {
-        tell(clip.name + " was not copied into the set: " + whyNot);
+        note(clip.name + " was not copied into the set: " + whyNot);
+        left.push_back(clip.name);
         stored = file;
       }
       for (size_t j = 0; j < songJobs_.size(); j++)
@@ -1884,7 +1921,10 @@ bool Ui::saveTo(const std::string& path, std::string* error) {
   bpm_ = perform_.bpm();
   error_.clear();
   note("set: saved " + path);
-  tell("saved " + path.substr(path.find_last_of("/\\") + 1));
+  const std::string saved = "saved " + path.substr(path.find_last_of("/\\") + 1);
+  if (left.empty()) tell(saved);
+  else if (left.size() == 1) refuse(saved + ", but " + left[0] + " was not copied");
+  else refuse(saved + ", but " + std::to_string(left.size()) + " songs were not copied: " + left[0] + " and " + std::to_string(left.size() - 1) + " more");
   markSaved();
   forgetAutosave();
   if (error) error->clear();
@@ -2070,6 +2110,7 @@ void Ui::notePads() {
     } else {
       const session::Clip* clip = set.clip(e.clip);
       std::snprintf(b, sizeof b, "%s / %s", track.c_str(), clip ? clip->name.c_str() : "?");
+      if (news_ == "press a pad or PLAY" || news_ == "press a pad to play it") news_.clear();   // it has been
     }
     note(b);
   }
@@ -2107,6 +2148,15 @@ void Ui::stopAll() {
 void Ui::launchScene(int scene) {
   if (scene < 0 || scene >= perform_.set().sceneCount()) return;
   perform_.launchScene(scene);
+  // The row goes as a whole; a pad of it that will be silent says why.
+  for (int t = 0; t < perform_.set().trackCount(); t++) {
+    const int clip = perform_.set().clipAt(t, scene);
+    if (clip < 0 || songProgress(clip) >= 0.0) continue;
+    if (const std::string why = perform_.deadClip(clip); !why.empty()) {
+      refuse(perform_.set().clip(clip)->name + " cannot play: " + why);
+      break;
+    }
+  }
   askedScene_ = scene;
   askedDead_ = -1;
 }
@@ -2171,6 +2221,7 @@ Ui::PadMarks Ui::padMarks(int track, int scene) const {
 // An output that a change of route took away and that could not be opened again at once, or one that says it runs and asks
 // for nothing (decision 70). A new one has longer for its first block.
 void Ui::watchOutput(double now) {
+  static const char* const kGone = "the sound output is gone: trying again";
   const bool looked = now - watchedAt_ < 0.5;   // else there was no watching: the host was off, or this thread was busy
   watchedAt_ = now;
   const int64_t frames = host_.frames();
@@ -2179,22 +2230,33 @@ void Ui::watchOutput(double now) {
     movedAt_ = now;
     if (!host_.running()) watchedAt_ = -10.0;
   }
+  // Said once when it goes, and once when blocks are asked for again: an output that opens may still ask for none.
+  if (soundLost_ && (!host_.running() || frames > lostFrames_)) {
+    soundLost_ = false;
+    if (error_ == kGone) error_.clear();
+    if (host_.running()) tell("the sound is back");
+  }
   if (!host_.running()) return;
+  const auto lost = [&] {
+    if (soundLost_) return;
+    soundLost_ = true;
+    lostFrames_ = frames;
+    errorSerial_++, error_ = kGone;
+    tell(error_);
+  };
   if (now - revivedAt_ >= 1.0) {   // once a second at the most, also when it fails: an open takes its time
     revivedAt_ = now;
     if (host_.revive()) {
       reopenedAt_ = movedAt_ = now;
-      tell("the sound is back");
+      lost();
       note("audio: the output was opened again");
       return;
     }
   }
   if (now - movedAt_ >= (frames > 0 && reopenedAt_ < movedAt_ ? 2.0 : 5.0)) {
     reopenedAt_ = movedAt_ = now;
-    if (host_.reopenOutput()) {
-      tell("the sound is back");
-      note("audio: the output was opened again");
-    }
+    lost();
+    if (host_.reopenOutput()) note("audio: the output was opened again");
   }
 }
 
@@ -2255,9 +2317,21 @@ void Ui::frame() {
   // the launch lines are. A launch on such a clip is refused at the press, so this is the same story, earlier.
   if (perform_.padError() != padErrorSaid_) {
     padErrorSaid_ = perform_.padError();
-    if (!padErrorSaid_.empty()) tell(padErrorSaid_);
+    if (!padErrorSaid_.empty()) {
+      if (const std::string dead = deadPads(); dead.empty()) {
+        tell(padErrorSaid_);
+      } else {
+        note(padErrorSaid_);
+        // A press that made the pads load has said why already: that stays.
+        if (dead != deadSaid_ && (refusal_.empty() || ImGui::GetTime() - refusalAt_ > 0.5)) refuse(deadSaid_ = dead);
+      }
+    }
   }
-  if (const std::string why = perform_.takeCueError(); !why.empty()) tell(why);
+  if (std::string why = perform_.takeCueError(); !why.empty()) {
+    // The set's own folder says nothing, and would push the reason off a phone's strip.
+    if (!setFolder_.empty() && why.rfind(setFolder_, 0) == 0) why.erase(0, why.find_first_not_of("/\\", setFolder_.size()));
+    refuse("cue: " + why);
+  }
 
   ImGuiIO& io = ImGui::GetIO();
   // The window is what the system leaves free (setInsets); the shell's clear colour is the same paper around it.
@@ -2294,7 +2368,8 @@ void Ui::frame() {
     const session::Clip* edited = perform_.set().clip(groups_.clip);
     const bool escape = ImGui::IsKeyPressed(ImGuiKey_Escape, false);
     if (escape && groups_.list >= 0) groups_.want = -1;   // the list first
-    if (!edited || edited->song != groups_.song || (escape && groups_.list < 0)) closeGroups();
+    // (WantTextInput is still the last frame's here: the Escape that leaves a field leaves only the field.)
+    if (!edited || edited->song != groups_.song || (escape && groups_.list < 0 && !io.WantTextInput)) closeGroups();
   }
   if (groupsOpen()) {
     if (mousePad_ >= 0 && !ImGui::IsMouseDown(0)) {
@@ -2584,7 +2659,7 @@ void Ui::frame() {
           title += more;
         } else if (missing) title += "  ·  FILE MISSING";
         else if (!clip->audio.empty() && clip->rate > 0) {
-          if (clip->bpm > 0.0) std::snprintf(more, sizeof more, clip->beats() == std::floor(clip->beats()) ? "  ·  %.2f s  ·  %.0f beats" : "  ·  %.2f s  ·  %.2f beats", (double)clip->regionFrames() / clip->rate, clip->beats());
+          if (clip->bpm > 0.0) std::snprintf(more, sizeof more, clip->beats() == 1.0 ? "  ·  %.2f s  ·  %.0f beat" : clip->beats() == std::floor(clip->beats()) ? "  ·  %.2f s  ·  %.0f beats" : "  ·  %.2f s  ·  %.2f beats", (double)clip->regionFrames() / clip->rate, clip->beats());
           else std::snprintf(more, sizeof more, "  ·  %.2f s", (double)clip->regionFrames() / clip->rate);
           title += more;
         }
@@ -2669,13 +2744,16 @@ void Ui::frame() {
     const float y = newsY + (newsH - size) * 0.5f;
     write(dl, gFont, size, ImVec2(origin.x + width - audioW, y), kMuted, audio);
     float x = origin.x;
-    if (!error_.empty()) {
+    const bool wrong = errorShown();
+    if (wrong) {
       errorBox_ = rectOf(ImVec2(x, y), ImVec2(origin.x + width - audioW - S(16), y + size));
+      stripShown_ = true;
       dl->AddRectFilled(ImVec2(x, y), ImVec2(x + size, y + size), kPink);
       x += size + S(6);
     }
-    const std::string line = !error_.empty() ? error_ : news_;
-    write(dl, gFont, size, ImVec2(x, y), error_.empty() ? kMuted : kInk, fit(line, gFont, size, width - audioW - S(16) - (x - origin.x)).c_str());
+    const std::string line = wrong ? error_ : news_;
+    write(dl, gFont, size, ImVec2(x, y), wrong ? kInk : kMuted, fit(line, gFont, size, width - audioW - S(16) - (x - origin.x)).c_str());
+    if (wrong && ImGui::IsMouseClicked(0) && errorBox_.contains(io.MousePos)) dismissStrip();
   } else {
     const double now = ImGui::GetTime();
     const bool wrong = !error_.empty() && stripGone_ != stripSerial_ && now - stripAt_ < 8.0;
@@ -2991,7 +3069,7 @@ void Ui::turnMove(Turn& t, float x) {
   const int track = (t.key - 1) / 2;
   const bool pan = (t.key - 1) % 2 != 0;
   const float past = std::fabs(gone) <= dead ? 0.0f : gone - (gone > 0.0f ? dead : -dead);
-  const int v = (int)std::lround(std::min(pan ? 255.0f : 1000.0f, std::max(pan ? 0.0f : -1000.0f, t.from + past * (pan ? 255.0f : 2000.0f) / S(kDragAcross))));
+  const int v = (int)std::lround(session::within(t.from + past * (pan ? 255.0f : 2000.0f) / S(kDragAcross), pan ? 0.0f : -1000.0f, pan ? 255.0f : 1000.0f));
   // A notch at the middle.
   if (pan) perform_.mixer().setPan(track, std::abs(v - session::MixerState::kCentrePan) <= 6 ? session::MixerState::kCentrePan : v);
   else perform_.mixer().setFilter(track, std::abs(v) < 60 ? 0 : v);
@@ -3106,7 +3184,7 @@ float Ui::mixerHeight(float row, float buttons) const {
 // The pads of a grid from `top` to the band that starts at `end`: how high, and in *shown how many rows of them.
 float Ui::padHeight(float top, float end, float least, int scenes, int* shown) const {
   const float gap = S(4), roomH = end - S(8) - top - gridHead() - gap - gridStop();
-  *shown = std::min(scenes, std::max(1, (int)((roomH + (phone_ ? S(1.5f) : oneDesk_ ? S(0.5f) : 0.0f)) / (least + gap))));
+  *shown = session::within((int)((roomH + (phone_ ? S(1.5f) : oneDesk_ ? S(0.5f) : 0.0f)) / (least + gap)), 1, scenes);
   return std::min(S(112), roomH / (float)*shown - gap);
 }
 
@@ -3449,9 +3527,10 @@ void Ui::gridAndMixer(const ImVec2& origin, float width, const Bands& bands) {
           pad.track = t;
           pad.index = s;
           const float below = p.y + ImGui::GetFontSize() * 0.82f + S(2);
-          if (bindingFor(pad) && q.y - below >= nameSize) top = below;
+          if (bindingFor(pad) && q.y - (m.playing ? S(6) : S(1)) - below >= nameSize) top = below;
         }
-        const float foot = q.y - (phone_ && cued ? S(8) + smallSize : S(1));   // on a phone the name stays above CUE
+        // The name stays above CUE on a phone, and above a playing pad's progress bar.
+        const float foot = q.y - (phone_ && cued ? S(8) + smallSize : m.playing ? S(6) : S(1));
         std::string lines[2] = {fit(clip->name, gBold, nameSize, inW), std::string()};
         if ((blocked || phone_) && lines[0] != clip->name && foot - top >= 2.0f * nameSize + S(1)) twoLines(clip->name, nameSize, inW, lines);
         const float nameH = lines[1].empty() ? (phone_ ? nameSize : std::max(bodySize, nameSize)) : 2.0f * nameSize + S(1);
@@ -3474,7 +3553,7 @@ void Ui::gridAndMixer(const ImVec2& origin, float width, const Bands& bands) {
       if (activated) {
         std::string why;
         if (silent) refuse((clip ? clip->name : std::string("this pad")) + (songProgress(cell.clip) >= 0.0 ? " is still being rendered" : " has no sound yet: EDIT, then IMPORT"));
-        if (perform_.press(t, s, &why) < 0 && !why.empty()) refuse(why);
+        if (perform_.press(t, s, &why, songProgress(cell.clip) >= 0.0) < 0 && !why.empty()) refuse(why);
         mousePad_ = t;
         mouseClip_ = cell.clip;
       }
@@ -3690,13 +3769,11 @@ void Ui::gridAndMixer(const ImVec2& origin, float width, const Bands& bands) {
   // mixer. Both are latching: a press is the whole gesture, unlike the grid's gate pads.
   const auto buttons = [&](int t, float x) {
     if (cellButton("##mute", nullptr, "M", ImVec2(x, btnY), ImVec2(third, mixBtnH), mix.mute(t))) {
-      mix.setMute(t, !mix.mute(t));
-      tell(set.tracks[(size_t)t].name + (mix.mute(t) ? " muted" : " unmuted"));
+      setMute(t, !mix.mute(t));
     }
     keep(MixControl::Mute, t);
     if (cellButton("##solo", nullptr, "S", ImVec2(x + third + gap, btnY), ImVec2(third, mixBtnH), mix.solo(t), kGreen, kInverse)) {
-      mix.setSolo(t, !mix.solo(t));
-      tell(set.tracks[(size_t)t].name + (mix.solo(t) ? " soloed" : " solo off"));
+      setSolo(t, !mix.solo(t));
     }
     keep(MixControl::Solo, t);
 
@@ -4690,7 +4767,7 @@ void Ui::setPanel(const ImVec2& at, float width, float h, float bottom) {
   const std::string file = setPath_.empty() ? std::string("not saved yet") : setPath_;
   if (oneDesk_) {   // one line for both: the two under it are the log's
     say(file + "  ·  " + about, kInk);
-    const std::string news = error_.empty() ? news_ : error_;
+    const std::string news = errorShown() ? error_ : news_;
     std::vector<const std::string*> last;
     bool skipped = false;
     for (size_t i = log_.size(); i-- > 0 && last.size() < 2;) {
@@ -5030,9 +5107,9 @@ void Ui::finger(int id, Touch what, float x, float y) {
       applyRepeats();
       return;
     }
-    if (mixBox(t, MixControl::Mute).contains(at)) return perform_.mixer().setMute(t, !perform_.mixer().mute(t));
+    if (mixBox(t, MixControl::Mute).contains(at)) return setMute(t, !perform_.mixer().mute(t));
     if (mixBox(t, MixControl::Echo).contains(at)) return perform_.mixer().setEcho(t, (perform_.mixer().echo(t) + 1) % 4);
-    if (mixBox(t, MixControl::Solo).contains(at)) return perform_.mixer().setSolo(t, !perform_.mixer().solo(t));
+    if (mixBox(t, MixControl::Solo).contains(at)) return setSolo(t, !perform_.mixer().solo(t));
     if (mixBox(t, MixControl::Assign).contains(at)) return turnSide(t);
     for (MixControl c : {MixControl::Volume, MixControl::Pan, MixControl::Low, MixControl::Mid, MixControl::High, MixControl::Filter, MixControl::Delay, MixControl::Reverb}) {
       if (!mixBox(t, c).contains(at)) continue;
@@ -5147,7 +5224,8 @@ void Ui::addDemo() {
 bool Ui::storeMidi(std::string* error) {
   std::string why = "there is no folder to keep it in";
   const bool ok = !profileFolder_.empty() && session::saveMidiMap(perform_.set().midi, midiMapPath(), &why);
-  tell(ok ? "MIDI map stored for every set without its own" : "the MIDI map was not stored: " + why);
+  if (ok) tell("MIDI map stored for every set without its own");
+  else refuse("the MIDI map was not stored: " + why);
   if (error) *error = ok ? "" : why;
   return ok;
 }
@@ -5157,7 +5235,7 @@ bool Ui::recallMidi(std::string* error) {
   std::string why = "nothing is stored yet";
   bool ok = !profileFolder_.empty() && fileExists(midiMapPath().c_str()) && session::loadMidiMap(midiMapPath(), &map, &why);
   if (ok) ok = changeMap([&](std::vector<MidiBinding>* m) { *m = map; });
-  else tell("no MIDI map to recall: " + why);
+  else refuse("no MIDI map to recall: " + why);
   if (error) *error = ok ? "" : why;
   return ok;
 }
@@ -5314,7 +5392,7 @@ int Ui::padDown(int track, int scene) {
   if (const session::Clip* clip = set.clip(cell.clip); !clip || clip->audio.empty())
     refuse((clip ? clip->name : std::string("this pad")) + (songProgress(cell.clip) >= 0.0 ? " is still being rendered" : " has no sound yet: EDIT, then IMPORT"));
   std::string why;
-  if (perform_.press(track, scene, &why) < 0 && !why.empty()) refuse(why);
+  if (perform_.press(track, scene, &why, songProgress(cell.clip) >= 0.0) < 0 && !why.empty()) refuse(why);
   return cell.clip;
 }
 
@@ -5349,10 +5427,10 @@ void Ui::actButton(const MidiBinding& b, bool down) {
       if (down && perform_.stopTrack(b.track) < 0) refuse("that did not stop: press it again");
       return;
     case MidiTarget::Mute:
-      if (down || !toggle) perform_.mixer().setMute(b.track, toggle ? !perform_.mixer().mute(b.track) : down);
+      if (down || !toggle) setMute(b.track, toggle ? !perform_.mixer().mute(b.track) : down);
       return;
     case MidiTarget::Solo:
-      if (down || !toggle) perform_.mixer().setSolo(b.track, toggle ? !perform_.mixer().solo(b.track) : down);
+      if (down || !toggle) setSolo(b.track, toggle ? !perform_.mixer().solo(b.track) : down);
       return;
     case MidiTarget::Repeat: {
       double& held = midiRepeat_[b.track];
@@ -5630,8 +5708,11 @@ void Ui::drawMidiMarks(ImDrawList* dl) {
     if (gFont->CalcTextSizeA(size, FLT_MAX, 0.0f, text.c_str()).x > room) text = text.substr(0, text.find(" ch "));
     text = fit(text, gFont, size, room);
     const ImVec2 t = gFont->CalcTextSizeA(size, FLT_MAX, 0.0f, text.c_str());
-    const ImVec2 at = corner ? ImVec2(right - t.x - S(3), box.min.y + S(1)) : ImVec2(box.min.x + S(3), box.max.y - t.y - S(2));
+    // A folded scene's name is at its foot: its tag goes in the top corner.
+    const bool high = folded_ && b.target == MidiTarget::Scene;
+    const ImVec2 at = corner ? ImVec2(right - t.x - S(3), box.min.y + S(1)) : ImVec2(box.min.x + S(3), high ? box.min.y + S(1) : box.max.y - t.y - S(2));
     const Box tag = corner ? rectOf(ImVec2(at.x - S(3), box.min.y), ImVec2(right, at.y + t.y + S(1)))
+                    : high ? rectOf(box.min, ImVec2(at.x + t.x + S(3), at.y + t.y + S(1)))
                            : rectOf(ImVec2(box.min.x, at.y - S(1)), ImVec2(at.x + t.x + S(3), box.max.y));
     if (pad) pad->tag = tag;
     dl->AddRectFilled(tag.min, tag.max, kGreen);

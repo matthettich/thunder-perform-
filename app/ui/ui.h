@@ -521,6 +521,16 @@ class Ui {
   bool stripShown_ = false, wasEditing_ = false;
   std::string refusal_;
   void refuse(const std::string& why);   // tell(), for a press that did nothing
+  // The pads that cannot play what they hold (Perform::deadClip), as one line, or "".
+  std::string deadPads() const;
+  std::string deadSaid_;
+  // The news line shows the newer of the error and the news; a click hides the error.
+  bool errorShown() const;
+  unsigned toldOver_ = 0;       // errorSerial_ at the last tell()
+  bool soundLost_ = false;      // said that the output is gone, not yet that it is back
+  int64_t lostFrames_ = 0;
+  void setMute(int track, bool on);   // and say it, when it changes
+  void setSolo(int track, bool on);
   void dismissStrip();
   void turnScenes();
   void turnTracks();

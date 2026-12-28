@@ -1338,6 +1338,17 @@ the CUE button was a little cut off on the cover.
 - **The news line says what changed** (`Ui::tell`, in the log too); `Ui::note` is the log's alone: the device's rate, the
   host's and the audio library's own words, launches and stops. A launch leaves the line as it is. No prefixes. The host's
   and the output's errors are said in plain words with what to do; the original is in the log.
+  A launch does take "press a pad" away. A desk's line shows the newer of the error and the news; a click hides the
+  error. Mute and solo say so from the mouse, a second finger and the controller alike.
+- **What did nothing, or went wrong, is seen** (`Ui::refuse`: the line, and on a phone the strip): a failed CUE, MIDI
+  STORE or RECALL, and a SAVE that left a song behind ("saved b.tpset, but NAME was not copied").
+- **A pad whose file is missing or did not load** (`Perform::deadClip`) is said when the set opens (one line, with how
+  many) and refuses a press with the reason: it would otherwise look like playing and be silent. A file that is there but
+  cannot be read is known once the engine loads the pads. A pad with no file yet and a song being rendered are as before.
+  A scene still goes as a whole, and says which pad will be silent.
+- **A lost output** is an error, "the sound output is gone: trying again", once; "the sound is back" once blocks are
+  asked for again, not when an open merely succeeds.
+- **Escape** in a group's name leaves the field; the next leaves the editor.
 - **Ten points is the floor** (`readable()`): what was made smaller to fit stops there and is cut with "...". Track, scene
   and stem names are 12 where they fit whole. Every word is drawn by one function, and `Ui::smallestType()` gives the
   smallest of the last frame; the tests hold it at 10 or more.

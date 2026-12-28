@@ -26,6 +26,14 @@ enum class Quantize { Inherit = -1, None = 0, Sixteenth, Eighth, Quarter, Half, 
 
 // A set's bounds, in one place: the engine's mixer has 32 tracks (mix.h, THUNDER_LIVE_TRACKS), and 256 scenes keeps a
 // grid sensible. The launcher's fixed per-track arrays are sized by kMaxTracks too.
+// Clamped by value. std::min and std::max hand references to temporaries around, and MSVC's optimiser read one after its
+// place on the stack was used again (the crash in test_ui's step6). Where `lo` is over `hi`, `lo` wins.
+template <class T>
+inline T within(T v, T lo, T hi) {
+  const T under = v > hi ? hi : v;
+  return under < lo ? lo : under;
+}
+
 constexpr int kMaxTracks = 32;
 constexpr int kMaxScenes = 256;
 

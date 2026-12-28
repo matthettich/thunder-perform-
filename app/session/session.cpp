@@ -142,7 +142,7 @@ bool parseCrossfaderCurve(const std::string& text, CrossfaderCurve* out) {
 }
 
 void crossfaderGains(double position, CrossfaderCurve curve, double* a, double* b) {
-  const double t = std::min(1.0, std::max(0.0, std::isfinite(position) ? position : 0.0));
+  const double t = within(std::isfinite(position) ? position : 0.0, 0.0, 1.0);
   double ga = 1.0 - t, gb = t;
   switch (curve) {
     case CrossfaderCurve::Smooth: {
