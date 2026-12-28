@@ -16,6 +16,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <iterator>
 #include <cstdlib>
 #include <cctype>
 
@@ -388,8 +389,37 @@ bool quantizeCell(const char* id, const char* label, const ImVec2& at, const ImV
   return changed;
 }
 
+// Where a peak sits on a meter: -48 dB at the near end, 0 dB at the far one. kHot is where it turns pink.
+float meterPlace(float v) { return v <= 0.001f ? 0.0f : std::max(0.0f, 1.0f + 20.0f * std::log10(v) / 48.0f); }
+constexpr float kHot = 0.7f;
+
+// A track's level along the bottom of its fader (decision 73), and what was drawn of it.
+struct Level {
+  float level, hold;
+  bool dim;
+  Ui::LevelBar* drawn;
+};
+
+void drawLevel(ImDrawList* dl, const Level& v, const ImVec2& a, const ImVec2& b) {
+  const float level = meterPlace(std::min(1.0f, v.level)), hold = meterPlace(std::min(1.0f, v.hold));
+  if (hold <= 0.0f) return;   // nothing when nothing sounds
+  const float left = a.x + S(1), w = b.x - S(1) - left, bottom = b.y - S(1), top = bottom - S(3), hot = meterPlace(kHot);
+  const ImU32 ink = fade(v.dim ? IM_COL32(0x14, 0x14, 0x14, 0x48) : kInk);
+  const ImU32 pink = fade(v.dim ? IM_COL32(0xFF, 0x2D, 0x8A, 0x60) : kPink);
+  if (level > 0.0f) dl->AddRectFilled(ImVec2(left, top), ImVec2(left + w * std::min(hot, level), bottom), ink);
+  if (level > hot) dl->AddRectFilled(ImVec2(left + w * hot, top), ImVec2(left + w * level, bottom), pink);
+  const float tick = left + std::min(w - S(1), w * hold);
+  dl->AddLine(ImVec2(tick, top), ImVec2(tick, bottom), pink, S(2));
+  v.drawn->bar.valid = true;
+  v.drawn->bar.min = ImVec2(left, top);
+  v.drawn->bar.max = ImVec2(std::max(left + w * level, tick + S(1)), bottom);
+  v.drawn->pink = level > hot;
+  v.drawn->dim = v.dim;
+}
+
 // The last widget as a fader: a trough, filled from `from` to where it is, and a cap of ink. Its name and value are in it.
-void drawFader(ImDrawList* dl, float at, float from, const char* label, const char* value, bool named, float capW = 0.0f) {
+void drawFader(ImDrawList* dl, float at, float from, const char* label, const char* value, bool named, float capW = 0.0f,
+               const Level* level = nullptr) {
   const ImVec2 a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax();
   const float cap = capW > 0.0f ? capW : S(6), h = b.y - a.y, inset = cap * 0.5f + S(2);
   const float x = a.x + inset + (b.x - a.x - 2.0f * inset) * std::min(1.0f, std::max(0.0f, at));
@@ -397,6 +427,8 @@ void drawFader(ImDrawList* dl, float at, float from, const char* label, const ch
   dl->AddRectFilled(a, b, fade(kPanel));
   dl->AddRectFilled(ImVec2(std::min(x0, x), a.y), ImVec2(std::max(x0, x), b.y), fade(kPanel2));
   if (from > 0.0f) dl->AddLine(ImVec2(x0, a.y), ImVec2(x0, b.y), fade(kDim), S(1));
+  // Before the value and the cap, so it is never over them.
+  if (level) drawLevel(dl, *level, a, b);
   dl->AddRect(a, b, fade(kInk), 0.0f, 0, S(1));
   const float size = tiny();
   const float y = a.y + (h - size) * 0.5f;
@@ -629,6 +661,8 @@ bool Ui::loadSet(const std::string& path, std::string* error) {
   forgetStems();
   askedScene_ = runScene_ = markedScene_ = -1;
   for (Count& c : count_) c = Count();
+  std::fill(std::begin(trackLevel_), std::end(trackLevel_), 0.0f);
+  std::fill(std::begin(trackHold_), std::end(trackHold_), 0.0f);
   closeGroups();
   dropSongs();
   // The set's own folder is what its stored audio paths are relative to; only a set that loaded may name it.
@@ -1999,6 +2033,8 @@ void Ui::onHostStopped() {
   tonePlaying_ = false;
   level_ = 0.0f;
   hold_ = 0.0f;
+  std::fill(std::begin(trackLevel_), std::end(trackLevel_), 0.0f);
+  std::fill(std::begin(trackHold_), std::end(trackHold_), 0.0f);
   letGoMidi();
   perform_.hostStopped();
 }
@@ -2278,13 +2314,15 @@ void Ui::pump() {
   perform_.collect();
   const double now = nowSeconds();
   watchOutput(now);
-  const double dt = std::min(0.25, std::max(0.0, now - lastMeter_));
+  const double gap = now - lastMeter_;
+  const double dt = std::min(0.25, std::max(0.0, gap));
   lastMeter_ = now;
 
   const float peak = host_.takePeak();
   const float decay = (float)std::exp(-dt * 5.0);
   level_ = std::max(peak, level_ * decay);
   hold_ = std::max(level_, hold_ - (float)dt * 0.35f);
+  meterTracks(gap, (float)dt);
 
   const std::string lines = host_.drain();
   size_t from = 0;
@@ -2311,6 +2349,27 @@ void Ui::pump() {
     autosavedAt_ = now;
     if (checkUnsaved(false)) autosaveNow();
     else if (autosaved_) forgetAutosave();   // undone back to the file
+  }
+}
+
+// Each track's level (decision 73): as OUT's, fast up, a slow decay and a slower tick. A track that posts nothing (its
+// effects asleep, the audio stopped) falls to nothing by itself.
+void Ui::meterTracks(double gap, float dt) {
+  // After a pause the engine's ring held only the oldest records; out of sight nothing is drawn. Both are taken and
+  // thrown away.
+  const bool drop = away_ || gap > 0.25;
+  const float decay = std::exp(-dt * 5.0f);
+  const int tracks = perform_.set().trackCount();
+  for (int t = 0; t < session::kMaxTracks; t++) {
+    float peak = perform_.takeTrackPeak(t);
+    if (drop) peak = 0.0f;
+    if constexpr (perform::kTrackLevelPostFader) peak *= (float)perform_.mixer().trackGain(t);
+    float& level = trackLevel_[t];
+    float& hold = trackHold_[t];
+    level = std::max(peak, level * decay);
+    if (level < 0.001f) level = 0.0f;
+    hold = std::max(level, hold - dt * 0.35f);
+    if (t >= tracks) level = hold = 0.0f;   // a track that was taken away
   }
 }
 
@@ -2365,6 +2424,7 @@ void Ui::frame() {
   barCells_.clear();
   padMarks_.clear();
   editBox_ = outBox_ = masterBox_ = setBox_ = Box();
+  for (LevelBar& b : levelBars_) b = LevelBar();
   stopAllBox_ = trackPageBox_ = scenePageBox_ = headsBox_ = Box();
   viewBox_[0] = viewBox_[1] = Box();
   headMarks_.clear();
@@ -2924,13 +2984,12 @@ void Ui::topBar(const ImVec2& origin, float width, float height, bool mapping) {
     const ImVec2 end(at.x + size.x, at.y + size.y);
     drawCell(dl, at, end, nullptr, "", kPanel, kInk);
     const float level = std::min(1.0f, std::max(0.0f, level_)), hold = std::min(1.0f, std::max(0.0f, hold_));
-    const auto place = [](float v) { return v <= 0.001f ? 0.0f : std::max(0.0f, 1.0f + 20.0f * std::log10(v) / 48.0f); };
     const ImVec2 a(at.x + S(7), end.y - S(18)), b(end.x - S(7), end.y - S(8));
     dl->AddRectFilled(a, b, fade(kPanel2));
-    const float w = b.x - a.x, hot = place(0.7f);
-    dl->AddRectFilled(a, ImVec2(a.x + w * std::min(hot, place(level)), b.y), fade(kInk));
-    if (place(level) > hot) dl->AddRectFilled(ImVec2(a.x + w * hot, a.y), ImVec2(a.x + w * place(level), b.y), fade(kPink));
-    const float peak = a.x + std::min(w - S(1), w * place(hold));   // a full one stays inside the meter
+    const float w = b.x - a.x, hot = meterPlace(kHot);
+    dl->AddRectFilled(a, ImVec2(a.x + w * std::min(hot, meterPlace(level)), b.y), fade(kInk));
+    if (meterPlace(level) > hot) dl->AddRectFilled(ImVec2(a.x + w * hot, a.y), ImVec2(a.x + w * meterPlace(level), b.y), fade(kPink));
+    const float peak = a.x + std::min(w - S(1), w * meterPlace(hold));   // a full one stays inside the meter
     if (hold > 0.001f) dl->AddLine(ImVec2(peak, a.y), ImVec2(peak, b.y), fade(kPink), S(2));
     char db[24] = "-inf dB";
     if (hold > 0.001f) std::snprintf(db, sizeof db, "%.1f dB", 20.0 * std::log10((double)hold));
@@ -3778,7 +3837,9 @@ void Ui::gridAndMixer(const ImVec2& origin, float width, const Bands& bands) {
     const double gain = session::MixerState::faderGain(mix.volume(t));
     if (gain > 0.0005) std::snprintf(number, sizeof number, mix.volume(t) == session::MixerState::kUnityVolume ? "0 dB" : roomy ? "%+.1f dB" : "%+.1f", 20.0 * std::log10(gain));
     else std::snprintf(number, sizeof number, "OFF");
-    drawFader(dl, (float)mix.volume(t) / 255.0f, 0.0f, "VOL", number, named && !phone_, phone_ ? S(8) : 0.0f);
+    // Dimmed when the track is not heard: muted, soloed out, its fader down or crossfaded away.
+    const Level level{trackLevel_[t], trackHold_[t], mix.trackGain(t) < 0.0005, &levelBars_[t]};
+    drawFader(dl, (float)mix.volume(t) / 255.0f, 0.0f, "VOL", number, named && !phone_, phone_ ? S(8) : 0.0f, &level);
   };
   // Mute is on ink when it is on (pink is for playing and queued); solo is the green bus block decision 27 kept for the
   // mixer. Both are latching: a press is the whole gesture, unlike the grid's gate pads.

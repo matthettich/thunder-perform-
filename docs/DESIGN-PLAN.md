@@ -14,7 +14,7 @@ From the design review of 25 Dec 2026, approved by Matt. Mockups, now beside new
 | 6 EDIT and STEMS keep the crossfader | PR #31, decision 69, with the Fold's fixes (decision 70) |
 | 7 Desktop mixer on one page | PR #32, decision 71 |
 | 8 Stem groups by name; words and type | PR #33, decision 72 |
-| 9 Level per track | The proposal is written (`ENGINE-PROPOSALS.md`, part 3): no engine change is needed. Waits for Matt's answer |
+| 9 Level per track | Draft PR, waits for Matt's answer (before or after the fader): no engine change, decision 73, `ENGINE-PROPOSALS.md` part 3 |
 
 ## Before going on
 

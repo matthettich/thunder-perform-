@@ -3,7 +3,7 @@
 //
 //   thunder_perform_shot --out shot.ppm [--playing] [--seconds N] [--set FILE.tpset] [--stems SONG [--groups]]
 //                        [--home DIR --grid TRACKS SCENES] [--queue] [--unsaved] [--ask-open] [--ask-quit] [--one-set] [--saved]
-//                        [--edit-on] [--error] [--long]
+//                        [--edit-on] [--error] [--long] [--levels]
 //
 // `--set` opens a .tpset instead of the starter set; its folder is what the set's stored audio paths are relative to.
 //
@@ -204,6 +204,7 @@ int main(int argc, char** argv) {
   std::string stems;     // a song put on the first pad with eight groups, on the STEMS page; nothing is rendered
   bool groups = false;   // ... and its group editor
   bool groupList = false;   // ... with the list of groups open on its first track
+  bool levels = false;   // with --grid and --playing: the tracks' levels, one muted, one faded down and one hot
   bool queue = false;    // the pads' states: with --playing, a queued, two ending and a silent one; a band gone and a mute
   double seconds = 0.6;
   int edge = 0;   // with --import: 1 IN or 2 OUT picked on the wave
@@ -241,6 +242,7 @@ int main(int argc, char** argv) {
     else if (a == "--groups") groups = true;
     else if (a == "--list") groups = groupList = true;
     else if (a == "--queue") queue = true;
+    else if (a == "--levels") levels = true;
     else if (a == "--grid" && i + 2 < argc) { gridTracks = std::atoi(argv[++i]); gridScenes = std::atoi(argv[++i]); }
     else if (a == "--import" && i + 1 < argc) import = argv[++i];   // into the second scene's first pad, with EDIT on
     else if (a == "--seconds" && i + 1 < argc) seconds = std::atof(argv[++i]);
@@ -354,6 +356,15 @@ int main(int argc, char** argv) {
     mix.setSolo(5 % tracks, true);
     mix.setSend(5 % tracks, 0, 30);
     mix.setEq(5 % tracks, 2, 120);
+  }
+  if (levels) {
+    ui.edit([](tp::session::Set* s, std::string*) {
+      for (int r = 0; r < s->sceneCount(); r++)
+        if (tp::session::Clip* clip = s->inGrid(3, r) ? s->clip(s->clipAt(3, r)) : nullptr) clip->gainDb = 14.0;
+      return true;
+    }, "shot");
+    ui.perform().mixer().setMute(1, true);
+    ui.perform().mixer().setVolume(2, 0);
   }
   ui.setCueing(cue);
   if (unsaved || ask) ui.edit([](tp::session::Set* s, std::string*) { s->name = "First Set"; return true; }, "shot");

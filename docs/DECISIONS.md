@@ -1353,3 +1353,24 @@ the CUE button was a little cut off on the cover.
 - **Ten points is the floor** (`readable()`): what was made smaller to fit stops there and is cut with "...". Track, scene
   and stem names are 12 where they fit whole. Every word is drawn by one function, and `Ui::smallestType()` gives the
   smallest of the last frame; the tests hold it at 10 or more.
+
+## 73. DRAFT, waiting for Matt: a level per track, in the VOL trough (design plan step 9)
+
+Built as `ENGINE-PROPOSALS.md` part 3 proposes, with no change in Thunder Plus. Not merged: Matt has not yet said
+**before or after the fader**. `kTrackLevelPostFader` (`app/perform/perform.h`) is the one switch.
+
+- **What is read:** the peak out of the eighth effect slot of each track (`FXLVL`, `thunder_live_meters_set`): after EQ,
+  filter, delay and reverb, before fader, mute, crossfader, pan and MASTER. So a track that is down is seen playing.
+  `false` (the draft's default) draws that; `true` multiplies it by `MixerState::trackGain`, and a track that is not heard
+  then has nothing.
+- **Threads:** the subscription is sent in `EnginePads::open()`, before the audio thread is the command ring's producer.
+  The UI thread empties the engine's event ring in `collect()`, also with no window. Nothing new runs in the app's audio
+  code; the engine takes the peaks.
+- **The meter:** as OUT: -48 to 0 dB, pink over -3 dB, fast up, a slow decay, a pink tick held a little. 3 points high
+  inside the bottom of VOL, under the value and the cap, grey when the track is not heard. No number. None when silent.
+- **After a gap** of over 0.25 s, and with the app out of sight, what was waiting is thrown away. A set swapped in starts
+  with none.
+- **Cost, measured on a Linux build machine (2 cores), not on a phone:** 32 sounding tracks, blocks of 128 at 48 kHz:
+  about 0.86 ms a block without the watch and 0.92 ms with it, +62 to +72 us, 7 to 8% of the engine's render and 2.5% of
+  the block's 2.67 ms. The test signal was noise, which is hard on a peak scan. If the phone cannot spare it, part 3.4 of
+  the proposal (a new engine call) is the other way, and needs Matt's yes for the engine.

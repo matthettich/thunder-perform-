@@ -133,8 +133,18 @@ A fader-following level needs neither: the UI can multiply the pre-fader peak by
 - **For Matt to decide:** pre-fader (recommended) or following the fader. Nothing here changes Thunder Plus, so nothing needs
   his OK for the engine. The new call in 3.4, or fixing the `mix.h:175` comment, would be an engine change to ask about.
 
-## 3.8 Not verified
+## 3.8 Verified (28 Dec 2026, a draft of 3.2; decision 73)
 
-Nothing was built or run. Unverified: that slot 7 reads the level as described in a real launcher run (from reading
-`runSlot`; slots start "on" and slot switches unset); the CPU figures; that `thunder_live_meters_set` fits in the command ring
-after `open()`'s commits (ring is 256, commits are 32); what the unpolled ring does today beyond reading `LiveHost::post`.
+Built and run on a Linux build machine (2 cores), engine `6e4c0ec`, offline and on the null device. Not on a phone.
+
+- **Slot 7 carries the level:** with the fader at 0 dB it equals the peak heard (0.250 for 0.250); it stays with the fader
+  at 0, muted and crossfaded out; it follows the EQ and a reverb's tail.
+- **The command ring:** after `open()` 33 of 256 places are taken (32 commits and the subscription), and
+  `thunder_live_meters_set` returns OK.
+- **The unpolled ring, before:** it filled with the engine's own records and dropped its first after 104 s (950 dropped in
+  200 s), with no effect the app could see, since it reads none. Watched and not polled, 32 tracks drop after 1.0 s.
+- **Watched and polled 60 times a second,** 32 tracks, 10 s: `evt_dropped` 0.
+- **Output:** bit-equal with and without the watch (eight tracks, sends and a filter in use).
+- **Cost,** 32 sounding tracks, 128 frames at 48 kHz, median of 14 runs each: flat knobs 854 us a block without, 915 us
+  with (+62 us, +7.2%); EQ, filter and sends in use 881 and 953 us (+72 us, +8.2%). That is about 2.5% of the block's
+  2,667 us. "Without" is no `F_METERS` and no subscription. The signal was noise. **The phone is still to be measured.**

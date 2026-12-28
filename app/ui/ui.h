@@ -344,6 +344,13 @@ class Ui {
   // LAUNCH, OUT; then MASTER, SET, EDIT, CUE, MIDI on a desk and CUE, MIDI, EDIT on a phone (decisions 64, 66).
   const std::vector<Box>& barCells() const { return barCells_; }
   Box outBox() const { return outBox_; }         // the bar's OUT meter
+  // A track's level in its VOL trough (decision 73, DRAFT), as the last frame drew it: no valid box when there is none.
+  // `bar` is what is filled or ticked, `pink` over the hot point, `dim` a track that is not heard.
+  struct LevelBar {
+    Box bar;
+    bool pink = false, dim = false;
+  };
+  LevelBar levelBar(int track) const { return track >= 0 && track < session::kMaxTracks ? levelBars_[track] : LevelBar(); }
   // Where error() is shown: the line of news, or, on a phone without that line, a strip over the track heads, which also
   // says for a moment why a press did nothing. A tap or a few seconds take the strip away; error() stays.
   Box errorBox() const { return errorBox_; }
@@ -840,6 +847,11 @@ class Ui {
   float level_ = 0.0f;          // the meter, fast attack and a slow decay
   float hold_ = 0.0f;           // the peak tick, slower still
   double lastMeter_ = 0.0;
+  // The same pair for each track (decision 73), and what the last frame drew of them.
+  float trackLevel_[session::kMaxTracks] = {};
+  float trackHold_[session::kMaxTracks] = {};
+  LevelBar levelBars_[session::kMaxTracks];
+  void meterTracks(double gap, float dt);
   std::string error_;
   std::vector<std::string> log_;   // oldest first, at most 8
 };

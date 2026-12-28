@@ -10,6 +10,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstring>
+#include <iterator>
 #include <filesystem>
 #include <utility>
 #include <thread>
@@ -132,6 +133,7 @@ bool EnginePads::open(int sampleRate, std::string* error) {
   // Room for a whole set's samples (32-bit float in memory): the engine's own default is a phone song's.
   o.max_pad_bytes = padBudget_ ? padBudget_ : kPadBytes;
   o.flags = THUNDER_LIVE_F_EFFECTS;   // the track effects (the EQ and the filter); no MIDI, no master chain
+  if (wantLevels_) o.flags |= THUNDER_LIVE_F_METERS;   // ... and their levels can be watched
   char why[256];
   why[0] = 0;
   thunder_live* made = thunder_live_create(&o, why, sizeof why);
@@ -174,6 +176,18 @@ bool EnginePads::open(int sampleRate, std::string* error) {
       eqSent_[t][k] = true;   // flat is what the plan says already
     }
   }
+  // The level out of every track's effects (decision 73). A command too, so it is sent here, before the audio thread is
+  // the ring's producer. Refused: there are no track levels, and nothing else changes.
+  levels_ = false;
+  std::fill(std::begin(peaks_), std::end(peaks_), 0.0f);
+  if (wantLevels_) {
+    thunder_live_meters_spec watch;
+    std::memset(&watch, 0, sizeof watch);
+    watch.size = (uint32_t)sizeof watch;
+    watch.kinds = THUNDER_LIVE_MK_FXLVL;
+    watch.fx_tracks = 0xffffffffull;
+    levels_ = thunder_live_meters_set(made, &watch) == THUNDER_LIVE_OK;
+  }
   host_.setPadRender(this);   // the callback renders it from its next block on
   return true;
 }
@@ -191,6 +205,8 @@ void EnginePads::close() {
   for (std::string& path : failedPath_) path.clear();
   for (auto& ids : layerIds_) ids.clear();
   loaded_ = 0;
+  levels_ = false;
+  std::fill(std::begin(peaks_), std::end(peaks_), 0.0f);
 }
 
 void EnginePads::setStemFader(int clip, int id, const session::StemFader& f) {
@@ -576,7 +592,36 @@ void EnginePads::followEq(double bpm) {
 }
 
 void EnginePads::collect() {
-  if (live_) thunder_live_collect(live_);
+  if (!live_) return;
+  thunder_live_collect(live_);
+  drainEvents();
+}
+
+void EnginePads::dropTrackPeaks() {
+  if (live_) drainEvents();
+  std::fill(std::begin(peaks_), std::end(peaks_), 0.0f);
+}
+
+void EnginePads::drainEvents() {
+  // Everything in the ring, of every kind: nothing but the levels is read, and a ring left full loses the newest. The
+  // passes are bounded: the ring's 1024 records are under 16 buffers, and the audio thread adds while this reads.
+  alignas(8) uint8_t buf[4096];
+  for (int pass = 0; pass < 32; pass++) {
+    const int bytes = thunder_live_poll(live_, buf, (int)sizeof buf);
+    if (bytes <= 0) return;
+    for (int at = 0; at + (int)sizeof(thunder_live_ev_head) <= bytes;) {
+      thunder_live_ev_head head;
+      std::memcpy(&head, buf + at, sizeof head);
+      if (head.bytes == 0) break;
+      if (head.type == THUNDER_LIVE_EV_FXLVL) {
+        thunder_live_ev_fxlvl e;
+        std::memcpy(&e, buf + at, sizeof e);
+        // The last of the eight slots is the end of the track's chain (see the plan in open()).
+        if (e.track >= 0 && e.track < session::kMaxTracks && (e.slots & 0x80u) && e.lvl[7] > peaks_[e.track]) peaks_[e.track] = e.lvl[7];
+      }
+      at += head.bytes;
+    }
+  }
 }
 
 void EnginePads::waitPadsAdopted() {

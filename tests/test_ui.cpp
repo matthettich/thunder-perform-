@@ -2953,6 +2953,113 @@ static LONG WINAPI sayCrash(EXCEPTION_POINTERS* info) {
 }
 #endif
 
+namespace level_tests {
+
+using tp::ui::Ui;
+using Box = tp::ui::Ui::Box;
+using Mix = tp::ui::Ui::MixControl;
+using phone_tests::make;
+
+// A level a track in the VOL trough (decision 73): a loud, a middling and a silent clip, on the null device.
+void levels(tp::HostCore& host, const std::filesystem::path& root) {
+  const std::filesystem::path dir = root / "levels";
+  std::filesystem::create_directories(dir / "media");
+  const char* const kFiles[4] = {"mid", "hot", "silent", "mid"};
+  const float kPeaks[3] = {0.25f, 0.95f, 0.0f};
+  for (int i = 0; i < 3; i++) {
+    const std::string file = (dir / "media" / (std::string(kFiles[i]) + ".wav")).string();
+    writeWav(file, 96000);
+    std::fstream f(file, std::ios::binary | std::ios::in | std::ios::out);
+    f.seekp(44);
+    for (int k = 0; k < 96000; k++) {
+      const unsigned v = (unsigned)(int)std::lround(kPeaks[i] * 32767.0f * std::sin((float)k * 0.0575f)) & 0xffffu;
+      f.put((char)(v & 255));
+      f.put((char)(v >> 8));
+    }
+  }
+  tp::session::Set set;
+  set.reset(8, 4);
+  set.name = "levels";
+  set.quantize = tp::session::Quantize::None;
+  for (int t = 0; t < 4; t++) {
+    tp::session::Clip c;
+    c.name = kFiles[t];
+    c.audio = std::string("media/") + kFiles[t] + ".wav";
+    c.frames = 96000;
+    c.rate = 48000;
+    c.loop = true;
+    set.addClip(t, 0, c);
+  }
+  const std::string path = (dir / "levels.tpset").string();
+  std::string why;
+  check(tp::session::saveSet(set, path, &why), "levels: a set " + why);
+
+  ImGuiIO& in = ImGui::GetIO();
+  const ImVec2 was = in.DisplaySize;
+  in.DisplaySize = ImVec2(1280, 800);
+  in.AddMousePosEvent(-1.0f, -1.0f);
+  {
+    Ui ui(host, make(8, 4));
+    check(ui.loadSet(path, &why), "levels: it opens " + why);
+    frame(ui, 3);
+    check(!ui.levelBar(0).bar.valid && !ui.levelBar(1).bar.valid, "levels: nothing before anything sounds");
+    for (int t = 0; t < 4; t++) ui.perform().press(t, 0);
+    const auto until = [&](const std::function<bool()>& done) {
+      const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(15);
+      while (!done() && std::chrono::steady_clock::now() < end) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        frame(ui);
+      }
+      return done();
+    };
+    const auto width = [&](int t) {
+      const Box b = ui.levelBar(t).bar, v = ui.mixBox(t, Mix::Volume);
+      return b.valid ? (b.max.x - b.min.x) / (v.max.x - v.min.x) : 0.0f;
+    };
+    check(until([&] { return width(0) > 0.65f && ui.levelBar(1).pink && ui.levelBar(3).bar.valid; }), "levels: the clips that sound have a bar");
+    check(width(0) > 0.65f && width(0) < 0.8f && !ui.levelBar(0).pink && !ui.levelBar(0).dim, "levels: -12 dB is three quarters of the way, in ink (" + std::to_string(width(0)) + ")");
+    check(ui.levelBar(1).pink && width(1) > 0.93f, "levels: over -3 dB it turns pink (" + std::to_string(width(1)) + ")");
+    check(!ui.levelBar(2).bar.valid && !ui.levelBar(4).bar.valid, "levels: a silent clip and a silent track have none");
+
+    // Inside the bottom of the trough on every layout, under the value's line.
+    for (const ImVec2 size : {ImVec2(1280, 800), ImVec2(1280, 560), ImVec2(843, 543), ImVec2(475, 694), ImVec2(694, 475)}) {
+      in.DisplaySize = size;
+      frame(ui, 3);
+      const std::string at = "levels, " + std::to_string((int)size.x) + "x" + std::to_string((int)size.y) + ": ";
+      const bool shown = until([&] { return ui.levelBar(0).bar.valid; });
+      const Box b = ui.levelBar(0).bar, v = ui.mixBox(0, Mix::Volume);
+      check(shown && v.valid && b.min.x >= v.min.x && b.max.x <= v.max.x && b.max.y <= v.max.y && b.min.y > (v.min.y + v.max.y) * 0.5f + 5.0f &&
+                b.max.y - b.min.y < 5.0f,
+            at + "the bar is inside the bottom of VOL (" + std::to_string(b.min.y) + " in " + std::to_string(v.min.y) + " .. " + std::to_string(v.max.y) + ")");
+    }
+    in.DisplaySize = ImVec2(1280, 800);
+    frame(ui, 3);
+
+    ui.perform().mixer().setMute(0, true);
+    ui.perform().mixer().setVolume(1, 0);
+    frame(ui, 2);
+    if (!tp::perform::kTrackLevelPostFader) {
+      check(until([&] { return ui.levelBar(0).dim && ui.levelBar(1).dim; }) && width(0) > 0.65f && width(1) > 0.9f,
+            "levels: muted, or with its fader down, a track still shows what it plays, dimmed");
+    } else {
+      check(until([&] { return !ui.levelBar(0).bar.valid && !ui.levelBar(1).bar.valid; }), "levels: after the fader, muted or down is nothing");
+    }
+    ui.setMixPage(1);
+    frame(ui, 2);
+    ui.perform().stop();
+    check(until([&] { return !ui.levelBar(0).bar.valid && !ui.levelBar(1).bar.valid && !ui.levelBar(3).bar.valid; }), "levels: stopped, they fall to nothing");
+    ui.perform().press(3, 0);
+    check(until([&] { return ui.levelBar(3).bar.valid; }), "levels: and come back");
+    host.stop();
+    ui.onHostStopped();
+    frame(ui, 2);
+    check(!ui.levelBar(3).bar.valid, "levels: a host that stopped leaves none");
+  }
+  in.DisplaySize = was;
+}
+
+}  // namespace level_tests
+
 int main() {
 #if defined(_WIN32)
   std::setvbuf(stdout, nullptr, _IONBF, 0);
@@ -5170,6 +5277,7 @@ int main() {
   words_tests::news(host);
   words_tests::wrong(host);
   words_tests::type(host);
+  level_tests::levels(host, std::filesystem::temp_directory_path() / "tp-ui-levels-test");
   phone_tests::step6Touch(host, std::filesystem::temp_directory_path() / "tp-ui-step6-test");
 
   tp::ui::shutdown();

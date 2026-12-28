@@ -51,6 +51,7 @@ bool Perform::setSet(const session::Set& set, std::string* error) {
   if (wasRunning) host_.stop();
   clockReady_.store(false, std::memory_order_release);
   pads_->allPadsStopped();
+  enginePads_.dropTrackPeaks();
   cue_.stop();
   launcher_.setSet(set);
   mixer_.load(set);   // the new set's fader positions: its file is the truth a swap brings in

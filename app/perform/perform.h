@@ -54,6 +54,11 @@ namespace perform {
 // launching it into silence.
 constexpr int kEnginePads = 256;
 
+// DRAFT (docs/DECISIONS.md item 73, waiting for Matt): what a track's level in its VOL trough follows. false: the track's
+// effects' output, before its fader, mute, crossfader and pan, so a track that is down can be seen playing and brought in.
+// true: that level times MixerState::trackGain (pan and MASTER aside). This is the one switch.
+constexpr bool kTrackLevelPostFader = false;
+
 // One change the launcher decided on, at the frame it lands on. `frame` is a host frame: the count the audio output
 // has rendered since start(), the same timeline the engine's `at` takes.
 struct PadEvent {
@@ -156,7 +161,20 @@ class EnginePads final : public PadOutput, public PadRender {
   // `bpm` is for the delay, whose time is in beats.
   void followEq(double bpm = 120.0);
   bool hasEq() const { return hasEq_; }
-  void collect();   // control thread, now and then: frees the sample buffers the engine has finished with
+  // Control thread, now and then: frees the sample buffers the engine has finished with, and empties the engine's event
+  // ring, keeping each track's largest level. The ring holds about a second of 32 tracks.
+  void collect();
+  // ---- track levels (decision 73) --------------------------------------------------------------------------------
+  // Before open(): false leaves the engine unwatched (what the tests and a measurement compare against).
+  void setTrackLevels(bool on) { wantLevels_ = on; }
+  bool trackLevels() const { return levels_; }   // the engine took the subscription
+  // The control thread's: the largest peak of `track` collect() has seen since it was last asked, linear, at the end of
+  // the track's effects (before its fader). 0 when nothing was posted.
+  float takeTrackPeak(int track) {
+    return track >= 0 && track < session::kMaxTracks ? std::exchange(peaks_[track], 0.0f) : 0.0f;
+  }
+  // Throws away what is waiting: it belongs to a set that is gone.
+  void dropTrackPeaks();
   // Control thread, with the audio running: waits (at most kAdoptWaitMs) until the audio side has adopted the pads a
   // loadPads() published. The engine applies a quantum's commands BEFORE it adopts that quantum's pads, so a pad start
   // queued in the same quantum as the publish would play a pad the engine does not have yet. Two quanta are waited for:
@@ -218,6 +236,9 @@ class EnginePads final : public PadOutput, public PadRender {
   float eqNow_[session::kMaxTracks][kKnobs] = {};
   bool eqSent_[session::kMaxTracks][kKnobs] = {};
   double echoSecs_[session::kMaxTracks] = {};
+  void drainEvents();   // control thread: the engine's one event consumer
+  bool wantLevels_ = true, levels_ = false;
+  float peaks_[session::kMaxTracks] = {};   // control thread
   std::atomic<bool> snapMixer_{true};   // the next values are set at once and not faded to (a new engine, a new set)
   std::atomic<int64_t> padFrames_[kEnginePads] = {};   // each pad's length in the device's frames: a legato start's end
   std::vector<float> left_, right_;   // the engine's own buffers, sized in open(): nothing is allocated after it
@@ -369,6 +390,8 @@ class Perform final : private BlockSink {
   void collect();
   bool stretching() const { return stretching_; }
   EnginePads* enginePads() { return pads_ == &enginePads_ ? &enginePads_ : nullptr; }
+  // EnginePads::takeTrackPeak (collect() gathers them).
+  float takeTrackPeak(int track) { return enginePads_.takeTrackPeak(track); }
 
   // The folder the open set's stored audio paths resolve against ("" when it was not loaded from a file). Setting it
   // makes the set's clips load into the engine again, so a shell that opens a set with a folder sets it before play().
