@@ -1136,9 +1136,247 @@ there is no copy in this repository.
 - **The clip follows the song.** When the file is rendered again or imported again over the clip, its groups are the new
   ones: faders of ids that stay are kept, the others dropped, new ones at 0 dB. Tracks picked in this app are not replaced.
 - **CLEAR turns it off for that clip** (`stemsOff` in the set), through later renders and imports, until MAKE.
+- **UNDO (decision 67):** stems a song makes by itself are no step. The history's copies of the clip follow the song too,
+  so UNDO and REDO do not lose them, and REDO stays. CLEAR and MAKE are a person's steps; UNSAVED is not set by the app's
+  own following.
 - **The group editor** of such a song offers SONG'S STEMS (first, unless the clip has picked tracks) or PICK TRACKS. A song
   without STEM has the screen it had.
 - **A group inside another's bus** is named in one line when the inner one has the higher number: the lower is taken out first
   and takes it along.
 - **Keys:** a set of stem files is named by the groups' kind and ids, and by the tracks only for picked ones. A plain
   render's key is as before.
+
+## 64. The bar's cells share the width; OUT and MASTER are cells
+
+**Decision.** Step 1 of the design plan.
+
+- **A row's cells share its whole width** in the mockups' proportions: one row on a desk and unfolded, two folded. OUT is a cell, so nothing is drawn over LAUNCH.
+- **EDIT is in the bar on a phone.** A desk (over 1060 points) keeps it under the scenes (until 66), and gets MASTER and SET in the bar. A second finger works EDIT and MASTER.
+- **MASTER is the set's master volume,** and ends at 0 dB (224): the engine's master has nothing above it, so a larger stored value shows and plays as 0 dB.
+  It is dragged, never placed where it is touched, so the room cannot jump; a double click is 0 dB.
+  A phone has it in the SET panel.
+- **A controller moves it** as `master`. An older build leaves that binding out of a map. On a phone, while controls are mapped, the OUT meter stands for it,
+  since the mapping panel is where the SET panel would be.
+
+## 65. Pads say what is due, and the running row is marked
+
+**Decision.** Step 2 of the design plan.
+
+- **A playing pad keeps its colour band.** A queued one has a thick pink frame and a pink block with the beats until it
+  starts; an ending one (a stop or another clip due on its track) an ink block with the beats left. A held repeat's next
+  turn, or the same clip pressed again, is just playing. A one-shot near its own end is not marked: that frame is not
+  published.
+- **Beats are whole, rounded up, at least 1,** from the frame the audio thread published. After a tempo change the old
+  number stays until the frame is retimed. No number when no frame is known or the transport is stopped; over 99 is 99.
+- **A clip with no sound is hatched, never pink,** also while its track has it.
+- **The running row** is the scene launched last (finger, mouse or controller), from when one of its clips starts until
+  none plays. Without one, a row whose clips all play. One row at most.
+- **Pink is playing and queued.** A stem that is off and an EQ band at zero are hatched; MUTE and MAKE are on ink; the
+  picked control while mapping has a thick green frame.
+- **A pad's controller tag is in its top right corner,** with the name below it.
+
+## 66. STOP ALL, and the grid's corner turns the pages
+
+**Decision.** Step 3 of the design plan.
+
+- **STOP ALL** is under the scenes, in the stop row ("ALL" where the column is narrow). Each track with a clip playing or a
+  launch waiting gets the press its own STOP would, so it stops at its line. A track with nothing gets none. It is not the
+  transport's stop: the clock runs on. A second finger works it with EDIT on too. A controller presses it as `stopAll`.
+- **A full press queue** refuses, and the news says so once.
+- **The corner above the scenes** has the next scenes and the next tracks, half each when both have pages. The wheel over
+  the grid still turns the scenes.
+- **A desk has EDIT in the bar** too (SET EDIT CUE MIDI), until its clip panel needs no EDIT. This replaces "under the
+  scenes" in decision 64.
+- **A press is in the queue or in the published state, never in neither.** The audio thread hands the queue's slots back after it has
+  published what became of them, so STOP ALL cannot miss a launch that lands as it looks. No lock, nothing allocated.
+
+## 67. UNDO and unsaved work
+
+**Decision.** Step 4 of the design plan.
+
+- **UNDO and REDO** are in the panel's title line, with Ctrl / Cmd + Z, Ctrl / Cmd + Shift + Z and Ctrl + Y. 50 steps.
+  A drag, or the same edit on the same pad within a second, is one step. Opening a set empties the history.
+- **The mixer, crossfader, master, tempo and stem faders are not undone:** they stay where the hand left them. The
+  controller's map is saved but not undone either.
+- **The music goes on.** An undo goes through `editSet`. An index that a track plays or waits for, or that is cued, keeps
+  its clip; a different clip that comes back to that index gets a free one. A clip that the restored set no longer has on
+  its track stops at its line, as CLEAR does, and UNDO before that line keeps it playing. Which clip is which is kept by the
+  window, not written to the file.
+- **CLEAR of a queued clip calls off its launch.** A press still waiting in the queue for a clip that has left its pad is
+  dropped.
+- **What the app does by itself is not a step.** A tempo found on import, a finished render and made stems are written into
+  the history's copies of that clip, so UNDO does not lose them. A render that lands while its clip is undone is asked for
+  again on REDO. FIND, TRIM and WARP are a person's edits and are steps.
+- **UNSAVED** is what SAVE would write against what it last read or wrote, so undoing back to there is saved. It is in the
+  SET title, and UNDO / REDO are where the panel is: hidden with the panel on a phone.
+- **OPEN and quitting ask** in the panel's place when something is unsaved. A save that fails or is cancelled leaves the
+  question up. A tempo heard after SAVE leaves the set unsaved; a render that lands does not.
+- **The phone keeps one set, which OPEN replaces.** So it asks of a saved set too (not the untouched starter), and SAVE
+  there is KEEP A COPY, THEN OPEN: a `.tpset` wherever the person chooses. A cancelled or failed copy opens nothing. The
+  copy holds the set, not its sounds, which stay on the phone.
+- **The desk autosaves** every 30 seconds while unsaved, as the phone does when it is left; Windows also when asked to
+  close. A clean SAVE or QUIT WITHOUT SAVING removes it; a start with `--set` does not restore it. On the Mac, a logout
+  that meets unsaved work is cancelled while the question is up.
+- **An autosave another run left is never written over or removed:** it is renamed `autosave-old.tpset` first. A second
+  instance uses `autosave-2.tpset` (a lock on `<file>.lock`); the next first start restores such a file if it has none
+  of its own, else keeps it aside. One that the app died opening or first playing (it is `.trying` until 2 s after the
+  start), or that will not open, is kept aside. Each move is said, with the folder.
+- **CLEAR with another clip queued** leaves that launch: it ends the cleared clip when it starts, and the stop is still
+  owed if it is called off.
+
+## 68. A phone that is playing has the grid and the mixer
+
+**Decision.** Step 5 of the design plan. The phone's layout is any window no wider than the desk's bar (1060 points inside
+the margins), on every platform; under 700 it is the Fold's cover. The desk does not change.
+
+- **The clip panel is there only with EDIT, CUE or MIDI on, or a question open.** SET is reached through EDIT and the panel's
+  SET tab, so UNSAVED, UNDO and MASTER are there too. A right click on a pad still picks it, and shows nothing until EDIT is on.
+- **No line of news while playing.** An error, or why a press did nothing, lies over the track heads (not the page
+  buttons), in the body size, on two lines where the row has room: pink for an error, ink for a refused press. It moves
+  nothing and covers no pad or fader. A tap takes it away, else it goes after 8 s (a refused press after 3). The error itself stays.
+- **With CUE or MIDI on, the panel is only as high as its controls** (no line of news), so the grid keeps 3 scenes unfolded and
+  4 on the cover with CUE. EDIT scrolls the grid to the selected pad.
+- **Sizes:** faders and crossfader 44, tabs and M / S / side 36 to 44, stops 32 / 36 (cover), pads 48 or more (at least 40
+  where something else needs the room). A window too low for that uses smaller faders and stops.
+- **The tabs are in one place** on every page: two by two beside the mixer, or a row across the cover. CURVE is left of the
+  crossfader.
+- **PAN is on the EQ page,** beside FILTER. Both are dragged from where they are, never placed by a touch (160 points from end
+  to end) after the hand has gone 6 points; they catch at centre, and two taps that did not move reset, with the mouse or
+  any finger. The sends are on two rows: DELAY with its TIME beside it, REVERB under them.
+- **The cover shows four tracks** at most (a set of four always has all four), unfolded eight. A pad name that is too long takes a second line at the same size,
+  in place of the line about the clip. A narrow scene column has the name under the triangle.
+- **STEMS** keeps the tabs in their place and three scenes above it where the window can (step 6 rebuilds the page).
+- **A held fader never jumps.** When it moves or changes size under a finger (a panel opens, the phone folds), it goes on from
+  its value by how far the finger moves, also after a controller moved it. Page buttons answer a second finger, and turn
+  with MIDI on. Two taps within 16 points reset any fader.
+- **Android hides the system's bars** (the crossfader lies where the gesture home starts; a swipe shows them for a moment).
+  The window reaches under the cutout; `ThunderActivity` reports the cutout and any bars that stay, the shell asks for them
+  twice a second and on a resize, and `Ui::setInsets` leaves that much empty.
+
+## 69. EDIT and STEMS keep the crossfader (design plan step 6)
+
+- **One place.** CURVE and the crossfader have the same box on every page and with EDIT, CUE, MIDI, SET, the question and
+  STEMS; it comes from the window and the set alone (only the group editor, a whole window, has none). On a phone, and on
+  a desk under 480 high, they are at the window's foot and the panel is above them; else the desk's panel stays under them.
+  Both take a second finger, with EDIT on too.
+- **A phone's EDIT** is title line, wave, the clip's controls, crossfader. The grid keeps three scenes where the window
+  can. SET and the question take the same place. A phone has no line of news at all now: errors and refused presses lie
+  over the track heads (decision 68), and so does "no tempo found"; other news is in the SET panel's log.
+- **Folded title line:** UNDO and the tab that is not shown. REDO joins them, left of UNDO, only when there is something to
+  redo, so UNDO never moves and nothing is lost.
+  On a phone the line drops the scene's name before the length and the beats.
+- **Three groups:** PLAY, TEMPO, FILE. FREE / SPEED / STRETCH are three buttons; a press on the lit one is no edit.
+  QUANTIZE says AS SET. A desk has one row, and a second (WARP, TRIM, ZOOM) while its wave is open. WAVE opens it in the
+  faders' place; EDIT still does too. A window too low for the wave has the groups without it, as before; a desk under 480
+  high has no WAVE button, and TRIM and WARP stand in the row. Folded, the zoom cells say ZOOM.
+- **A second finger** presses the panel's buttons and opens its lists (MODE, QUANTIZE, SONG, REPLACE); a list is then
+  picked from with the first. GAIN and FILE BPM are drags and answer the first finger only.
+- **The wave.** A tap on or near an edge (22 points on touch, 18 with a mouse) picks it; two step buttons appear beside it,
+  and the arrow keys step it. They replace < IN, IN >, < OUT, OUT >. The buttons stay where a pick, a scroll or a zoom put
+  them, so that tapping one again and again works however far the edge goes; a tap within 0.6 s of a step neither unpicks
+  nor counts towards a double tap. Two taps elsewhere replace ALL (the whole file, and the whole of it in view), a step of
+  UNDO of its own. A drag near an edge moves that edge by how far it goes; anywhere else it scrolls, which replaces the
+  < > buttons, and no longer brings the nearer edge to the finger. A press that has not moved edits nothing. An edge out of
+  view has no tag and cannot be taken. An edge in the hand is let go of when the wave moves or goes, or the part is changed
+  by something else.
+- **Warp markers by touch** are taken within a quarter of a beat (14 points at most), and only where a beat is 44 points or
+  more; closer in, a drag scrolls and the wave says ZOOM IN TO MOVE A MARKER. The mouse is as before.
+- **STEMS:** the tabs do not move. Unfolded, the track, the clip and GROUPS stand over them (the mockup has GROUPS under
+  them, which would have moved the tabs), and the cuts are side by side in the faders' last row. Folded, the strips are
+  over the row of tabs, GROUPS and the two cuts under it.
+- **How high the stem faders are:** about 200 points at most; the rest is the grid's. A desk has 168, and 146 where it is
+  low. With CUE on, a phone keeps two scenes at least. On a desk and in a low window on its side the cuts stand in a
+  column right of the strips. In a low folded window they are one row over the tabs, and the strips are under them.
+- **What did not fit:** a 1280x800 desk showed eight scenes on STEMS before the crossfader and the panel stayed under
+  the faders; it has six now. Eight would leave faders of under 100 points.
+
+## 70. A set that is heard plays on when the phone is left, and CUE and MIDI leave the mixer where it is
+
+From Matt's play on the Fold: folding and leaving the app stopped the sound, CUE moved the screen under a held fader, and
+the CUE button was a little cut off on the cover.
+
+- **Heard, not only running.** The app starts the grid as soon as it opens, so "playing" alone would keep every look away
+  running. What is kept is a grid with a clip playing or due, or the test tone (`Ui::audible`). Then `APP_CMD_PAUSE` leaves
+  the host, the engine, MIDI input and the clock as they are, and `RESUME` touches nothing. Else it is as before: the audio
+  stops and starts again. The autosave is written at pause either way.
+- **Without a window** the loop wakes every 30 ms and does what a frame does for the engine (`Ui::pumpAway`). STOP from
+  the notification or PLAY from a controller stops the grid, and then the host and MIDI input are let go.
+- **`PlayService`** is a foreground service of type mediaPlayback, up while a set is heard (and 2 s after). It is started
+  while the app is in sight, as Android 12 asks; a refusal is logged. Its notification has the set's name, opens the app
+  and has STOP. POST_NOTIFICATIONS is asked for once, at the first start. No wake lock: a playing output holds one.
+- **A lost output** (a route that changes) is opened again by miniaudio itself. Where that fails it stops the device, and
+  the UI then reopens the output under the running host, at the same rate (`HostCore::revive`).
+- **The activity** declares every configuration change and is `singleTask`. If Android ends it anyway, the audio ends with
+  it, and the next start opens the set from the autosave, the grid at zero with nothing launched.
+- **CUE and MIDI on a phone** open between the grid and the mixer. The mixer, crossfader and pads stay exactly where they
+  are; the lowest scenes give way, and the stops move up. MIDI drops its help, then what it heard, where that keeps three
+  scenes (two at least). A window where two do not stay has the old layout. EDIT, STEMS and the question (which on a phone
+  comes from EDIT's SET) are as before.
+- **The camera hole.** The insets are looked up again after a change of configuration or focus and while the app draws,
+  from the window's insets and from the display's cutout, and the most of them counts. A change of density without a new
+  window rebuilds the UI. SET's small print says the window's size, density and insets, and the build.
+- **The cut CUE button: the cause is not known.** The bar draws whole at the cover's pixel sizes, and at 1080 x 2520 CUE is
+  in the bar's second row, not at the camera hole. Needed from Matt: a screenshot, the build number, and SET's "window" line.
+- **Silence is not kept up.** Left playing, but with nothing playing or due for 5 s (a gate let go of on the way out, a
+  one-shot that ended), the audio stops; coming back starts the grid again. With a controller connected it is 5 minutes: the
+  next clip may come from there.
+- **A silent output** (no block for 2 s, 5 s for a new one) is opened again under the running host, as a lost one is.
+- **No audio focus, and nothing on BECOMING_NOISY, for now:** a live set must not duck or stop by itself, so calls and other
+  apps sound over it, and pulling the headphones leaves it playing on the speaker. A choice Matt can change.
+- **Closing CUE** shows the scenes that were shown before it, unless a page was turned under it.
+
+
+## 71. A desk has the mixer on one page, and green marks say what is not at rest (design plan step 7)
+
+- **One page** where four scenes (or all, if fewer) with pads of 34 stay above it: VOLUME, EQ, FILTER / PAN, DELAY /
+  REVERB, M / S / side, the crossfader with CURVE at its left, then the panel. The window and the set alone decide it, so
+  nothing moves with what is shown. 1280x600 has it (with strips that are not narrow), 1280x560 does not: there the pages
+  are as before, on the page the person had.
+- **REPEAT and STEMS** are two buttons beside M / S / side. REPEAT puts its pads in the rows' place; M, S and side stay.
+  STEMS takes the rows' place and, as in decision 69, scenes from the grid for its faders. On one page a repeat whose pads
+  close is let go of, a finger on it or not; a phone and a low desk hold it as before, so that another finger can bring up
+  its send. A controller's MIDI mode opens them by a press, as it did the tabs. On pages 2 is REPEAT
+  and 4 is STEMS (`setMixPage`); closing returns to the page it was opened from.
+- **The delay's TIME** is a cell between DELAY and REVERB on each track. Where strips are narrower than 96 (many tracks, a
+  narrow desk) it has a row of its own, named DELAY TIME, and one page needs 22 more.
+- **The panel is one row of 38** whatever it is about. CUE has its help beside the level. MIDI has its buttons; what is
+  picked and what was heard are in the title, and what the picked mode does is beside WIPE ALL. SET has its buttons and,
+  beside them, a line with the file and the size and the log's last two lines that are not the engine's JSON or the news
+  line's: the five lines of log are on a low desk and a phone. The question stands in one line with its three answers. WAVE is in the rows' place with WARP, TRIM
+  and ZOOM under it. The line of hints under the clip's cells is gone.
+- **Marks, on every size.** A track's head says EQ (EQ, filter or pan not at rest) and FX (a send, or a held repeat); the
+  name gives way, and a head too narrow for the words has a small square for each. White on a soloed head, dark green on a
+  muted one. On a phone and a low desk the EQ and FX tabs have a square when any track of the set has something there
+  (a low desk's EQ tab does not count PAN, which is not on that page).
+- **Short faders.** A value is never cut or under the cap: beside it, without "%" or its unit, or not shown. An EQ
+  column's name moves to the top before the cap strikes it.
+- **A second finger** now turns the crossfader side too (it did not before).
+- **TIME and the side button have no MIDI target,** as before this step.
+
+## 72. Stem groups by name, a news line in a person's words, nothing under 10 points (design plan step 8)
+
+- **The group button** of a track says its group ("4 Percussion", "Group 3" while it has no name, "REST") and opens a list
+  of REST and the eight groups. The row opens it too. A press picks. The list lies under, over or, in a window too low for
+  either, beside its button; it closes on a press outside (which presses nothing), Escape, or the button again, with the
+  mouse or a second finger. A drag to the side on the row still goes through the groups. It replaces the tap that went to
+  the next group and the right click that went back. The names' fields stay.
+- **UNDO:** picks are the editor's, not the set's: CANCEL drops them, and MAKE (or CLEAR) is one step ("the stem groups of
+  NAME"). A step per pick would render the song at every pick.
+- **The news line says what changed** (`Ui::tell`, in the log too); `Ui::note` is the log's alone: the device's rate, the
+  host's and the audio library's own words, launches and stops. A launch leaves the line as it is. No prefixes. The host's
+  and the output's errors are said in plain words with what to do; the original is in the log.
+  A launch does take "press a pad" away. A desk's line shows the error until a person's action says something, or
+  a newer error comes: what the app says by itself does not take its place. A click hides it. A lost output's error stays
+  until the output is back or it is clicked away. A failed autosave is an error. Mute and solo say so from the mouse, a second finger and the controller alike.
+- **What did nothing, or went wrong, is seen** (`Ui::refuse`: the line, and on a phone the strip): a failed CUE, MIDI
+  STORE or RECALL, and a SAVE that left a song behind ("saved b.tpset, but NAME was not copied").
+- **A pad whose file is missing or did not load** (`Perform::deadClip`) is said when the set opens (one line, with how
+  many) and refuses a press with the reason: it would otherwise look like playing and be silent. A file that is there but
+  cannot be read is known once the engine loads the pads. A pad with no file yet and a song being rendered are as before.
+  A scene still goes as a whole, and says which pad will be silent.
+- **A lost output** is an error, "the sound output is gone: trying again", once; "the sound is back" once blocks are
+  asked for again, not when an open merely succeeds.
+- **Escape** in a group's name leaves the field; the next leaves the editor.
+- **Ten points is the floor** (`readable()`): what was made smaller to fit stops there and is cut with "...". Track, scene
+  and stem names are 12 where they fit whole. Every word is drawn by one function, and `Ui::smallestType()` gives the
+  smallest of the last frame; the tests hold it at 10 or more.

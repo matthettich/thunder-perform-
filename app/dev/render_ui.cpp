@@ -1,7 +1,9 @@
 // A developer tool, not part of the app: builds the app's window headlessly and writes it to a PPM image, so the
 // layout and the text can be looked at on a machine with no display (CI, a Linux box, the agent that wrote it).
 //
-//   thunder_perform_shot --out shot.ppm [--playing] [--seconds N] [--set FILE.tpset] [--stems SONG [--groups]]
+//   thunder_perform_shot --out shot.ppm [--playing] [--seconds N] [--set FILE.tpset] [--stems SONG [--groups [--list] [--pick]]]
+//                        [--home DIR --grid TRACKS SCENES] [--queue] [--unsaved] [--ask-open] [--ask-quit] [--one-set] [--saved]
+//                        [--edit-on] [--error] [--long]
 //
 // `--set` opens a .tpset instead of the starter set; its folder is what the set's stored audio paths are relative to.
 //
@@ -135,6 +137,47 @@ bool writePpm(const std::string& path, const Canvas& c) {
   return true;
 }
 
+// The design mockups' set, cut to `tracks` x `scenes`: their names, their empty pads and a clip colour to a column, with the
+// demo's loops as the sound so that the pads play. False without those loops (they need --home).
+bool mockupGrid(tp::ui::Ui& ui, int tracks, int scenes) {
+  static const char* const kTracks[8] = {"DRUMS", "PERC", "BASS", "KEYS", "LEAD", "PADS", "VOX", "FX"};
+  static const char* const kScenes[8] = {"INTRO", "GROOVE", "BREAK", "DROP", "VERSE", "BRIDGE", "PEAK", "OUTRO"};
+  static const char* const kColors[4] = {"#2F8FD0", "#1F9E5A", "#E0A31C", "#A8246E"};
+  static const char* const kPads[8][8] = {
+      {"", "Break 90", "Four Floor", "Live Drums", "Stabs", "Vox Out", "Bass Drop", ""},
+      {"Chord Wash", "Intro Beat", "Rolling Bass", "Vox Chop", "Arp 174", "", "Hook", "Pad Swell"},
+      {"Pad Swell", "Sub Intro", "Acid 140", "", "Four Floor", "Live Drums", "Stabs", "Vox Out"},
+      {"Vox Out", "", "Chord Wash", "Intro Beat", "Rolling Bass", "Vox Chop", "Arp 174", "Break"},
+      {"Break", "Hook", "Pad Swell", "Sub Intro", "Acid 140", "Break 90", "", "Live Drums"},
+      {"Live Drums", "Stabs", "Vox Out", "Bass Drop", "", "Intro Beat", "Rolling Bass", "Vox Chop"},
+      {"Vox Chop", "Arp 174", "", "Hook", "Pad Swell", "Sub Intro", "Acid 140", "Break 90"},
+      {"", "Four Floor", "Live Drums", "Stabs", "Vox Out", "Bass Drop", "Chord Wash", ""}};
+  std::vector<tp::session::Clip> loops;
+  for (const tp::session::Clip& c : ui.perform().set().clips)
+    if (!c.audio.empty()) loops.push_back(c);
+  if (loops.empty()) return false;
+  return ui.edit([&](tp::session::Set* s, std::string*) {
+    s->resizeGrid(tracks, scenes);
+    for (int t = 0; t < s->trackCount(); t++)
+      for (int r = 0; r < s->sceneCount(); r++) s->setCell(t, r, tp::session::Cell());   // the old clips stay, on no pad
+    for (int t = 0; t < s->trackCount(); t++) s->tracks[(size_t)t].name = t < 8 ? kTracks[t] : "TRACK " + std::to_string(t + 1);
+    for (int r = 0; r < s->sceneCount(); r++) {
+      s->scenes[(size_t)r].name = r < 8 ? kScenes[r] : "SCENE " + std::to_string(r + 1);
+      for (int t = 0; t < s->trackCount(); t++) {
+        const std::string name = kPads[r % 8][t % 8];
+        if (name.empty()) continue;
+        tp::session::Clip clip = loops[(size_t)(t * 3 + r) % loops.size()];
+        for (const tp::session::Clip& loop : loops)
+          if (loop.name == name) clip = loop;
+        clip.name = name;
+        clip.color = kColors[t % 4];
+        s->addClip(t, r, clip);
+      }
+    }
+    return true;
+  }, "shot");
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -142,37 +185,71 @@ int main(int argc, char** argv) {
   std::string setPath;
   bool playing = false;
   bool cue = false;
+  bool editOn = false;    // EDIT on, the second scene's first pad picked
+  bool failed = false;    // an error that is up
+  bool longNames = false; // long names on pads, tracks and scenes
   bool midi = false;
   bool setPanel = false;
+  bool unsaved = false;   // the SET panel with a change that is not saved: the mark, and UNDO
+  int ask = 0;            // ... and the question before OPEN (1) or before quitting (2)
+  bool oneSet = false;    // as on the phone, where OPEN replaces the one set
+  bool saved = false;     // ... and what is asked about is saved (in --home)
   bool whole = false;
   std::string home;   // the app's own folder
   double zoom = 0.0;
   bool asked = false;
+  bool marks = false;
   int page = 0;   // the mixer band on its EQ page (1) or its FX page (2)
   std::string import;
   std::string stems;     // a song put on the first pad with eight groups, on the STEMS page; nothing is rendered
   bool groups = false;   // ... and its group editor
+  bool groupList = false;   // ... with the list of groups open on its first track
+  bool pickTracks = false;
+  bool queue = false;    // the pads' states: with --playing, a queued, two ending and a silent one; a band gone and a mute
   double seconds = 0.6;
+  int edge = 0;   // with --import: 1 IN or 2 OUT picked on the wave
   int width = 1280, height = 800;
+  float density = 1.0f;
+  float inset[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+  bool android = false;
+  int gridTracks = 0, gridScenes = 0;   // the mockups' set in place of the one that is open
   for (int i = 1; i < argc; i++) {
     const std::string a = argv[i];
     if (a == "--out" && i + 1 < argc) out = argv[++i];
     else if (a == "--set" && i + 1 < argc) setPath = argv[++i];
     else if (a == "--playing") playing = true;
     else if (a == "--eq") page = 1;
+    else if (a == "--repeat") page = 2;   // the FX page's first; on a desk, REPEAT open
+    else if (a == "--marks") marks = true;   // EQ, filter, pan and sends off rest on a few tracks, one soloed, one muted
+    else if (a == "--edge" && i + 1 < argc) edge = std::atoi(argv[++i]);
     else if (a == "--fx") page = 2;
     else if (a == "--sends") page = 3;
     else if (a == "--cue") cue = true;
+    else if (a == "--edit-on") editOn = true;
+    else if (a == "--error") failed = true;
+    else if (a == "--long") longNames = true;
     else if (a == "--set-panel") setPanel = true;
+    else if (a == "--unsaved") unsaved = setPanel = true;
+    else if (a == "--ask-open") ask = 1;
+    else if (a == "--ask-quit") ask = 2;
+    else if (a == "--one-set") oneSet = true;
+    else if (a == "--saved") saved = true;
     else if (a == "--home" && i + 1 < argc) home = argv[++i];
     else if (a == "--whole") whole = true;   // with --import: waits until a song is rendered
     else if (a == "--midi") midi = true;   // MIDI on, with a few things mapped and one picked
     else if (a == "--warp" && i + 1 < argc) zoom = std::atof(argv[++i]);   // with --import: warped, and the wave this much closer
     else if (a == "--stems" && i + 1 < argc) stems = argv[++i];
     else if (a == "--groups") groups = true;
+    else if (a == "--list") groups = groupList = true;
+    else if (a == "--pick") groups = pickTracks = true;   // a song with STEM: PICK TRACKS
+    else if (a == "--queue") queue = true;
+    else if (a == "--grid" && i + 2 < argc) { gridTracks = std::atoi(argv[++i]); gridScenes = std::atoi(argv[++i]); }
     else if (a == "--import" && i + 1 < argc) import = argv[++i];   // into the second scene's first pad, with EDIT on
     else if (a == "--seconds" && i + 1 < argc) seconds = std::atof(argv[++i]);
     else if (a == "--size" && i + 2 < argc) { width = std::atoi(argv[++i]); height = std::atoi(argv[++i]); }
+    else if (a == "--density" && i + 1 < argc) density = (float)std::atof(argv[++i]);   // --size is then in pixels
+    else if (a == "--insets" && i + 4 < argc) for (float& edge : inset) edge = (float)std::atof(argv[++i]);
+    else if (a == "--android") android = true;   // the lines only the phone shows
     else if (a == "--help" || a == "-h") {
       std::printf("usage: %s --out shot.ppm [--playing] [--seconds N] [--size W H] [--set FILE.tpset] [--import AUDIO]\n", argv[0]);
       return 0;
@@ -186,9 +263,10 @@ int main(int argc, char** argv) {
   tp::HostCore host(options);
 
   tp::ui::Display display;
-  display.d = 1.0f;
+  display.d = density;
   display.unitsArePixels = true;
-  display.platform = TP_APP_PLATFORM;
+  display.platform = android ? "android" : TP_APP_PLATFORM;
+  if (android) display.build = "123 0123abcd";
   display.touch = false;
   tp::ui::init(display);
 
@@ -198,11 +276,13 @@ int main(int argc, char** argv) {
   io.Fonts->SetTexID((ImTextureID)(intptr_t)1);
 
   tp::ui::Ui ui(host);
+  ui.setInsets(inset[0], inset[1], inset[2], inset[3]);
   if (!setPath.empty()) {
     std::string why;
     if (!ui.loadSet(setPath, &why)) std::fprintf(stderr, "set did not load: %s\n", why.c_str());
   }
   if (!home.empty()) ui.setProfileFolder(home);
+  if (gridTracks > 0 && gridScenes > 0 && !mockupGrid(ui, gridTracks, gridScenes)) std::fprintf(stderr, "no grid: it needs --home for its sounds\n");
   if (!import.empty()) {
     std::string why;
     ui.select(0, 1);
@@ -214,7 +294,21 @@ int main(int argc, char** argv) {
       ui.pump();
     }
   }
+  if (longNames) {
+    ui.edit([](tp::session::Set* s, std::string*) {
+      static const char* const kLong[4] = {"Percussion Loop Long", "Supercalifragilistic", "Warm Analog Pad In D", "Kick"};
+      for (size_t i = 0; i < s->clips.size(); i++) s->clips[i].name = kLong[i % 4];
+      s->tracks[0].name = "DRUM MACHINE";
+      s->scenes[0].name = "INTRODUCTION";
+      return true;
+    }, "shot");
+  }
   ui.showSet(setPanel);
+  // A window no wider than the desk's has its panel only with EDIT, CUE, MIDI or a question.
+  if (editOn || (setPanel && width <= 1084)) {
+    ui.select(0, 1);
+    ui.setEditing(true);
+  }
   ui.setMixPage(page);
   if (!stems.empty()) {
     ui.edit([&](tp::session::Set* s, std::string*) {
@@ -237,9 +331,53 @@ int main(int argc, char** argv) {
     }, "shot");
     ui.select(0, 0);
     ui.setMixPage(4);
-    if (groups) ui.openGroups(ui.perform().set().clipAt(0, 0));
+    if (groups) {   // the fixture song is not there: its tracks are made up
+      ui.setTrackReader([](const std::string&, std::vector<tp::SongTrack>* out, std::string*) {
+        for (int t = 0; t < 8; t++) out->push_back({t, t % 3 ? "Percussion and noises" : "Kick drum", "Kick, Snare, Clap", t == 7});
+        return true;
+      });
+      ui.openGroups(ui.perform().set().clipAt(0, 0));
+      if (pickTracks) ui.pickTracks(true);
+    }
+  }
+  if (queue) {
+    ui.edit([](tp::session::Set* s, std::string*) {
+      if (tp::session::Clip* clip = s->inGrid(2, 1) ? s->clip(s->clipAt(2, 1)) : nullptr) clip->audio.clear();
+      return true;
+    }, "shot");
+    ui.perform().mixer().setEq(2, 0, 0);
+    ui.perform().mixer().setMute(1, true);
+  }
+  if (marks) {
+    auto& mix = ui.perform().mixer();
+    const int tracks = ui.perform().set().trackCount();
+    mix.setEq(2 % tracks, 0, 0);
+    mix.setSend(4 % tracks, 0, 61);
+    mix.setFilter(0, -400);
+    mix.setSend(0, 1, 90);
+    mix.setPan(1 % tracks, 40);
+    mix.setMute(1 % tracks, true);
+    mix.setSolo(5 % tracks, true);
+    mix.setSend(5 % tracks, 0, 30);
+    mix.setEq(5 % tracks, 2, 120);
   }
   ui.setCueing(cue);
+  if (unsaved || ask) ui.edit([](tp::session::Set* s, std::string*) { s->name = "First Set"; return true; }, "shot");
+  if (ask == 1) {   // a dialog, so that OPEN has something to ask for
+    std::string kept = home + "/shot.tpset";
+    ui.setFileChooser(
+        [](void* file, const tp::ui::FileRequest& request, std::string* path, std::string*) {
+          if (request.purpose != tp::ui::FilePurpose::SaveSet) return false;
+          *path = *(const std::string*)file;
+          return true;
+        },
+        &kept);
+    ui.setOpenReplaces(oneSet);
+    if (saved && !home.empty()) ui.save();
+    ui.requestOpen();
+  } else if (ask == 2) {
+    ui.askQuit();
+  }
   ui.start();
   if (midi) {
     using tp::session::MidiTarget;
@@ -269,7 +407,13 @@ int main(int argc, char** argv) {
   }
 
   const auto deadline = std::chrono::steady_clock::now() + std::chrono::duration<double>(seconds);
+  bool queued = false;
   while (std::chrono::steady_clock::now() < deadline) {
+    if (queue && !queued && std::chrono::steady_clock::now() > deadline - std::chrono::milliseconds(300)) {
+      ui.perform().press(0, 2);    // the next scene's pad: queued, and the one that plays is ending
+      ui.perform().stopTrack(3);   // ... and a stop that is due
+      queued = true;
+    }
     if (zoom > 0.0 && !asked && !ui.detecting()) ui.setWarp(asked = true);   // once the import has been listened to
     io.DeltaTime = 1.0f / 60.0f;
     ImGui::NewFrame();
@@ -278,8 +422,26 @@ int main(int argc, char** argv) {
     std::this_thread::sleep_for(std::chrono::milliseconds(8));
   }
 
+  if (failed) ui.importSelected("/no/such/file.wav");   // after the start and the presses, which would clear it
   if (const tp::session::Clip* clip = ui.perform().set().clip(ui.perform().set().clipAt(0, 1)); zoom > 0.0 && clip)
     ui.zoomWave(zoom, (double)clip->start);
+  if (edge) ui.pickEdge(edge);
+  if (groupList) {   // a press on the first track's button
+    const auto again = [&] {
+      io.DeltaTime = 1.0f / 60.0f;
+      ImGui::NewFrame();
+      ui.frame();
+      ImGui::Render();
+    };
+    again();
+    const tp::ui::Ui::Box box = ui.stemBox(tp::ui::Ui::StemSpot::GroupButton, 0);
+    io.AddMousePosEvent((box.min.x + box.max.x) * 0.5f, (box.min.y + box.max.y) * 0.5f);
+    again();
+    io.AddMouseButtonEvent(0, true);
+    again();
+    io.AddMouseButtonEvent(0, false);
+    again();
+  }
   io.DeltaTime = 1.0f / 60.0f;
   ImGui::NewFrame();
   ui.frame();

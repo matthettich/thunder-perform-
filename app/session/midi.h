@@ -60,7 +60,10 @@ enum class MidiTarget {
   Pad, Scene, Stop, Volume, Pan, Mute, Solo, Low, Mid, High, Filter, Delay, Reverb, Repeat, Crossfader,
   Play, Tap, NudgeDown, NudgeUp, Cue,
   // A stem group of the stem clip on a track (decision 62): `index` is the group's id, 0 REST.
-  StemLevel, StemLowCut, StemHighCut, Count
+  StemLevel, StemLowCut, StemHighCut,
+  Master,   // the set's output (decision 64). An older build leaves its bindings out of a map.
+  StopAll,  // every track's STOP at once (decision 66). Left out of a map by an older build too.
+  Count
 };
 const char* midiTargetName(MidiTarget t);   // as in the file
 bool midiTargetIsFader(MidiTarget t);       // a place between two ends, not a button

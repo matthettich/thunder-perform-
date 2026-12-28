@@ -4,7 +4,8 @@ find_package(Threads REQUIRED)
 # test_ui keeps nine windows (65 KB each, with everything they own) in one function. Windows gives a program 1 MB of
 # stack where the others give 8, and that is the difference between a pass and a crash there.
 if(MSVC)
-  add_link_options(/STACK:8388608)
+  add_link_options(/STACK:8388608 /DEBUG)
+  add_compile_options(/Z7)
 endif()
 
 function(tp_test name)
@@ -27,6 +28,9 @@ tp_test(test_bridge)      # the host's commands, replies and events
 tp_test(test_report)      # the --selftest JSON: escaped errors, and a report that could not be written
 tp_test(test_ui)          # the native window, built headlessly and driven like a finger would
 target_link_libraries(test_ui PRIVATE tp_ui)   # only the UI tests need Dear ImGui
+if(WIN32)
+  target_link_libraries(test_ui PRIVATE dbghelp)   # where a crash was
+endif()
 tp_test(test_song_ui)     # a Thunder Plus song on a pad, through the window, with a stand-in for the render
 target_link_libraries(test_song_ui PRIVATE tp_ui)
 

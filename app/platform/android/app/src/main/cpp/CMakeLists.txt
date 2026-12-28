@@ -45,6 +45,8 @@ add_library(thunderperform SHARED
   "${REPO}/app/session/midi.cpp"
   "${REPO}/app/session/demo.cpp"
   "${REPO}/app/ui/ui.cpp"
+  "${REPO}/app/ui/history.cpp"
+  "${REPO}/app/ui/file_lock.cpp"
   "${REPO}/app/perform/perform.cpp"
   "${REPO}/app/perform/live_pads.cpp"
   "${REPO}/app/perform/cue.cpp"
@@ -123,6 +125,11 @@ target_compile_definitions(thunderperform PRIVATE IMGUI_IMPL_OPENGL_ES3)
 # The engine commit this build ships (the UI shows it), as the desktop builds do.
 tp_engine_pin("${REPO}" TP_ENGINE_PIN "native")
 target_compile_definitions(thunderperform PRIVATE TP_ENGINE_PIN="${TP_ENGINE_PIN}")
+
+# The app's own build, for SET's small print: CI's run number (build.gradle.kts passes it) and the commit.
+execute_process(COMMAND git -C "${REPO}" rev-parse --short=8 HEAD OUTPUT_VARIABLE TP_APP_SHA
+  OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+target_compile_definitions(thunderperform PRIVATE TP_APP_BUILD="${TP_BUILD_NUMBER} ${TP_APP_SHA}")
 
 # The platform the host and the UI report, from the build as the desktop shells get it (this build's system name is
 # "Android"). There is no separate app/CMakeLists.txt here: this file is the whole build for the one library.

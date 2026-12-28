@@ -171,7 +171,7 @@ void testSongsOwnStems(tp::HostCore& host, const fs::path& root) {
     check(ids(at(ui, 0, 0)) == "123" && at(ui, 0, 0)->stemGroups[0].name == "DRUMS" && at(ui, 0, 0)->stemGroups[0].kind == Kind::Effect &&
               ui.perform().layered(index) && !at(ui, 0, 0)->audio.empty(),
           "the song's groups, one layered pad " + ui.perform().padError());
-    check(saidInLog(ui, "making its STEM groups") == 1, "and one line says so");
+    check(saidInLog(ui, "Making its stems") == 1, "and one line says so");
     ui.perform().setStemFader(index, 0, {0.75, 0.0, 0.0});
     ui.perform().setStemFader(index, 1, {0.5, 0.0, 0.0});
     ui.perform().setStemFader(index, 2, {0.25, 0.0, 0.0});
@@ -184,6 +184,7 @@ void testSongsOwnStems(tp::HostCore& host, const fs::path& root) {
     ui.setSongRenderer(engine());
     check(ui.loadSet(setFile, &why) && until(ui, [&] { return ids(at(ui, 0, 0)) == "135"; }) && made(ui, 4),
           "a changed file is rendered again and the clip follows its groups: " + ids(at(ui, 0, 0)));
+    check(!ui.unsaved() && ui.undoDepth() == 0, "which is nothing to save and nothing to undo");
     check(level(ui, 0) == 0.75 && level(ui, 1) == 0.5 && level(ui, 2) == 1.0 && level(ui, 5) == 1.0,
           "faders of the groups that stayed are kept, the gone one's is dropped, the new one is at 0 dB");
     const int index = ui.perform().set().clipAt(0, 0);
@@ -255,6 +256,56 @@ void testSongsOwnStems(tp::HostCore& host, const fs::path& root) {
     frame(ui, 2);
     check(!ui.stemBox(Spot::FromSong).valid && !ui.stemBox(Spot::PickTracks).valid, "with no choice at the top");
   }
+}
+
+// Decision 67 with decision 63: the stems a song makes by itself are no step of UNDO, and UNDO and REDO neither lose
+// them nor bring back what CLEAR took off.
+void testOwnStemsAndUndo(tp::HostCore& host, const fs::path& root) {
+  const fs::path home = root / "undohome", shows = root / "undoshow", from = root / "undosongs";
+  std::error_code ec;
+  for (const fs::path& p : {home, shows, from}) fs::create_directories(p, ec);
+  writeAll(from / "tune.thunder", stemsong::project());
+  const auto idle = [](const tp::ui::Ui& ui) {
+    const int i = ui.perform().set().clipAt(0, 0);
+    return ui.songProgress(i) < 0 && ui.stemProgress(i) < 0;
+  };
+  const auto made = [&idle](tp::ui::Ui& ui) { return until(ui, [&] { return idle(ui) && at(ui, 0, 0) && at(ui, 0, 0)->layers.size() == 4; }); };
+  tp::session::Set set;
+  set.reset(2, 2);
+  std::string why;
+  tp::ui::Ui ui(host, set, shows.string());
+  ui.perform().anchorClock(48000, 120.0);
+  ui.setSongRenderer(std::make_unique<tp::SongRenderer>((home / "songs").string()));
+  frame(ui);
+  ui.select(0, 0);
+  check(ui.importSelected((from / "tune.thunder").string(), &why) && made(ui), "a song with STEM is imported " + why);
+  check(ui.undoDepth() == 1, "the import is the only step: " + std::to_string(ui.undoDepth()));
+  check(ui.undo() && !at(ui, 0, 0) && ui.undoDepth() == 0, "one UNDO takes the import back, stems and all");
+  const bool back = ui.redo() && made(ui);
+  check(back && ids(at(ui, 0, 0)) == "123" && ui.perform().layered(ui.perform().set().clipAt(0, 0)), "REDO brings the clip back with its stems");
+  check(ui.undoDepth() == 1 && ui.redoDepth() == 0, "and no step more");
+
+  // CLEAR is a step of a person's: UNDO gives the stems back, REDO takes them off again, for good.
+  check(ui.setClipStems(ui.perform().set().clipAt(0, 0), {}, &why) && at(ui, 0, 0)->stemsOff && ui.undoDepth() == 2, "CLEAR is a step " + why);
+  check(ui.undo() && made(ui) && !at(ui, 0, 0)->stemsOff, "UNDO of CLEAR gives the stems back");
+  check(ui.redo() && until(ui, [&] { return idle(ui); }), "REDO of CLEAR");
+  frame(ui, 5);
+  check(at(ui, 0, 0)->stemsOff && at(ui, 0, 0)->stemGroups.empty() && at(ui, 0, 0)->layers.empty(), "and they stay off");
+
+  // Stems that land while there is something to REDO leave it there.
+  check(ui.undo() && ui.undo() && !at(ui, 0, 0), "back to before the import");
+  check(ui.redo() && made(ui) && ui.redoDepth() == 1, "the stems landing keep REDO");
+
+  // The names list of the editor, for a song's own groups.
+  check(ui.openGroups(ui.perform().set().clipAt(0, 0)) && ui.songStemsShown(), "the editor, on the song's groups");
+  const auto names = ui.editedGroups();
+  check(names.size() == 3 && names[0].name == "DRUMS" && names[1].name == "Bass" && !names[2].name.empty(),
+        "the song's name, else what the track is called");
+  frame(ui, 2);
+  check(ui.stemBox(Spot::Name, 1).valid && ui.stemBox(Spot::Name, 2).valid && ui.stemBox(Spot::Name, 3).valid &&
+            !ui.stemBox(Spot::GroupButton, 0).valid && !ui.stemBox(Spot::ListItem, 1).valid,
+        "are listed, with no group buttons to change them by");
+  ui.closeGroups();
 }
 
 }  // namespace
@@ -329,12 +380,15 @@ int main() {
       check(ui.stemBox(Spot::TrackRow, 0).valid && ui.stemBox(Spot::TrackRow, 5).valid && ui.stemBox(Spot::Make).valid &&
                 ui.stemBox(Spot::Clear).valid && !ui.stemBox(Spot::TrackRow, 2).valid,
             "a row a track with something on it, and MAKE, CANCEL, CLEAR");
-      press(ui, ui.stemBox(Spot::TrackRow, 5));
-      check(ui.trackGroup(5) == 1, "a tap goes on to the next group");
+      const auto pick = [&](int track, int group) {   // the button, then the name in its list
+        press(ui, ui.stemBox(Spot::GroupButton, track));
+        press(ui, ui.stemBox(Spot::ListItem, group));
+      };
+      pick(5, 1);
+      check(ui.trackGroup(5) == 1 && !ui.stemBox(Spot::ListItem, 1).valid, "a group is picked from the list, which closes");
       std::vector<tp::session::StemGroup> edited = ui.editedGroups();
       check(edited.size() == 1 && edited[0].tracks == (1u | 1u << 5) && edited[0].name == "Drums", "tracks of one name name their group");
-      press(ui, ui.stemBox(Spot::TrackRow, 1));
-      press(ui, ui.stemBox(Spot::TrackRow, 1));
+      pick(1, 2);
       edited = ui.editedGroups();
       check(edited.size() == 2 && edited[1].id == 2 && edited[1].tracks == 2u && edited[1].name == "Lead", "a track with no name gives its first sound");
       {   // a drag to the side goes through them
@@ -422,10 +476,12 @@ int main() {
     // On a phone, folded and open.
     for (const ImVec2& size : {ImVec2(412, 900), ImVec2(840, 720)}) {
       io.DisplaySize = size;
+      ui.setEditing(true);   // a phone's clip panel comes with EDIT
       frame(ui, 2);
       check(ui.songBox().valid && ui.songBox().max.x <= size.x && ui.songBox().max.y <= size.y, "SONG fits a phone");
     }
     io.DisplaySize = ImVec2(1280, 800);
+    ui.setEditing(false);
     frame(ui);
     check(ui.perform().saveSet(setFile, &why), "the set is saved " + why);
   }
@@ -463,6 +519,31 @@ int main() {
           "and the clip keeps the sound it had");
   }
 
+  // UNDO and a render that lands later (decision 67)
+  {
+    tp::ui::Ui ui(host, set);
+    ui.setSongRenderer(renderer(home / "undo-songs"));
+    release = false;
+    ui.select(0, 0);
+    check(ui.importSelected((from / "wait.thunder").string(), &why) && ui.undo() && !at(ui, 0, 0), "undo: a song is taken back while it renders " + why);
+    release = true;
+    ui.pump();
+    check(ui.redo() && at(ui, 0, 0) && until(ui, [&] { return at(ui, 0, 0) && !at(ui, 0, 0)->audio.empty(); }), "undo: REDO renders it again");
+    check(ui.undo() && !at(ui, 0, 0), "undo: and the render was no step of its own");
+    release = false;
+    ui.select(1, 0);
+    check(ui.importSelected((from / "wait.thunder").string(), &why), "undo: a song again " + why);
+    check(ui.edit([](tp::session::Set* s, std::string*) { s->tracks[0].name = "Changed"; return true; }, "name"), "undo: an edit while it renders");
+    release = true;
+    check(until(ui, [&] { return at(ui, 1, 0) && !at(ui, 1, 0)->audio.empty(); }) && ui.undo() && ui.perform().set().tracks[0].name != "Changed" &&
+              at(ui, 1, 0) && !at(ui, 1, 0)->audio.empty(),
+          "undo: taking the edit back does not take the render with it");
+    release = false;
+    ui.select(2, 0);
+    check(ui.importSelected((from / "fail.thunder").string(), &why) && until(ui, [&] { return !at(ui, 2, 0); }) && ui.undoDepth() == 1,
+          "undo: a song that fails leaves no step");
+  }
+
   // A set with no file yet: its songs are copied when it is saved.
   {
     tp::ui::Ui ui(host, set);
@@ -477,6 +558,7 @@ int main() {
   }
 
   testSongsOwnStems(host, root);
+  testOwnStemsAndUndo(host, root);
 
   tp::ui::shutdown();
   fs::remove_all(root, ec);

@@ -39,6 +39,13 @@ constexpr int64_t kResyncFrames = 2048;
 // The first line of a `grid` that is really after `beat`: a beat a rounding short of a line is on it.
 double lineAfter(double beat, double grid) { return (std::floor(beat / grid + 1e-6) + 1.0) * grid; }
 
+// Some pad of the track has the clip.
+bool holds(const Set& set, int track, int clip) {
+  for (int s = 0; s < set.sceneCount(); s++)
+    if (set.clipAt(track, s) == clip) return true;
+  return false;
+}
+
 int eventOrder(Launcher::EventKind k) {
   switch (k) {
     case Launcher::EventKind::Stop: return 0;
@@ -140,6 +147,17 @@ void Launcher::adopt(const TimePoint& at) {
     playing_[t] = Playing();
     pending_[t] = Pending();
     held_[t] = false;
+  }
+  // A launch waiting for a clip the edit took off its track (CLEAR, or an undo) is called off: it would play with no pad
+  // to show it. A stop it had taken the place of is still owed.
+  // And a stop that was asked for because the clip was taken off is not owed once it is back.
+  for (int t = 0; t < now; t++) {
+    Pending& w = pending_[t];
+    if (w.active && w.stop && w.forEdit && playing_[t].active && holds(*live_, t, playing_[t].clip)) w = Pending();
+    if (!w.active || w.stop || !holds(*old, t, w.clip) || holds(*live_, t, w.clip)) continue;
+    const bool owed = w.overStop && playing_[t].active, forEdit = w.overEdit;
+    w = Pending();
+    if (owed) oweStop(t, at, forEdit);
   }
   for (int t = 0; t < now; t++) {   // a playing clip takes its new loop flag at the end it is already heading for
     Playing& p = playing_[t];
@@ -247,6 +265,17 @@ const Launcher::Press* Launcher::newestPress(int track) const {
       if (set_.cell(track, p.scene).kind == CellKind::Empty) continue;
     } else if (p.track != track) {
       continue;
+    } else if (p.kind == Press::Kind::Release && p.clip >= 0) {
+      // A lift only calls off a gate or a repeat, and only the one that is queued at that point. Any other says nothing.
+      const Clip* clip = set_.clip(p.clip);
+      if (clip && clip->mode != LaunchMode::Gate && clip->mode != LaunchMode::Repeat) continue;
+      int due = view_[track].queuedClip.load(std::memory_order_acquire);
+      if (found) {
+        due = -1;
+        if (found->kind == Press::Kind::Launch && !found->stopIntent) due = found->clip;
+        if (found->kind == Press::Kind::Scene && set_.cell(track, found->scene).kind == CellKind::Clip) due = set_.cell(track, found->scene).clip;
+      }
+      if (due != p.clip) continue;
     }
     found = &p;
   }
@@ -296,12 +325,13 @@ int64_t Launcher::requestLaunch(int track, int scene, const TimePoint& now, std:
   return p.estimate;
 }
 
-int64_t Launcher::requestStop(int track, const TimePoint& now) {
+int64_t Launcher::requestStop(int track, const TimePoint& now, bool forEdit) {
   if (!trackOk(track)) return -1;
   Press p;
   p.kind = Press::Kind::Stop;
   p.track = track;
   p.stopIntent = true;
+  p.forEdit = forEdit;
   p.now = now;
   p.estimate = frameFor(now, nextBoundary(now.beat, quantizeBeats(set_.quantize)));
   if (!pushPress(p)) return -1;
@@ -343,9 +373,9 @@ void Launcher::release(int track, const TimePoint& now, int clip) {
 void Launcher::drain(uint32_t tail, const TimePoint& blockStart, double ahead) {
   uint32_t head = head_.load(std::memory_order_relaxed);
   while (head != tail) {
-    // Copied out first, then the slot is handed back: the UI may reuse it as soon as head moves past it.
+    // The slots are handed back by advance(), once what became of them is published: the UI must find a press in the one
+    // place or the other, never in neither.
     Press p = press_[head & (uint32_t)(kQueueCapacity - 1)];
-    head_.store(head + 1, std::memory_order_release);
     head++;
     // A press measured against a grid that is gone (the transport restarted, or seeked back, after it) is not carried into
     // the new one. A press may honestly be AHEAD of the block, though: the audio callback reads the clock, moves it on by
@@ -353,8 +383,15 @@ void Launcher::drain(uint32_t tail, const TimePoint& blockStart, double ahead) {
     if (p.now.playing && p.now.beat > blockStart.beat + ahead + kEps) continue;
     if (!p.now.playing && blockStart.playing) p.now = blockStart;   // made while it stood still: it is for the grid that runs now
     switch (p.kind) {
-      case Press::Kind::Launch: applyLaunch(p.track, p.scene, p.now, p.press); break;
-      case Press::Kind::Stop: queueStop(p.track, p.now); break;
+      case Press::Kind::Launch:
+        // The pad may hold another clip by now (an edit since the press): the press was for the one that was there.
+        if (live_->inGrid(p.track, p.scene) && live_->clipAt(p.track, p.scene) == p.clip) applyLaunch(p.track, p.scene, p.now, p.press);
+        break;
+      case Press::Kind::Stop:
+        // Not one an edit asked for and another has taken back since.
+        if (p.forEdit && p.track >= 0 && p.track < kMaxTracks && playing_[p.track].active && holds(*live_, p.track, playing_[p.track].clip)) break;
+        queueStop(p.track, p.now, p.forEdit);
+        break;
       case Press::Kind::Scene: applyScene(p.scene, p.now); break;
       case Press::Kind::Release: applyRelease(p.track, p.now, p.clip); break;
     }
@@ -416,23 +453,38 @@ void Launcher::queueClip(int track, int index, const TimePoint& now, bool press)
   const double at = boundaryFor(*live_, index, now.beat);
   Pending& p = pending_[(size_t)track];
   const bool overStop = p.active && (p.stop || p.overStop);
+  const bool overEdit = overStop && (p.stop ? p.forEdit : p.overEdit);
   p = Pending();
   p.active = true;
   p.atBeat = at;
   p.atFrame = frameFor(now, at);
   p.clip = index;
   p.overStop = overStop;
+  p.overEdit = overEdit;
 }
 
-void Launcher::queueStop(int track, const TimePoint& now) {
+void Launcher::queueStop(int track, const TimePoint& now, bool forEdit) {
   if (!(track >= 0 && track < live_->trackCount())) return;
   const double at = nextBoundary(now.beat, quantizeBeats(live_->quantize));
   Pending& p = pending_[(size_t)track];
+  if (forEdit && p.active && p.stop && !p.forEdit) return;   // a person's stop stays theirs
+  // Another clip is due on the track: it ends this one when it starts. The stop is owed if that launch is called off.
+  if (forEdit && p.active && !p.stop && !p.retrigger && holds(*live_, track, p.clip)) {
+    if (!p.overStop) p.overStop = p.overEdit = true;
+    return;
+  }
   p = Pending();
+  p.forEdit = forEdit;
   p.active = p.stop = true;
   p.atBeat = at;
   p.atFrame = frameFor(now, at);
   held_[(size_t)track] = false;
+}
+
+// One an edit asked for is not owed once the clip is on a pad again.
+void Launcher::oweStop(int track, const TimePoint& now, bool forEdit) {
+  if (forEdit && playing_[(size_t)track].active && holds(*live_, track, playing_[(size_t)track].clip)) return;
+  queueStop(track, now, forEdit);
 }
 
 void Launcher::applyScene(int scene, const TimePoint& now) {
@@ -460,8 +512,9 @@ void Launcher::applyRelease(int track, const TimePoint& now, int lifted) {
   // The launch is off; a stop it had taken the place of is not.
   const auto callOff = [&] {
     const bool owed = pending_[(size_t)track].overStop && playing_[(size_t)track].active;
+    const bool forEdit = pending_[(size_t)track].overEdit;
     pending_[(size_t)track] = Pending();
-    if (owed) queueStop(track, now);
+    if (owed) oweStop(track, now, forEdit);
   };
   if (clip->mode == LaunchMode::Gate) {
     // A gate released before its launch landed never starts at all.
@@ -545,6 +598,7 @@ int Launcher::advance(const TimePoint& blockStart, int frames) {
     for (Playing& p : playing_) p = Playing();
     for (Roll& r : roll_) r = Roll();
     publish();
+    head_.store(tail, std::memory_order_release);
     return eventCount_;
   }
 
@@ -774,6 +828,7 @@ int Launcher::advance(const TimePoint& blockStart, int frames) {
     return eventOrder(a.kind) < eventOrder(b.kind);
   });
   publish();
+  head_.store(tail, std::memory_order_release);
   return eventCount_;
 }
 

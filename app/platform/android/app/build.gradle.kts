@@ -27,7 +27,10 @@ android {
         resValue("string", "app_name", "Thunder Perform")
         ndk { abiFilters += "arm64-v8a" }   // the phone (Galaxy Z Fold); other ABIs come with the release work
         externalNativeBuild {
-            cmake { arguments += listOf("-DANDROID_STL=c++_static") }
+            cmake {
+                arguments += listOf("-DANDROID_STL=c++_static",
+                        "-DTP_BUILD_NUMBER=" + ((project.findProperty("buildNumber") as String?) ?: "1"))
+            }
         }
     }
 

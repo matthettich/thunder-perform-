@@ -21,6 +21,7 @@
 
 #include <cstdint>
 #include <algorithm>
+#include <deque>
 #include <functional>
 #include <map>
 #include <memory>
@@ -28,6 +29,7 @@
 #include <string>
 #include <vector>
 
+#include "file_lock.h"
 #include "cache.h"   // SongRenderer: a Thunder Plus song on a pad is a render of it
 #include "imgui.h"   // ImVec2: Ui::cellBox answers where a pad was drawn
 #include "perform.h"
@@ -60,6 +62,7 @@ struct Display {
   bool unitsArePixels = true;
   std::string platform = "unknown";
   bool touch = false;
+  std::string build;   // the build's number and commit, where the shell knows them (SET's small print)
 };
 
 // ---- native file dialogs ---------------------------------------------------------------------------------------
@@ -70,7 +73,8 @@ struct Display {
 enum class FilePurpose {
   OpenAudio,   // a sound, or a Thunder Plus song (.thunder), for the footer's import
   OpenSet,     // a .tpset to open (a set that came from somewhere else)
-  SaveSet      // where SAVE writes the set
+  SaveSet,     // where SAVE writes the set
+  KeepSet      // a copy of the saved set (FileRequest::source) wherever the person chooses; see setOpenReplaces
 };
 
 struct FileRequest {
@@ -78,12 +82,19 @@ struct FileRequest {
   std::string title;       // the dialog's title ("Import a clip's WAV", "Save the set")
   std::string suggested;   // the name a save dialog starts on ("performance.tpset"); unused for an open
   std::string folder;      // where to start: the set's own folder ("" = the platform's last one)
+  std::string source;      // KeepSet: the file to copy, which the shell does itself
 };
 
 // Returns true with `path` set when a file was chosen; false when the person cancelled (`*error` left empty) or the
 // dialog failed (`*error` set). Runs on the UI thread and blocks it, which is what a modal dialog does; `user` is the
 // shell's own pointer (its window), handed back on every call.
 typedef bool (*FileChooser)(void* user, const FileRequest& request, std::string* path, std::string* error);
+
+// Where a short fader's value goes beside its cap (capLo .. capHi), inside a .. b. It is at `*x` if it is clear there; else
+// on the wider side of the cap, without its unit if only that fits, else it is empty: a number is never cut or covered,
+// since what is left of it would read as another.
+std::string placeValue(const std::string& value, float a, float b, float capLo, float capHi, float pad,
+                       const std::function<float(const std::string&)>& width, float* x);
 
 // Creates the ImGui context, the style and the fonts. Call once per context, on the thread that will build the
 // frames, before the shell initialises its renderer backend (fonts must be in place for the first frame).
@@ -116,6 +127,25 @@ class Ui {
   // the clock goes back to zero, and the meter falls (review finding #6).
   void onHostStopped();
 
+  // ---- out of sight (decision 70): another app, the screen off, a fold that stops the activity
+  // Something is to be heard: the grid runs and a clip plays or is due, or the test tone is on.
+  bool audible() const;
+  // The app is being left. The autosave is written; then, with something to be heard, everything keeps running (true) and
+  // pumpAway() looks after it, else the audio stops as the grid does with it (false).
+  bool leave();
+  static size_t sizeInLibrary();   // sizeof(Ui) as the library sees it: a test compares
+  bool away() const { return away_; }   // left, and playing on
+  // pump() without a window: nothing is drawn and no ImGui context is needed. Stops the host once the grid has been
+  // stopped from outside.
+  void pumpAway();
+  // The app is in sight again, with the MIDI input the shell has. What kept running is not touched.
+  void comeBack(midi::Input* input);
+  void stopFromOutside();               // the notification's STOP: the grid and the tone
+  // Whether the phone is to hold the app up as one that plays: it is heard, it was a moment ago, or it was left playing.
+  bool playingOn();
+  void letGoTouches();                  // the window is going: no lift will come for what a finger holds
+  void saveAway();                      // the autosave, as leave() writes it
+
   // The last command's failure, "" when there is none. The UI shows it; tests read it.
   const std::string& error() const { return error_; }
   // Loads a .tpset the way a shell's `--set` does: Perform::loadSet (the audio stops first), and the folder the file
@@ -128,8 +158,39 @@ class Ui {
   // failure. This is the same call the footer's button and Enter key make.
   bool importSelected(const std::string& path, std::string* error = nullptr);
   // Every change a person makes to the open set goes through here: `change` works on a copy, which the performance
-  // adopts while it plays (Perform::editSet). `what` starts the log line of a refusal.
-  bool edit(const std::function<bool(session::Set*, std::string*)>& change, const char* what, std::string* error = nullptr);
+  // adopts while it plays (Perform::editSet). `what` starts the log line of a refusal, and it is what UNDO takes back.
+  bool edit(const std::function<bool(session::Set*, std::string*)>& change, const char* what, std::string* error = nullptr) {
+    return apply(change, what, Change::Step, error);
+  }
+  // ---- undo (decision 67) ----------------------------------------------------------------------------------------
+  // The set as it was before the last edit, or before the last undo, adopted while it plays. The mixer's faders, the stem
+  // faders and the tempo stay where they are. False with nothing to take back.
+  bool undo() { return travel(undo_, redo_, "undid: "); }
+  bool redo() { return travel(redo_, undo_, "redid: "); }
+  int undoDepth() const { return (int)undo_.size(); }
+  int redoDepth() const { return (int)redo_.size(); }
+  static constexpr size_t kMaxUndo = 50;
+  // ---- unsaved work (decision 67) --------------------------------------------------------------------------------
+  // What SAVE would write differs from the file.
+  bool unsaved() { return checkUnsaved(false); }
+  // The OPEN button: opens, or asks first when the set has work that is not saved.
+  void requestOpen();
+  // A shell that is asked to close: true when it may at once. Else the window asks, and quitting() turns true once the
+  // person has chosen to (the shell then closes).
+  bool askQuit();
+  bool quitting() const { return quitting_; }
+  enum class Ask { None, Open, Quit };
+  Ask asking() const { return ask_; }
+  enum class Answer { Save, Without, Cancel };   // SAVE, THEN ...; ... WITHOUT SAVING; CANCEL
+  void answer(Answer what);
+  // Where the autosave goes. With `everySeconds` above 0, pump() writes it that often while the set is unsaved. A save, an
+  // open and a quit that was allowed remove it.
+  void setAutosave(const std::string& path, double everySeconds);
+  // At the start: what an app that did not end by itself left. SAVE writes the file that was open then, or `setFile`.
+  bool restoreAutosave(std::string* error = nullptr, const std::string* setFile = nullptr);
+  void autosaveNow();                                   // the system is shutting down, or the app is being left
+  const std::string& autosaveFile() const { return autosavePath_; }   // another instance holds the one asked for
+  void forgetAutosave();
   // A Thunder Plus song (importSelected sends a file here that is one): the pad's clip is a render of it, made in the
   // background and kept in the app's own folder. Until it is ready a new clip is silent, and one that had a sound keeps it.
   bool importSong(const std::string& path, std::string* error = nullptr);
@@ -178,11 +239,16 @@ class Ui {
   bool detecting() const { return detecting_ > 0; }
   bool resizeGrid(int tracks, int scenes, std::string* error = nullptr);   // refuses to drop a track or scene with clips
   const std::vector<std::string>& log() const { return log_; }
+  const std::string& news() const { return news_; }   // what the news line says (an error() stands before it)
+  static float smallestType();   // of the words the last frame() drew, in points at scale 1
 
   // The shell's file dialog (see FileChooser), installed once before the first frame. `user` is handed back unchanged
   // to every call and is never owned here.
   void setFileChooser(FileChooser chooser, void* user = nullptr);
   bool hasFileChooser() const { return chooser_ != nullptr; }
+  // A shell that keeps one set file, which OPEN replaces (Android): the window then offers a copy first, also of a set
+  // that is saved.
+  void setOpenReplaces(bool replaces) { openReplaces_ = replaces; }
   // The footer's BROWSE: asks the shell for a WAV and imports it into the pad picked last, exactly as the typed path
   // does. False with error() set when the dialog or the import refused it; false with error() empty when the person
   // closed the dialog (a cancelled dialog is not an error).
@@ -194,9 +260,10 @@ class Ui {
   // A dialog that cannot answer at once (the phone's is another activity) returns false with no error, and its shell
   // brings the answer here on a later frame: what browseImport() and openSet() do with a path. `error`: why there is none.
   bool filePicked(FilePurpose purpose, const std::string& path, const std::string& why);
-  // The phone can end the app whenever it is out of sight: the set as it is, into a file of its own next to the saved one.
-  bool autosave(const std::string& path, std::string* error = nullptr) const { return perform_.saveSet(path, error); }
-  // Opens an autosave; SAVE goes on writing `path`.
+  // The phone can end the app whenever it is out of sight: the set as it is, into a file of its own. In another folder
+  // than the set's, its files are named in full.
+  bool autosave(const std::string& path, std::string* error = nullptr) const;
+  // Opens an autosave; SAVE goes on writing `path`, and the set counts as unsaved where it differs from that file.
   bool restore(const std::string& autosaved, const std::string& path, std::string* error = nullptr);
   // SAVE: writes the open set — its imports and the tempo the transport is at — to the file it came from, or, for a
   // set that has none yet, to the path the shell's save dialog names, and adopts that path. A set saved into another
@@ -220,13 +287,26 @@ class Ui {
     bool contains(const ImVec2& p) const { return valid && p.x >= min.x && p.x < max.x && p.y >= min.y && p.y < max.y; }
   };
   using CellBox = Box;   // the grid's name for it
+  Box undoRedoBox(bool redo) const { return undoBox_[redo ? 1 : 0]; }   // UNDO and REDO, in the panel's title line
+  Box openBox() const { return openBox_; }           // OPEN, in the SET panel
+  Box askBox(Answer which) const { return askBox_[(int)which]; }
+  Box unsavedBox() const { return unsavedBox_; }     // the UNSAVED mark beside the set's name
 
   // Where the STEMS page's GROUPS (or MAKE STEMS) button and the group editor's controls were drawn: TrackRow by the
-  // song's track, Name by group id. The page's strips and cuts are mixBox()'s.
-  enum class StemSpot { Groups, Make, Cancel, Clear, TrackRow, Name, Pages, FromSong, PickTracks };
+  // song's track, Name by group id. GroupButton (by track) opens the list of the groups, whose rows are ListItem by id, 0 REST. The page's strips and cuts are mixBox()'s.
+  enum class StemSpot { Groups, Make, Cancel, Clear, TrackRow, Name, Pages, GroupButton, ListItem, FromSong, PickTracks };
   Box stemBox(StemSpot which, int index = 0) const;
 
   CellBox cellBox(int track, int scene) const;
+  // What the last frame put on a pad (decision 65). Playing is the pink look, so a clip with no sound never has it. Queued
+  // waits to start, ending plays with a change due; either has a block with the beats left, 0 when no number is known.
+  struct PadMarks {
+    bool playing = false, queued = false, ending = false;
+    int beats = 0;
+    Box block, name, about, tag;   // tag: the controller's, over the pad while controls are mapped
+  };
+  PadMarks padMarks(int track, int scene) const;
+  int runningScene() const { return markedScene_; }   // the row whose button is marked, -1 none
 
   // The mixer band's controls (decision 32). One per track, except the crossfader and its curve, which are the band's
   // own; ask for those with any track. Where each was drawn, so a test can press it with real mouse input.
@@ -248,20 +328,64 @@ class Ui {
   void setCueing(bool on);
   Box cueBox() const { return cueBox_; }
   Box cueOutBox(int which) const { return which >= 0 && which < 3 ? cueOutBox_[which] : Box(); }   // off, split, 3 / 4
-  Box editBox() const { return editBox_; }   // the grid's EDIT button
-  void setMixPage(int page) { mixPage_ = page; }   // 0 MIX, 1 EQ, 2 and 3 FX, 4 STEMS
+  Box editBox() const { return editBox_; }   // EDIT, in the bar
+  // A desk with the height for it has the whole mixer on one page (decision 71): no tabs, and REPEAT (0) and STEMS (1) open
+  // where its rows are.
+  bool onePage() const { return oneDesk_; }
+  Box viewBox(int which) const { return which >= 0 && which < 2 ? viewBox_[which] : Box(); }
+  // The green marks: what a track's head says is not at rest, and where (`name`: what is left of its name), and the tabs
+  // with a mark (bit 1 EQ, bit 2 FX).
+  struct HeadMarks {
+    bool eq = false, fx = false;
+    Box name, mark;
+  };
+  HeadMarks headMarks(int track) const { return track >= 0 && track < (int)headMarks_.size() ? headMarks_[(size_t)track] : HeadMarks(); }
+  int tabMarks() const { return tabMarks_; }
+  Box stopAllBox() const { return stopAllBox_; }   // STOP ALL, under the scenes (decision 66)
+  // The grid's corner: the next scenes, the next tracks. Each is there only with more than one page.
+  Box scenePageBox() const { return scenePageBox_; }
+  Box trackPageBox() const { return trackPageBox_; }
+  // The bar's cells as they were drawn, left to right and top to bottom: play, BAR, BPM -, BPM, BPM +, TAP, the nudges,
+  // LAUNCH, OUT; then MASTER, SET, EDIT, CUE, MIDI on a desk and CUE, MIDI, EDIT on a phone (decisions 64, 66).
+  const std::vector<Box>& barCells() const { return barCells_; }
+  Box outBox() const { return outBox_; }         // the bar's OUT meter
+  // Where error() is shown: the line of news, or, on a phone without that line, a strip over the track heads, which also
+  // says for a moment why a press did nothing. A tap or a few seconds take the strip away; error() stays.
+  Box errorBox() const { return errorBox_; }
+  // What the system keeps of the window's edges (a camera cutout, bars that stay), in pixels: nothing is drawn there.
+  void setInsets(float left, float top, float right, float bottom) {
+    inset_[0] = std::max(0.0f, left), inset_[1] = std::max(0.0f, top), inset_[2] = std::max(0.0f, right), inset_[3] = std::max(0.0f, bottom);
+  }
+  Box masterBox() const { return masterBox_; }   // MASTER: in the bar on a desk, else in the SET panel
+  Box setBox() const { return setBox_; }         // the desk's SET
+  // 0 MIX, 1 EQ, 2 and 3 FX, 4 STEMS. On one page 2 is REPEAT open, 4 STEMS open and the rest the page itself.
+  void setMixPage(int page) { mixPage_ = page; }
   int stemPicked() const { return stemPick_; }
   void showSet(bool on) { setPanel_ = on; }   // the panel's SET tab: the file, the grid's size, the test tone, the log
   Box panelTab(int which) const { return which >= 0 && which < 2 ? panelTab_[which] : Box(); }   // CLIP, SET
-  void setEditing(bool on) { editing_ = on; }   // the EDIT button
+  void setEditing(bool on) { editing_ = waveOpen_ = on; }   // the EDIT button
   void select(int track, int scene) { selectedTrack_ = track; selectedScene_ = scene; }   // as a pad press picks it
-  Box waveBox() const { return waveBox_; }   // the wave EDIT shows; an edge is dragged on it
+  Box waveBox() const { return waveBox_; }   // the wave EDIT (a desk: WAVE) shows; an edge is dragged on it
+  // The wave's IN and OUT marks (0 IN, 1 OUT): a tap picks that edge, and the arrow keys or the two step buttons beside
+  // it (0 earlier, 1 later) move it (decision 69).
+  Box edgeBox(int which) const { return which >= 0 && which < 2 ? edgeBox_[which] : Box(); }
+  Box stepBox(int which) const { return which >= 0 && which < 2 ? stepBox_[which] : Box(); }
+  int pickedEdge() const { return pickedEdge_; }   // 0 none, 1 IN, 2 OUT
+  void pickEdge(int edge);                          // of the picked clip
+  void stepEdge(int edge, int way);                 // way: -1 earlier, 1 later
+  Box zoomBox(int which) const { return which >= 0 && which < 2 ? zoomBox_[which] : Box(); }   // ZOOM - and +
+  Box waveButtonBox() const { return waveButtonBox_; }   // a desk's WAVE
+  Box trimBox() const { return trimBox_; }
+  Box clipCell(int which) const { return which >= 0 && which < kClipCells ? clipCell_[which] : Box(); }
+  // The clip panel's cells (decision 69), in three groups: PLAY, TEMPO, FILE.
+  enum ClipCell { kMode, kQuantize, kLegato, kLoop, kGain, kFree, kSpeed, kStretch, kFileBpm, kHalf, kDouble, kFind,
+                  kWarp, kWave, kImport, kTrim, kClear, kZoomOut, kZoomIn, kClipCells };
   Box warpBox() const { return warpBox_; }
   // Where a frame of the picked clip's file is on the wave, as of the last frame(); for a test's mouse.
   float waveX(double frame) const {
     return waveBox_.min.x + (float)((frame - viewFrom_) / std::max(1.0, viewTo_ - viewFrom_)) * (waveBox_.max.x - waveBox_.min.x);
   }
-  Box syncBox() const { return syncBox_; }   // the clip panel's SYNC
+  Box tempoBox(int which) const { return clipCell(which >= 0 && which < 3 ? kFree + which : -1); }   // FREE, SPEED, STRETCH
   Box loopBox() const { return loopBox_; }   // the clip panel's LOOP
   Box songBox() const { return songBox_; }   // the clip panel's SONG: what its render leaves out
 
@@ -293,10 +417,72 @@ class Ui {
   void frame();   // one frame of the whole window
 
  private:
+  // Step: a person's edit, which UNDO takes back. Render: a render that landed, which does not make a saved set unsaved.
+  // App: what else the app does by itself (a tempo it heard), which does. Aside: the controller's map, saved, never undone.
+  enum class Change { Step, Render, App, Aside };
+  bool apply(const std::function<bool(session::Set*, std::string*)>& change, const char* what, Change kind, std::string* error);
+  // A set that was open, and which clip is which in it: an index is reused, an identity never (not written to the file).
+  struct Step {
+    session::Set set;
+    std::vector<uint32_t> ids;
+    std::string label;   // the edit that came after it, in words
+    std::string text;    // textOf(set), kept from the edit; "" when the set has changed since
+  };
+  std::deque<Step> undo_, redo_;
+  std::vector<uint32_t> ids_;   // the open set's, by clip index
+  uint32_t nextId_ = 1;
+  void syncIds(const session::Set* before, const session::Set& after);
+  int clipOf(uint32_t id) const;   // the index that identity has in the open set, -1 none
+  uint32_t idOf(int clip);
+  // A background result, put into every set of the history that has the clip: `f` checks that it still applies.
+  void fold(uint32_t id, const std::function<void(session::Set*, int)>& f);
+  bool travel(std::deque<Step>& from, std::deque<Step>& to, const char* said);
+  void resetHistory();
+  std::string stepKey_;   // edits of one kind on one pad in quick succession are one step
+  double stepAt_ = 0.0;
+  unsigned stepPress_ = 0, presses_ = 0;
+  // Unsaved: what SAVE would write, as it was at the last save, against what it would write now.
+  session::Set writable() const;        // the live set, as SAVE has it
+  static std::string textOf(const session::Set& set);
+  void markSaved();
+  bool checkUnsaved(bool throttled);
+  uint64_t faderSignature() const;
+  std::string savedText_;
+  uint64_t revision_ = 1, checkedRevision_ = 0, checkedSignature_ = 0;
+  double checkedAt_ = 0.0;
+  bool unsavedNow_ = false;
+  int steps_ = 0, savedSteps_ = 0;   // how many edits from the start; -1 saved: not one of them
+  Ask ask_ = Ask::None;
+  bool quitting_ = false;
+  bool openReplaces_ = false;
+  void keepCopy();    // of the set just saved, before OPEN replaces it
+  void openAsked();   // the question is answered: on to the OPEN
+  bool saveTo(const std::string& path, std::string* error);
+  bool failSet(const std::string& why, std::string* error);
+  std::string autosavePath_;
+  double autosaveEvery_ = 0.0, autosavedAt_ = 0.0;
+  bool autosaved_ = false;   // the file there is this run's: only then may it be written over or removed
+  FileLock autosaveLock_;
+  std::string startNote_;    // what the start has to say, once the window is up
+  // Renames what is not to be lost, its sidecar (that of `of`) with it; the new name, "" when it cannot.
+  std::string keepAside(const std::string& file, const std::string& of);
+  void gatherOthers();   // what instances beside this one left
+  void sayAtStart(const std::string& text);
+  // While what was restored has not run for a while, it keeps the name that stops the next start from trying it again.
+  void tickTrying();   // pump()'s
+  void settleTrying();
+  std::string autosaveBase_;   // the name that was asked for
+  bool trying_ = false, started_ = false;   // started_: start() has run
+  double settleAt_ = 0.0;
+  int settleFrames_ = 0;
+  Box undoBox_[2], openBox_, askBox_[3], unsavedBox_;
+  void askPanel(const ImVec2& at, float width, float height);
   void handleLine(const std::string& line);
-  void note(const std::string& text);
+  void note(const std::string& text);   // the log's: developers' words and what happens all the time
+  void tell(const std::string& text);   // the news line's and the log's: what changed, in a person's words
+  std::string news_;
+  std::string stepName_;   // what UNDO calls the clip of the edit being made, when it is not the picked pad's
   std::string send(const std::string& command);
-  std::string lastNews() const;
   void notePads();   // what the audio thread decided since the last frame, into the log
 
   // The grid's own layout, recorded by frame() and read by cellBox(): the top-left pad's origin plus the step between
@@ -311,6 +497,84 @@ class Ui {
   // row). Cleared at the top of every band, so a track the set has not got answers with no box.
   int mixPage_ = 0;   // 0 volume, pan and M / S / side; 1 EQ and filter; 2 beat repeat; 3 delay and reverb; 4 stems
   void pressTab(int tab);
+  bool oneDesk_ = false, deskNarrow_ = false;   // narrow: the delay's time has a row of its own
+  int pageBack_ = 0;                            // the page REPEAT or STEMS was opened from
+  float waveRowY_ = 0.0f;                       // one page: the wave's own cells
+  static constexpr float kDeskCell = 38.0f;     // one page's panel row
+  float deskStrip(float width, int tracks) const;
+  float deskRows() const;
+  void toggleView(int page);
+  void turnSide(int track);
+  bool shaped(int track, bool pan) const;   // EQ or filter not at rest, or (with `pan`) pan
+  bool sent(int track) const;     // a send or a repeat
+  Box viewBox_[2];
+  std::vector<HeadMarks> headMarks_;
+  int tabMarks_ = 0;
+  // The phone's layout (decision 68): a window no wider than the desk's bar. folded_: its cover, under 700. compact_: too
+  // low for the usual heights.
+  bool phone_ = false, folded_ = false, compact_ = false;
+  float gridHead() const;
+  float gridStop() const;
+  float gridRoom(int scenes) const;
+  float padHeight(float top, float end, float least, int scenes, int* shown) const;   // of `scenes` between the two
+  float mixerHeight(float row, float buttons) const;
+  void phoneTabs(float left, float top, float width, float row, float buttons);
+  float inset_[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+  ImVec2 safeMax_{0.0f, 0.0f};
+  unsigned errorSerial_ = 0, stripSerial_ = 0, stripGone_ = 0;   // which error_ is up, since when, and which was tapped away
+  double stripAt_ = 0.0, refusalAt_ = 0.0;
+  bool stripShown_ = false, wasEditing_ = false;
+  std::string refusal_;
+  void refuse(const std::string& why);   // tell(), for a press that did nothing
+  // The pads that cannot play what they hold (Perform::deadClip), as one line, or "".
+  std::string deadPads() const;
+  std::string deadSaid_;
+  // What the app says by itself. tell() is a person's action's, and news of that kind takes a standing error's place.
+  void say(const std::string& text);
+  // The news line shows the error until a person's news or a newer error; a click hides it.
+  bool errorShown() const;
+  unsigned errorPassed_ = 0;    // the errorSerial_ that tell() has taken the place of
+  bool goneDismissed_ = false;  // the lost output's error was put away
+  bool autosaveFailed_ = false;
+  void autosaveWrong(const std::string& why);
+  bool soundLost_ = false;      // said that the output is gone, not yet that it is back
+  int64_t lostFrames_ = 0;
+  void setMute(int track, bool on);   // and say it, when it changes
+  void setSolo(int track, bool on);
+  void dismissStrip();
+  void turnScenes();
+  void turnTracks();
+  float midiHelpHeight(float width) const;
+  float midiPanelHigh(float width, int lines) const;   // under its title; `lines` as midiPanel's
+  // The mouse's slider, followed so that it does not jump when its box does.
+  struct Held {
+    unsigned id = 0;
+    Box box;
+    bool relative = false;
+    float value = 0.0f, wrote = 0.0f;
+  };
+  Held held_;
+  bool heldSlider(bool vertical, float lo, float hi, float before, float* v, bool changed);
+  void heldWrote(float value);
+  bool heldInt(bool vertical, int lo, int hi, int before, int* v, bool changed);
+  // A phone's FILT or PAN in the hand (key 1 + 2 * track, + 1 for PAN; 0 none), and the last tap on one.
+  struct Turn {
+    int key = 0;
+    float x0 = 0.0f, y0 = 0.0f, from = 0.0f;
+    bool moved = false, stale = false;   // stale: its page went away under the hand
+  };
+  struct Tap {
+    int key = 0;
+    double at = 0.0;
+    float x = 0.0f, y = 0.0f;
+  };
+  Turn turn_;
+  Tap tap_;
+  void turnStart(Turn& t, int track, bool pan, float x, float y);
+  bool turnShown(const Turn& t) const;
+  void turnMove(Turn& t, float x);
+  void turnEnd(Turn& t);
+  Box errorBox_, headsBox_;
   int fxPage_ = 2;    // the one of the two the FX tab opens
   // A finger beyond the first and what it came down on. A pad is held by it, a slider follows it, a repeat lasts as long.
   struct Finger {
@@ -319,16 +583,41 @@ class Ui {
     int clip = -1;   // the pad's
     bool pad = false;
     bool slider = false;
+    bool master = false;             // MASTER is dragged, not placed: a touch must not jump the output
+    bool relative = false;           // a slider that moved under the finger: by how far it goes from here (x0, y0, from)
+    Box box;                         // the slider as it was when the finger last moved
+    float y0 = 0.0f, lx = 0.0f, ly = 0.0f;
+    Turn turn;                       // a phone's FILT or PAN
+    float wrote = 0.0f;              // what it last made the value
+    float x0 = 0.0f, from = 0.0f;    // ... from where the finger came down, and the value then
     MixControl control = MixControl::Volume;
     double repeat = 0.0;
   };
   Finger fingers_[10];
   int mousePad_ = -1, mouseClip_ = -1;   // the track and clip of the pad the first finger holds
   double mouseRepeat_[session::kMaxTracks] = {};   // what the first finger, or the mouse, holds
-  void slide(const Finger& f, float x, float y);
+  void slide(Finger& f, float x, float y);
+  float sliderValue(const Finger& f, float* lo, float* hi) const;
+  void sliderPut(const Finger& f, float value);
   double repeatAt(int track, float x, float y) const;   // the step of the repeat pad under a point (held to its edges)
   void applyRepeats();
   float stopY_ = 0.0f, stopH_ = 0.0f, sceneX_ = 0.0f, sceneW_ = 0.0f;   // the stop row and the scene column
+  std::vector<PadMarks> padMarks_;   // the pads on the page, a row after another
+  PadMarks* marksOf(int track, int scene);
+  // Beats left for each track's queued change, with the frame and the tempo they were counted from.
+  struct Count {
+    int64_t at = -1;
+    double perBeat = 0.0;
+    int beats = 0;
+  } count_[session::kMaxTracks];
+  void noteCounts();
+  // The running scene: the button used last, once it has started.
+  int askedScene_ = -1, runScene_ = -1, markedScene_ = -1;
+  int64_t askedDead_ = -1;   // since when nothing of the asked row is queued or playing
+  void launchScene(int scene);
+  void stopAll();
+  Box stopAllBox_, scenePageBox_, trackPageBox_;
+  void noteScene();
   Box mixBox_[(int)MixControl::Page + 1][session::kMaxTracks];
 
   // The STEMS page.
@@ -340,7 +629,9 @@ class Ui {
   void forgetStems();
   bool stemClipOn(int clip, int track) const;     // a stem clip that a pad of that track holds
   bool hasGroup(int clip, int id) const;
-  void stemsBand(float left, float top, float width, float height);
+  // `aside`: the cuts in a column right of the strips. `over`: folded and low, the cuts in a row over the tabs, the
+  // strips under them.
+  void stemsBand(float left, float top, float width, float tabsY, float bottom, float row, float buttons, bool aside, bool over);
   double stemPlace(int clip, session::MidiTarget target, int id) const;   // where its fader is, 0 .. 1
   void stemPut(int clip, session::MidiTarget target, int id, double place);
   // The group editor.
@@ -353,9 +644,15 @@ class Ui {
     int page = 0;
     SongStems stems;     // the song's own groups; none: tracks are picked, as for any song
     bool pick = false;
+    int list = -1;    // the track whose list of groups is open
+    int want = -2;    // what a second finger asked of it: a track to open it for, -1 to close it, -2 nothing
   } groups_;
   std::string autoName(int id) const;
   void groupsEditor(const ImVec2& origin, float width, float height);
+  std::string groupLabel(int id) const;   // "REST", "4 Percussion", or "Group 4" while it has no name
+  void groupList(const ImVec2& origin, float width, float height, int want);
+  void groupsTouch(const ImVec2& at);     // a finger beyond the first came down on the editor
+  Box groupBox_[session::kMaxTracks], listBox_[session::kMaxStemGroups + 1];
   TrackReader trackReader_ = &listSongTracks;
   StemReader stemReader_ = &listSongStems;
   // Puts the song's STEM groups on a clip that follows them. True when that gave it stems to make.
@@ -404,7 +701,9 @@ class Ui {
   char typed_[24] = "";
   bool menuOpened_ = false;
   void drawMidiMarks(ImDrawList* dl);
-  void midiPanel(float width);
+  // `lines`: 3 what was heard, what is picked and the help; 2 no help; 1 only what is picked; 0 the buttons alone (the title
+  // then says it). A phone takes what leaves the grid its scenes (decision 70).
+  void midiPanel(float width, int lines = 3);
 
   HostCore& host_;
   perform::Perform perform_;
@@ -419,6 +718,7 @@ class Ui {
   // The answers of detectTempo()'s threads. Shared with them, so a window that closes does not wait for a long file.
   struct Found {
     int clip = -1;
+    uint32_t id = 0;     // ... by identity: an undo may move it
     std::string audio;   // the stored path that was listened to: an answer for a clip that has another file is dropped
     double bpm = 0.0;
     bool exact = false, follow = false;
@@ -443,6 +743,7 @@ class Ui {
   struct SongJob {
     SongRenderer::Id id = 0;
     int clip = -1;
+    uint32_t of = 0;         // the clip's identity
     std::string song;        // as the clip stores it
     bool import = false;     // a person just put it there: when it fails, the pad goes back to what it was
     bool stems = false;      // the clip's layers, after its plain render
@@ -459,7 +760,40 @@ class Ui {
   std::unique_ptr<SongRenderer> songs_;
   RenderOptions songOptions_;   // what every song is rendered with
   std::vector<SongJob> songJobs_;
-  void waveBand(float left, float top, float width, float height);   // EDIT: the picked clip's wave, in the mixer's place
+  void waveBand(float left, float top, float width, float height);   // the picked clip's wave
+  void zoomStep(double by);                                          // ZOOM - and +
+  bool waveShown() const { return phone_ ? editing_ : waveOpen_; }   // on a desk WAVE opens it as EDIT does
+  bool waveOpen_ = false;
+  bool tightDesk_ = false;   // a desk under 480 high
+  int openCell_ = -1, opening_ = -1;   // the clip panel's list a second finger asked for; the one this frame opens
+  // Buttons a finger beyond the first can press, as the last frame drew them.
+  struct Spot {
+    Box box;
+    std::function<void()> act;
+  };
+  std::vector<Spot> spots_;
+  void spot(const Box& box, std::function<void()> act) { spots_.push_back({box, std::move(act)}); }
+  int pickedEdge_ = 0, pickedEdgeClip_ = -1;
+  Box edgeBox_[2], stepBox_[2], zoomBox_[2], waveButtonBox_, trimBox_, clipCell_[kClipCells];
+  // What a press on the wave is so far: nothing changes until it has moved, and a press that did not is a tap.
+  struct Press {
+    ImVec2 at{0.0f, 0.0f};
+    Box box;
+    int clip = -1, edge = 0;   // edge: the one that was tapped, 0 none
+    int64_t start = 0, end = 0;
+    bool moved = false, grabbed = false;   // grabbed: an edge, which goes by how far the finger goes
+  } press_;
+  double tapAt_ = -1.0;   // the last tap away from the edges, for a double tap
+  double steppedAt_ = -10.0;   // the last step of an edge
+  double frameAt_ = 0.0;       // ImGui's clock at the last frame
+  // Where the step buttons were put (from the wave's left), and what for: the edge, the view, the wave's width.
+  int stepFor_ = 0;
+  float stepLeft_ = 0.0f, stepWave_ = 0.0f;
+  double stepViewFrom_ = 0.0, stepViewTo_ = 0.0;
+  ImVec2 tapPos_{0.0f, 0.0f};
+  int tapClip_ = -1;
+  void crossRow(float left, float width, float sceneW, float y, float height);   // CURVE and the crossfader
+  void turnCurve();
   std::map<std::string, std::vector<float>> peaks_;   // by stored path; an empty one is on its way (or cannot be read)
   int dragEdge_ = 0;            // while a finger holds one: 1 the start, 2 the end, 3 a warp marker, 4 the view
   int dragMark_ = -1;
@@ -472,8 +806,13 @@ class Ui {
   Box waveBox_;
   float clipBpm_ = 0.0f;        // the tempo field while it is dragged
   bool clipBpmHeld_ = false;
-  Box syncBox_;
   bool editing_ = false;        // EDIT is on: a pad press picks and does not launch
+  void toggleEdit();
+  void masterCell(const ImVec2& at, const ImVec2& size);
+  float masterDrag_ = 0.0f;     // MASTER while it is dragged, before the catch at 0 dB
+  bool masterHeld_ = false;
+  std::vector<Box> barCells_;
+  Box outBox_, masterBox_, setBox_;
   float gainDb_ = 0.0f;         // the gain slider while it is dragged
   bool gainHeld_ = false;
   Box editBox_, loopBox_, songBox_;
@@ -481,20 +820,34 @@ class Ui {
   Box cueBox_, cueOutBox_[3];
   // The window's parts, from the top (decision 48).
   void topBar(const ImVec2& origin, float width, float height, bool mapping);
-  void gridAndMixer(const ImVec2& origin, float width, float mixY, float mixRowH, float mixBtnH, float bandH, bool mixer);
+  // Where the parts below the bar are: the grid ends at `end`, the faders are at mixY, the crossfader's row at xfadeY.
+  struct Bands {
+    float end, mixY, mixRow, mixBtn, fadersEnd, stemsTop, xfadeY, xfadeH;
+    bool faders;
+    bool cutsAside, cutsOver;   // STEMS: where its cuts are (stemsBand)
+    float cut;   // a phone's CUE or MIDI lies from here down to the mixer: the grid stays above it; 0 none
+  };
+  void gridAndMixer(const ImVec2& origin, float width, const Bands& b);
   void pageTab(int tab, const ImVec2& at, const ImVec2& size);
-  void clipPanel(const ImVec2& at, float width, float cellH);
+  void clipPanel(const ImVec2& at, float width, float cellH, bool wave);
   void setPanel(const ImVec2& at, float width, float cellH, float bottom);
   bool setPanel_ = false;        // the panel is about the set, not about a clip
   Box panelTab_[2];
   int firstTrack_ = 0, firstScene_ = 0, shownTracks_ = 1, shownScenes_ = 1;   // the page of the grid that is drawn
   void cuePad(int track, int scene);
-  void cuePanel(float width);
+  void cuePanel(float width, bool helped = true);
   Box saveBox_;                  // the footer's SAVE button, as of the last frame()
   std::string padErrorSaid_;    // the engine's pad error the log has already said ("" = none yet)
   std::string fileCheckFor_;    // the stored path the footer's file check last ran on ("" = never)
   int fileCheckState_ = 0;      // 0 = not checked, 1 = the file is there, 2 = it is gone
   bool tonePlaying_ = false;
+  bool away_ = false, restart_ = false;   // left playing on; left with a grid that runs, which comeBack() starts again
+  double heardAt_ = -10.0, revivedAt_ = 0.0, reopenedAt_ = -10.0;
+  double silentSince_ = -1.0;   // left playing on, but nothing to be heard since then; -1: something is
+  void watchOutput(double now);   // pump()'s: an output that has died, or gone quiet, is opened again
+  int64_t seenFrames_ = 0;
+  double movedAt_ = 0.0, watchedAt_ = -10.0;
+  int cueFirst_ = -1;   // the first scene shown when CUE was opened, -1 once a page was turned under it
   float level_ = 0.0f;          // the meter, fast attack and a slow decay
   float hold_ = 0.0f;           // the peak tick, slower still
   double lastMeter_ = 0.0;

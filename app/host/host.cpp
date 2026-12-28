@@ -156,8 +156,33 @@ bool HostCore::start(std::string* error) {
   return true;
 }
 
+bool HostCore::reopenOutput() {
+  std::lock_guard<std::mutex> lock(mu_);
+  if (!running_.load() || !out_) return false;
+  out_->close();   // joins the audio thread: the engine is not touched by two
+  if (brokenForTest_) return false;
+  int rate = 0;
+  std::string why;
+  return out_->open(sampleRate_.load(), block_, &HostCore::audioCallback, this, &rate, &why);
+}
+
+void HostCore::closeOutputForTest(bool forGood) {
+  std::lock_guard<std::mutex> lock(mu_);
+  brokenForTest_ = forGood;
+  if (out_) out_->close();
+}
+
+bool HostCore::revive() {
+  {
+    std::lock_guard<std::mutex> lock(mu_);
+    if (!running_.load() || !out_ || out_->alive()) return false;
+  }
+  return reopenOutput();
+}
+
 void HostCore::stop() {
   std::lock_guard<std::mutex> lock(mu_);
+  brokenForTest_ = false;
   running_.store(false, std::memory_order_release);
   playing_.store(false, std::memory_order_relaxed);
   if (out_) {

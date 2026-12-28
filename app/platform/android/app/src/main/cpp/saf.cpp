@@ -418,8 +418,96 @@ bool copySet(JNIEnv* env, const std::string& uri, const tp::ui::FileRequest& req
   return true;
 }
 
+// The set file, out to the document the picker made (decision 67). Written over whatever the provider put there; every
+// write and the close are checked, because a provider may only send the bytes on at the close.
+bool copyOut(JNIEnv* env, const std::string& uri, const tp::ui::FileRequest& request, std::string* path,
+             std::string* error) {
+  auto fail = [&](const std::string& why) {
+    env->ExceptionClear();
+    if (error) *error = why;
+    return false;
+  };
+  jobject activity = gActivity->clazz;
+  jclass activityClass = env->GetObjectClass(activity);
+  jmethodID getResolver =
+      activityClass ? env->GetMethodID(activityClass, "getContentResolver", "()Landroid/content/ContentResolver;")
+                    : nullptr;
+  jobject resolver = getResolver ? env->CallObjectMethod(activity, getResolver) : nullptr;
+  if (!resolver || env->ExceptionCheck()) return fail("the app cannot reach the place the picker returned");
+
+  jclass uriClass = env->FindClass("android/net/Uri");
+  jmethodID parse = uriClass ? env->GetStaticMethodID(uriClass, "parse", "(Ljava/lang/String;)Landroid/net/Uri;") : nullptr;
+  jobject uriObject = parse ? env->CallStaticObjectMethod(uriClass, parse, env->NewStringUTF(uri.c_str())) : nullptr;
+  if (!uriObject || env->ExceptionCheck()) return fail("the picker returned a place this app cannot write");
+
+  jclass resolverClass = env->GetObjectClass(resolver);
+  jmethodID openStream =
+      resolverClass ? env->GetMethodID(resolverClass, "openOutputStream",
+                                       "(Landroid/net/Uri;Ljava/lang/String;)Ljava/io/OutputStream;")
+                    : nullptr;
+  jclass streamClass = openStream ? env->FindClass("java/io/OutputStream") : nullptr;
+  jmethodID write = streamClass ? env->GetMethodID(streamClass, "write", "([BII)V") : nullptr;
+  jmethodID flush = write ? env->GetMethodID(streamClass, "flush", "()V") : nullptr;
+  jmethodID closeStream = flush ? env->GetMethodID(streamClass, "close", "()V") : nullptr;
+  jbyteArray buffer = closeStream ? env->NewByteArray(kChunk) : nullptr;
+  if (!buffer || env->ExceptionCheck()) return fail("the copy could not be written");
+
+  std::FILE* in = std::fopen(request.source.c_str(), "rb");
+  if (!in) return fail("the saved set could not be read");
+  jobject stream = env->CallObjectMethod(resolver, openStream, uriObject, env->NewStringUTF("wt"));
+  if (env->ExceptionCheck() || !stream) {
+    env->ExceptionDescribe();
+    std::fclose(in);
+    return fail("the copy could not be opened for writing");
+  }
+  // Once the document is open for writing what was in it is gone: a copy that fails after that takes it away again, where
+  // the provider lets it. Before that it may be a file the person picked to replace, and is left alone.
+  auto discard = [&](const std::string& why) {
+    env->ExceptionClear();
+    jclass contract = env->FindClass("android/provider/DocumentsContract");
+    jmethodID remove = contract ? env->GetStaticMethodID(contract, "deleteDocument",
+                                                         "(Landroid/content/ContentResolver;Landroid/net/Uri;)Z")
+                                : nullptr;
+    if (remove) env->CallStaticBooleanMethod(contract, remove, resolver, uriObject);
+    return fail(why);   // which clears whatever that threw
+  };
+
+  bool ok = true;
+  std::vector<char> chunk(kChunk);
+  while (ok) {
+    const size_t n = std::fread(chunk.data(), 1, chunk.size(), in);
+    if (n == 0) break;
+    env->SetByteArrayRegion(buffer, 0, (jsize)n, reinterpret_cast<const jbyte*>(chunk.data()));
+    if (!env->ExceptionCheck()) env->CallVoidMethod(stream, write, buffer, (jint)0, (jint)n);
+    if (env->ExceptionCheck()) {
+      env->ExceptionDescribe();
+      env->ExceptionClear();
+      ok = false;
+    }
+  }
+  if (std::ferror(in)) ok = false;
+  std::fclose(in);
+  if (ok) env->CallVoidMethod(stream, flush);
+  if (env->ExceptionCheck()) {
+    env->ExceptionDescribe();
+    env->ExceptionClear();
+    ok = false;
+  }
+  env->CallVoidMethod(stream, closeStream);
+  if (env->ExceptionCheck()) {
+    env->ExceptionDescribe();
+    env->ExceptionClear();
+    ok = false;
+  }
+  if (!ok) return discard("the copy was not written whole; try another place");
+  if (path) *path = uri;
+  if (error) error->clear();
+  return true;
+}
+
 // Starts the picker for `mime`. Always false: with an error when it did not start, without one when its answer will come.
-bool pickDocument(const char* mime, const tp::ui::FileRequest& request, std::string* error) {
+// With `newName` it asks where to make a document of that name, instead of which one to open.
+bool pickDocument(const char* mime, const tp::ui::FileRequest& request, std::string* error, const char* newName = nullptr) {
   if (!gActivity) {
     if (error) *error = "the file picker is not installed";
     return false;
@@ -444,7 +532,9 @@ bool pickDocument(const char* mime, const tp::ui::FileRequest& request, std::str
                       : nullptr;
     jmethodID constructor = intentClass ? env->GetMethodID(intentClass, "<init>", "(Ljava/lang/String;)V") : nullptr;
     jfieldID actionField =
-        intentClass ? env->GetStaticFieldID(intentClass, "ACTION_OPEN_DOCUMENT", "Ljava/lang/String;") : nullptr;
+        intentClass ? env->GetStaticFieldID(intentClass, newName ? "ACTION_CREATE_DOCUMENT" : "ACTION_OPEN_DOCUMENT",
+                                            "Ljava/lang/String;")
+                    : nullptr;
     jfieldID categoryField =
         intentClass ? env->GetStaticFieldID(intentClass, "CATEGORY_OPENABLE", "Ljava/lang/String;") : nullptr;
     jmethodID addCategory =
@@ -467,6 +557,14 @@ bool pickDocument(const char* mime, const tp::ui::FileRequest& request, std::str
       if (intent && category) {
         env->CallObjectMethod(intent, addCategory, category);
         env->CallObjectMethod(intent, setType, env->NewStringUTF(mime));
+      }
+      if (intent && newName && !env->ExceptionCheck()) {
+        jfieldID titleField = env->GetStaticFieldID(intentClass, "EXTRA_TITLE", "Ljava/lang/String;");
+        jmethodID putExtra = titleField ? env->GetMethodID(intentClass, "putExtra",
+                                                           "(Ljava/lang/String;Ljava/lang/String;)Landroid/content/Intent;")
+                                        : nullptr;
+        if (putExtra)
+          env->CallObjectMethod(intent, putExtra, env->GetStaticObjectField(intentClass, titleField), env->NewStringUTF(newName));
       }
       if (!intent || env->ExceptionCheck()) {
         env->ExceptionDescribe();
@@ -530,6 +628,9 @@ bool chooseFile(void*, const tp::ui::FileRequest& request, std::string* path, st
     if (error) error->clear();
     return true;
   }
+  // A type of its own, so that no provider adds an extension to the name.
+  if (request.purpose == tp::ui::FilePurpose::KeepSet)
+    return pickDocument("application/octet-stream", request, error, request.suggested.c_str());
   return pickAudio(request, path, error);
 }
 
@@ -540,6 +641,108 @@ void install(ui::Ui& ui, android_app* app) {
   gActivity = app->activity;
   gVm = app->activity->vm;
   ui.setFileChooser(&chooseFile);
+}
+
+bool safeInsets(int out[4]) {
+  if (!gActivity) return false;
+  bool attached = false;
+  std::string why;
+  JNIEnv* env = attachVm(&why, &attached);
+  if (!env) return false;
+  bool ok = false;
+  if (env->PushLocalFrame(8) == JNI_OK) {
+    jclass activityClass = env->GetObjectClass(gActivity->clazz);
+    jmethodID ask = activityClass ? env->GetMethodID(activityClass, "safeInsets", "()[I") : nullptr;
+    if (ask && !env->ExceptionCheck()) {
+      jintArray got = static_cast<jintArray>(env->CallObjectMethod(gActivity->clazz, ask));
+      if (got && !env->ExceptionCheck() && env->GetArrayLength(got) == 4) {
+        jint edges[4] = {0, 0, 0, 0};
+        env->GetIntArrayRegion(got, 0, 4, edges);
+        for (int i = 0; i < 4; i++) out[i] = static_cast<int>(edges[i]);
+        ok = true;
+      }
+    }
+    if (env->ExceptionCheck()) env->ExceptionClear();
+    env->PopLocalFrame(nullptr);
+  } else {
+    env->ExceptionClear();
+  }
+  if (attached) gVm->DetachCurrentThread();
+  return ok;
+}
+
+// From the app struct, not gActivity: the first window asks before there is a Ui to install the picker on.
+int densityDpi(android_app* app) {
+  if (!app || !app->activity) return 0;
+  JavaVM* vm = app->activity->vm;
+  JNIEnv* env = nullptr;
+  if (vm->GetEnv(reinterpret_cast<void**>(&env), JNI_VERSION_1_6) != JNI_OK || !env) return 0;   // android_main attaches
+  int dpi = 0;
+  if (env->PushLocalFrame(8) == JNI_OK) {
+    jclass activityClass = env->GetObjectClass(app->activity->clazz);
+    jmethodID ask = activityClass ? env->GetMethodID(activityClass, "densityDpi", "()I") : nullptr;
+    if (ask && !env->ExceptionCheck()) dpi = static_cast<int>(env->CallIntMethod(app->activity->clazz, ask));
+    if (env->ExceptionCheck()) {
+      env->ExceptionClear();
+      dpi = 0;
+    }
+    env->PopLocalFrame(nullptr);
+  } else {
+    env->ExceptionClear();
+  }
+  return dpi;
+}
+
+void showPlaying(const std::string* set) {
+  if (!gActivity) return;
+  bool attached = false;
+  std::string why;
+  JNIEnv* env = attachVm(&why, &attached);
+  if (!env) return;
+  if (env->PushLocalFrame(8) == JNI_OK) {
+    jclass activityClass = env->GetObjectClass(gActivity->clazz);
+    // The name goes as bytes: NewStringUTF takes Java's own UTF-8, which a set's name need not be.
+    jmethodID show = activityClass ? env->GetMethodID(activityClass, "showPlaying", "([B)V") : nullptr;
+    if (show && !env->ExceptionCheck()) {
+      jbyteArray bytes = nullptr;
+      if (set) {
+        bytes = env->NewByteArray((jsize)set->size());
+        if (bytes) env->SetByteArrayRegion(bytes, 0, (jsize)set->size(), reinterpret_cast<const jbyte*>(set->data()));
+      }
+      if (!env->ExceptionCheck()) env->CallVoidMethod(gActivity->clazz, show, bytes);
+    }
+    if (env->ExceptionCheck()) {
+      env->ExceptionDescribe();
+      env->ExceptionClear();
+    }
+    env->PopLocalFrame(nullptr);
+  } else {
+    env->ExceptionClear();
+  }
+  if (attached) gVm->DetachCurrentThread();
+}
+
+bool takeStop() {
+  if (!gActivity) return false;
+  bool attached = false;
+  std::string why;
+  JNIEnv* env = attachVm(&why, &attached);
+  if (!env) return false;
+  bool asked = false;
+  if (env->PushLocalFrame(8) == JNI_OK) {
+    jclass activityClass = env->GetObjectClass(gActivity->clazz);
+    jmethodID take = activityClass ? env->GetMethodID(activityClass, "takeStop", "()Z") : nullptr;
+    if (take && !env->ExceptionCheck()) asked = env->CallBooleanMethod(gActivity->clazz, take) == JNI_TRUE;
+    if (env->ExceptionCheck()) {
+      env->ExceptionClear();
+      asked = false;
+    }
+    env->PopLocalFrame(nullptr);
+  } else {
+    env->ExceptionClear();
+  }
+  if (attached) gVm->DetachCurrentThread();
+  return asked;
 }
 
 void deliver(ui::Ui& ui) {
@@ -559,8 +762,9 @@ void deliver(ui::Ui& ui) {
   bool attached = false;
   if (JNIEnv* env = attachVm(&why, &attached)) {
     if (env->PushLocalFrame(96) == JNI_OK) {
-      const bool ok = !uri.empty() && (request.purpose == ui::FilePurpose::OpenSet ? copySet(env, uri, request, &path, &why)
-                                                                                    : copyAudio(env, uri, request, &path, &why));
+      const bool ok = !uri.empty() && (request.purpose == ui::FilePurpose::OpenSet   ? copySet(env, uri, request, &path, &why)
+                                       : request.purpose == ui::FilePurpose::KeepSet ? copyOut(env, uri, request, &path, &why)
+                                                                                     : copyAudio(env, uri, request, &path, &why));
       if (!ok && why.empty()) why = "the picker returned no file";
       if (env->ExceptionCheck()) env->ExceptionClear();
       env->PopLocalFrame(nullptr);
