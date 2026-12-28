@@ -133,6 +133,8 @@ int runHeadless(int argc, char** argv) {
 // Stops MIDI and the host (engine and device) when the window closes or the app quits, whichever comes first.
 - (void)stopHost;
 - (void)pumpWhenNotDrawing;
+// YES when the app may close now; else the window shows the question about unsaved work (decision 67).
+- (BOOL)mayClose;
 @end
 
 @implementation TPViewController {
@@ -141,6 +143,7 @@ int runHeadless(int argc, char** argv) {
   std::unique_ptr<tp::midi::Input> _midi;
   NSTimer* _pumpTimer;        // takes MIDI while the view is not drawing
   CFTimeInterval _lastDraw;   // when the last frame ran
+  BOOL _terminating;          // the question was answered: terminate has been asked for
   id<MTLDevice> _device;
   id<MTLCommandQueue> _queue;
 }
@@ -172,7 +175,9 @@ int runHeadless(int argc, char** argv) {
   _ui.reset(new tp::ui::Ui(*_host));
   _ui->setFileChooser(&chooseFile);
   _ui->setGmFont(tp::fontFileReader(gmFontPath()));
-  _ui->setProfileFolder(profileFolder());
+  const std::string profile = profileFolder();
+  _ui->setProfileFolder(profile);
+  if (!profile.empty()) _ui->setAutosave(profile + "/autosave.tpset", 30.0);
   _midi = tp::midi::openInput();
   _ui->setMidiInput(_midi.get());
   if (!gSetPath.empty()) {
@@ -181,6 +186,9 @@ int runHeadless(int argc, char** argv) {
       // the reason is in the window's state line; the starter set stays open
       NSLog(@"Thunder Perform: could not open %s: %s", gSetPath.c_str(), why.c_str());
     }
+  } else {
+    std::string why;
+    if (!_ui->restoreAutosave(&why) && !why.empty()) NSLog(@"Thunder Perform: could not restore the autosave: %s", why.c_str());
   }
   return self;
 }
@@ -244,6 +252,13 @@ int runHeadless(int argc, char** argv) {
   [encoder endEncoding];
   [buffer presentDrawable:view.currentDrawable];
   [buffer commit];
+
+  if (_ui->quitting() && !_terminating) {   // after this frame, not from inside it
+    _terminating = YES;
+    dispatch_async(dispatch_get_main_queue(), ^{
+      [NSApp terminate:nil];
+    });
+  }
 }
 
 - (void)mtkView:(MTKView*)view drawableSizeWillChange:(CGSize)size {}
@@ -261,6 +276,25 @@ int runHeadless(int argc, char** argv) {
   _ui->setMidiInput(nullptr);
   _midi.reset();
   _host->stop();
+}
+
+// Cancel now and terminate later, rather than NSTerminateLater: that runs the loop in a mode of its own, and the
+// question has to be drawn and pressed.
+- (BOOL)mayClose {
+  if (!_ui) return YES;
+  _ui->autosaveNow();   // should the system not wait for an answer
+  if (_ui->askQuit()) return YES;
+  NSWindow* window = self.view.window;
+  [NSApp unhide:nil];
+  [window deminiaturize:nil];
+  [window makeKeyAndOrderFront:nil];
+  [NSApp activateIgnoringOtherApps:YES];
+  return NO;
+}
+
+// The red button goes the same way as Quit.
+- (BOOL)windowShouldClose:(NSWindow*)sender {
+  return [self mayClose];
 }
 
 - (void)windowWillClose:(NSNotification*)notification {
@@ -284,6 +318,12 @@ int runHeadless(int argc, char** argv) {
 
 - (BOOL)applicationShouldTerminateAfterLastWindowClosed:(NSApplication*)sender {
   return YES;
+}
+
+- (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication*)sender {
+  TPViewController* view = (TPViewController*)self.window.contentViewController;
+  if (![view respondsToSelector:@selector(mayClose)]) return NSTerminateNow;
+  return [view mayClose] ? NSTerminateNow : NSTerminateCancel;
 }
 
 // Cmd+Q, or anything else that terminates without a window close first: stopping the host here closes the device and

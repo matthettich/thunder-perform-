@@ -125,6 +125,8 @@ void openUi(android_app* app) {
   tp::android::install(*gUi, app);
   gUi->setGmFont(gmFontAsset(app->activity->assetManager));
   gUi->setProfileFolder(profileFolder(app));
+  // Removed by SAVE and by an OPEN that gives work up, so that it does not come back (decision 67). Written at pause.
+  gUi->setAutosave(autosavePath(app), 0.0);
   gMidi = tp::midi::openInput(app);
   gUi->setMidiInput(gMidi.get());
   // The set this app keeps (decision 30): SAVE writes this file. What was open when the app was last left is newer when
@@ -244,7 +246,8 @@ void handleCommand(android_app* app, int32_t command) {
       if (gUi) {
         std::string why;
         const std::string path = autosavePath(app);
-        if (!path.empty() && !gUi->autosave(path, &why)) __android_log_print(ANDROID_LOG_WARN, kTag, "autosave: %s", why.c_str());
+        if (!gUi->unsaved()) gUi->forgetAutosave();   // the set file (or the starter set) says it all
+        else if (!path.empty() && !gUi->autosave(path, &why)) __android_log_print(ANDROID_LOG_WARN, kTag, "autosave: %s", why.c_str());
       }
       if (gUi) gUi->setMidiInput(nullptr);   // a pad pressed on a controller must not start the audio of an app that is away
       if (gHost) gHost->stop();

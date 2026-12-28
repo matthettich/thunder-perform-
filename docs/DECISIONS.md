@@ -1162,3 +1162,31 @@ there is no copy in this repository.
   scenes" in decision 64.
 - **A press is in the queue or in the published state, never in neither.** The audio thread hands the queue's slots back after it has
   published what became of them, so STOP ALL cannot miss a launch that lands as it looks. No lock, nothing allocated.
+
+## 67. UNDO and unsaved work
+
+**Decision.** Step 4 of the design plan.
+
+- **UNDO and REDO** are in the panel's title line, with Ctrl / Cmd + Z, Ctrl / Cmd + Shift + Z and Ctrl + Y. 50 steps.
+  A drag, or the same edit on the same pad within a second, is one step. Opening a set empties the history.
+- **The mixer, crossfader, master, tempo and stem faders are not undone:** they stay where the hand left them. The
+  controller's map is saved but not undone either.
+- **The music goes on.** An undo goes through `editSet`. An index that a track plays or waits for, or that is cued, keeps
+  its clip; a different clip that comes back to that index gets a free one. A clip that the restored set no longer has on
+  its track stops at its line, as CLEAR does, and UNDO before that line keeps it playing. Which clip is which is kept by the
+  window, not written to the file.
+- **CLEAR of a queued clip calls off its launch.** A press still waiting in the queue for a clip that has left its pad is
+  dropped.
+- **What the app does by itself is not a step.** A tempo found on import, a finished render and made stems are written into
+  the history's copies of that clip, so UNDO does not lose them. A render that lands while its clip is undone is asked for
+  again on REDO. FIND, TRIM and WARP are a person's edits and are steps.
+- **UNSAVED** is what SAVE would write against what it last read or wrote, so undoing back to there is saved. It is in the
+  SET title, and UNDO / REDO are where the panel is: hidden with the panel on a phone.
+- **OPEN and quitting ask** in the panel's place when something is unsaved. A save that fails or is cancelled leaves the
+  question up.
+- **The desk autosaves** every 30 seconds while unsaved, as the phone does when it is left. A clean SAVE or QUIT WITHOUT
+  SAVING removes it; a start with `--set` does not restore it. On the Mac, a logout that meets unsaved work is cancelled
+  while the question is up.
+- **Left as it was on Android:** the app keeps one set file, and picking another set copies over it (decisions 30 and 31),
+  so SAVE, THEN OPEN does not keep the first set there.
+

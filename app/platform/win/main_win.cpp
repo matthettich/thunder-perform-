@@ -47,6 +47,7 @@ IDXGISwapChain* g_swapChain = nullptr;
 ID3D11RenderTargetView* g_target = nullptr;
 bool g_swapChainOccluded = false;
 UINT g_resizeWidth = 0, g_resizeHeight = 0;
+tp::ui::Ui* g_ui = nullptr;   // for the window's messages: closing and shutting down (decision 67)
 
 std::string toUtf8(const wchar_t* s) {
   if (!s || !*s) return std::string();
@@ -209,6 +210,17 @@ LRESULT WINAPI wndProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
     case WM_SYSCOMMAND:
       if ((wparam & 0xfff0) == SC_KEYMENU) return 0;   // no ALT menu
       break;
+    case WM_CLOSE:
+      // Work that is not saved: the window asks first, and closes later (Ui::quitting).
+      if (g_ui && !g_ui->askQuit()) {
+        if (IsIconic(hwnd)) ShowWindow(hwnd, SW_RESTORE);
+        SetForegroundWindow(hwnd);
+        return 0;
+      }
+      break;
+    case WM_QUERYENDSESSION:   // Windows is shutting down: nothing holds it up, and the autosave keeps the work
+      if (g_ui) g_ui->autosaveNow();
+      return TRUE;
     case WM_DESTROY:
       PostQuitMessage(0);
       return 0;
@@ -265,7 +277,9 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
   tp::ui::Ui ui(host);
   ui.setFileChooser(&chooseFile, hwnd);
   ui.setGmFont(tp::fontFileReader(gmFontPath()));
-  ui.setProfileFolder(profileFolder());
+  const std::string profile = profileFolder();
+  ui.setProfileFolder(profile);
+  if (!profile.empty()) ui.setAutosave(profile + "/autosave.tpset", 30.0);
   std::unique_ptr<tp::midi::Input> midi = tp::midi::openInput();
   ui.setMidiInput(midi.get());
   if (!gSetPath.empty()) {
@@ -273,11 +287,15 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
     if (!ui.loadSet(toUtf8(gSetPath.c_str()), &why)) {
       std::fprintf(stderr, "Thunder Perform: could not open the set: %s\n", why.c_str());
     }
+  } else {
+    std::string why;
+    if (!ui.restoreAutosave(&why) && !why.empty()) std::fprintf(stderr, "Thunder Perform: could not restore the autosave: %s\n", why.c_str());
   }
+  g_ui = &ui;
   ui.start();
 
   const float clear[4] = {tp::ui::kBackground[0], tp::ui::kBackground[1], tp::ui::kBackground[2], 1.0f};
-  bool done = false;
+  bool done = false, closing = false;
   while (!done) {
     MSG msg;
     while (PeekMessage(&msg, nullptr, 0, 0, PM_REMOVE)) {
@@ -286,6 +304,10 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
       if (msg.message == WM_QUIT) done = true;
     }
     if (done) break;
+    if (ui.quitting() && !closing) {   // the person answered the question
+      closing = true;
+      PostMessageW(hwnd, WM_CLOSE, 0, 0);
+    }
 
     if (g_swapChainOccluded && g_swapChain->Present(0, DXGI_PRESENT_TEST) == DXGI_STATUS_OCCLUDED) {
       ui.pump();   // nothing is drawn, but controllers still play
@@ -322,6 +344,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
     g_swapChainOccluded = g_swapChain->Present(1, 0) == DXGI_STATUS_OCCLUDED;
   }
 
+  g_ui = nullptr;
   ui.setMidiInput(nullptr);
   midi.reset();
   host.stop();

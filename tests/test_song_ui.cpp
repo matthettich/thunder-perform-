@@ -327,6 +327,31 @@ int main() {
           "and the clip keeps the sound it had");
   }
 
+  // UNDO and a render that lands later (decision 67)
+  {
+    tp::ui::Ui ui(host, set);
+    ui.setSongRenderer(renderer(home / "undo-songs"));
+    release = false;
+    ui.select(0, 0);
+    check(ui.importSelected((from / "wait.thunder").string(), &why) && ui.undo() && !at(ui, 0, 0), "undo: a song is taken back while it renders " + why);
+    release = true;
+    ui.pump();
+    check(ui.redo() && at(ui, 0, 0) && until(ui, [&] { return at(ui, 0, 0) && !at(ui, 0, 0)->audio.empty(); }), "undo: REDO renders it again");
+    check(ui.undo() && !at(ui, 0, 0), "undo: and the render was no step of its own");
+    release = false;
+    ui.select(1, 0);
+    check(ui.importSelected((from / "wait.thunder").string(), &why), "undo: a song again " + why);
+    check(ui.edit([](tp::session::Set* s, std::string*) { s->tracks[0].name = "Changed"; return true; }, "name"), "undo: an edit while it renders");
+    release = true;
+    check(until(ui, [&] { return at(ui, 1, 0) && !at(ui, 1, 0)->audio.empty(); }) && ui.undo() && ui.perform().set().tracks[0].name != "Changed" &&
+              at(ui, 1, 0) && !at(ui, 1, 0)->audio.empty(),
+          "undo: taking the edit back does not take the render with it");
+    release = false;
+    ui.select(2, 0);
+    check(ui.importSelected((from / "fail.thunder").string(), &why) && until(ui, [&] { return !at(ui, 2, 0); }) && ui.undoDepth() == 1,
+          "undo: a song that fails leaves no step");
+  }
+
   // A set with no file yet: its songs are copied when it is saved.
   {
     tp::ui::Ui ui(host, set);

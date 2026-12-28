@@ -21,6 +21,7 @@
 
 #include <cstdint>
 #include <algorithm>
+#include <deque>
 #include <functional>
 #include <map>
 #include <memory>
@@ -128,8 +129,37 @@ class Ui {
   // failure. This is the same call the footer's button and Enter key make.
   bool importSelected(const std::string& path, std::string* error = nullptr);
   // Every change a person makes to the open set goes through here: `change` works on a copy, which the performance
-  // adopts while it plays (Perform::editSet). `what` starts the log line of a refusal.
-  bool edit(const std::function<bool(session::Set*, std::string*)>& change, const char* what, std::string* error = nullptr);
+  // adopts while it plays (Perform::editSet). `what` starts the log line of a refusal, and it is what UNDO takes back.
+  bool edit(const std::function<bool(session::Set*, std::string*)>& change, const char* what, std::string* error = nullptr) {
+    return apply(change, what, Change::Step, error);
+  }
+  // ---- undo (decision 67) ----------------------------------------------------------------------------------------
+  // The set as it was before the last edit, or before the last undo, adopted while it plays. The mixer's faders, the stem
+  // faders and the tempo stay where they are. False with nothing to take back.
+  bool undo() { return travel(undo_, redo_, "undid: "); }
+  bool redo() { return travel(redo_, undo_, "redid: "); }
+  int undoDepth() const { return (int)undo_.size(); }
+  int redoDepth() const { return (int)redo_.size(); }
+  static constexpr size_t kMaxUndo = 50;
+  // ---- unsaved work (decision 67) --------------------------------------------------------------------------------
+  // What SAVE would write differs from the file.
+  bool unsaved() { return checkUnsaved(false); }
+  // The OPEN button: opens, or asks first when the set has work that is not saved.
+  void requestOpen();
+  // A shell that is asked to close: true when it may at once. Else the window asks, and quitting() turns true once the
+  // person has chosen to (the shell then closes).
+  bool askQuit();
+  bool quitting() const { return quitting_; }
+  enum class Ask { None, Open, Quit };
+  Ask asking() const { return ask_; }
+  enum class Answer { Save, Without, Cancel };   // SAVE, THEN ...; ... WITHOUT SAVING; CANCEL
+  void answer(Answer what);
+  // Where the autosave goes. With `everySeconds` above 0, pump() writes it that often while the set is unsaved. A save, an
+  // open and a quit that was allowed remove it.
+  void setAutosave(const std::string& path, double everySeconds);
+  bool restoreAutosave(std::string* error = nullptr);   // at the start: what an app that did not end by itself left
+  void autosaveNow();                                   // the system is shutting down
+  void forgetAutosave();
   // A Thunder Plus song (importSelected sends a file here that is one): the pad's clip is a render of it, made in the
   // background and kept in the app's own folder. Until it is ready a new clip is silent, and one that had a sound keeps it.
   bool importSong(const std::string& path, std::string* error = nullptr);
@@ -189,9 +219,10 @@ class Ui {
   // A dialog that cannot answer at once (the phone's is another activity) returns false with no error, and its shell
   // brings the answer here on a later frame: what browseImport() and openSet() do with a path. `error`: why there is none.
   bool filePicked(FilePurpose purpose, const std::string& path, const std::string& why);
-  // The phone can end the app whenever it is out of sight: the set as it is, into a file of its own next to the saved one.
-  bool autosave(const std::string& path, std::string* error = nullptr) const { return perform_.saveSet(path, error); }
-  // Opens an autosave; SAVE goes on writing `path`.
+  // The phone can end the app whenever it is out of sight: the set as it is, into a file of its own. In another folder
+  // than the set's, its files are named in full.
+  bool autosave(const std::string& path, std::string* error = nullptr) const;
+  // Opens an autosave; SAVE goes on writing `path`, and the set counts as unsaved where it differs from that file.
   bool restore(const std::string& autosaved, const std::string& path, std::string* error = nullptr);
   // SAVE: writes the open set — its imports and the tempo the transport is at — to the file it came from, or, for a
   // set that has none yet, to the path the shell's save dialog names, and adopts that path. A set saved into another
@@ -215,6 +246,10 @@ class Ui {
     bool contains(const ImVec2& p) const { return valid && p.x >= min.x && p.x < max.x && p.y >= min.y && p.y < max.y; }
   };
   using CellBox = Box;   // the grid's name for it
+  Box undoRedoBox(bool redo) const { return undoBox_[redo ? 1 : 0]; }   // UNDO and REDO, in the panel's title line
+  Box openBox() const { return openBox_; }           // OPEN, in the SET panel
+  Box askBox(Answer which) const { return askBox_[(int)which]; }
+  Box unsavedBox() const { return unsavedBox_; }     // the UNSAVED mark beside the set's name
 
   // Where the STEMS page's GROUPS (or MAKE STEMS) button and the group editor's controls were drawn: TrackRow by the
   // song's track, Name by group id. The page's strips and cuts are mixBox()'s.
@@ -307,6 +342,49 @@ class Ui {
   void frame();   // one frame of the whole window
 
  private:
+  // Step: a person's edit, which UNDO takes back. App: what the app does by itself (a render that landed), which does not
+  // make a saved set unsaved. Aside: the controller's map, which is saved but never undone.
+  enum class Change { Step, App, Aside };
+  bool apply(const std::function<bool(session::Set*, std::string*)>& change, const char* what, Change kind, std::string* error);
+  // A set that was open, and which clip is which in it: an index is reused, an identity never (not written to the file).
+  struct Step {
+    session::Set set;
+    std::vector<uint32_t> ids;
+    std::string label;   // the edit that came after it, in words
+  };
+  std::deque<Step> undo_, redo_;
+  std::vector<uint32_t> ids_;   // the open set's, by clip index
+  uint32_t nextId_ = 1;
+  void syncIds(const session::Set* before, const session::Set& after);
+  int clipOf(uint32_t id) const;   // the index that identity has in the open set, -1 none
+  uint32_t idOf(int clip);
+  // A background result, put into every set of the history that has the clip: `f` checks that it still applies.
+  void fold(uint32_t id, const std::function<void(session::Set*, int)>& f);
+  bool travel(std::deque<Step>& from, std::deque<Step>& to, const char* said);
+  void resetHistory();
+  std::string stepKey_;   // edits of one kind on one pad in quick succession are one step
+  double stepAt_ = 0.0;
+  unsigned stepPress_ = 0, presses_ = 0;
+  // Unsaved: what SAVE would write, as it was at the last save, against what it would write now.
+  session::Set writable() const;        // the live set, as SAVE has it
+  static std::string textOf(const session::Set& set);
+  void markSaved();
+  bool checkUnsaved(bool throttled);
+  uint64_t faderSignature() const;
+  std::string savedText_;
+  uint64_t revision_ = 1, checkedRevision_ = 0, checkedSignature_ = 0;
+  double checkedAt_ = 0.0;
+  bool unsavedNow_ = false;
+  int steps_ = 0, savedSteps_ = 0;   // how many edits from the start; -1 saved: not one of them
+  Ask ask_ = Ask::None;
+  bool quitting_ = false;
+  bool saveTo(const std::string& path, std::string* error);
+  bool failSet(const std::string& why, std::string* error);
+  std::string autosavePath_;
+  double autosaveEvery_ = 0.0, autosavedAt_ = 0.0;
+  bool autosaved_ = false;   // the file there is this run's to remove
+  Box undoBox_[2], openBox_, askBox_[3], unsavedBox_;
+  void askPanel(const ImVec2& at, float width, float height);
   void handleLine(const std::string& line);
   void note(const std::string& text);
   std::string send(const std::string& command);
@@ -445,6 +523,7 @@ class Ui {
   // The answers of detectTempo()'s threads. Shared with them, so a window that closes does not wait for a long file.
   struct Found {
     int clip = -1;
+    uint32_t id = 0;     // ... by identity: an undo may move it
     std::string audio;   // the stored path that was listened to: an answer for a clip that has another file is dropped
     double bpm = 0.0;
     bool exact = false, follow = false;
@@ -469,6 +548,7 @@ class Ui {
   struct SongJob {
     SongRenderer::Id id = 0;
     int clip = -1;
+    uint32_t of = 0;         // the clip's identity
     std::string song;        // as the clip stores it
     bool import = false;     // a person just put it there: when it fails, the pad goes back to what it was
     bool stems = false;      // the clip's layers, after its plain render
