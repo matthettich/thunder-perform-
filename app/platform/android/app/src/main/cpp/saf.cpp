@@ -642,6 +642,34 @@ void install(ui::Ui& ui, android_app* app) {
   ui.setFileChooser(&chooseFile);
 }
 
+bool safeInsets(int out[4]) {
+  if (!gActivity) return false;
+  bool attached = false;
+  std::string why;
+  JNIEnv* env = attachVm(&why, &attached);
+  if (!env) return false;
+  bool ok = false;
+  if (env->PushLocalFrame(8) == JNI_OK) {
+    jclass activityClass = env->GetObjectClass(gActivity->clazz);
+    jmethodID ask = activityClass ? env->GetMethodID(activityClass, "safeInsets", "()[I") : nullptr;
+    if (ask && !env->ExceptionCheck()) {
+      jintArray got = static_cast<jintArray>(env->CallObjectMethod(gActivity->clazz, ask));
+      if (got && !env->ExceptionCheck() && env->GetArrayLength(got) == 4) {
+        jint edges[4] = {0, 0, 0, 0};
+        env->GetIntArrayRegion(got, 0, 4, edges);
+        for (int i = 0; i < 4; i++) out[i] = static_cast<int>(edges[i]);
+        ok = true;
+      }
+    }
+    if (env->ExceptionCheck()) env->ExceptionClear();
+    env->PopLocalFrame(nullptr);
+  } else {
+    env->ExceptionClear();
+  }
+  if (attached) gVm->DetachCurrentThread();
+  return ok;
+}
+
 void deliver(ui::Ui& ui) {
   int code = 0;
   std::string uri;

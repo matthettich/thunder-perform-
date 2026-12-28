@@ -916,7 +916,7 @@ int tracksShown(const Ui& ui, int of) { int n = 0; for (int t = 0; t < of; t++) 
 int scenesShown(const Ui& ui, int of) { int n = 0; for (int s = 0; s < of; s++) n += ui.cellBox(0, s).valid; return n; }
 
 // Every control that is drawn: inside the window, and none on another.
-bool clear(const Ui& ui, int tracks, int scenes, ImVec2 size) {
+bool clear(const Ui& ui, int tracks, int scenes, ImVec2 size, ImVec2 from = ImVec2()) {
   std::vector<Box> boxes = ui.barCells();
   for (int t = 0; t < tracks; t++) {
     for (int s = 0; s < scenes; s++) boxes.push_back(ui.cellBox(t, s));
@@ -937,7 +937,7 @@ bool clear(const Ui& ui, int tracks, int scenes, ImVec2 size) {
   for (size_t i = 0; i < boxes.size(); i++) {
     const Box& a = boxes[i];
     if (!a.valid) continue;
-    fine = fine && a.min.x >= -0.5f && a.min.y >= -0.5f && a.max.x <= size.x + 0.5f && a.max.y <= size.y + 0.5f && a.max.x > a.min.x && a.max.y > a.min.y;
+    fine = fine && a.min.x >= from.x - 0.5f && a.min.y >= from.y - 0.5f && a.max.x <= size.x + 0.5f && a.max.y <= size.y + 0.5f && a.max.x > a.min.x && a.max.y > a.min.y;
     for (size_t j = i + 1; j < boxes.size() && fine; j++)
       if (over(a, boxes[j])) {
         std::printf("      %zu (%g %g %g %g) on %zu (%g %g %g %g)\n", i, a.min.x, a.min.y, a.max.x, a.max.y, j, boxes[j].min.x, boxes[j].min.y, boxes[j].max.x, boxes[j].max.y);
@@ -1128,6 +1128,219 @@ void all(tp::HostCore& host) {
     check(bad.empty(), "layout " + std::to_string((int)size.x) + " x " + std::to_string((int)size.y) + ": every state and shape" + (bad.empty() ? std::string() : " but" + bad));
   }
   in.DisplaySize = was;
+}
+
+// ---- what real fingers found (decision 68) -------------------------------------------------------------------------------
+
+void fingers(tp::HostCore& host) {
+  ImGuiIO& in = ImGui::GetIO();
+  const ImVec2 open(843, 543), cover(475, 694);
+  const auto put = [&](float x, float y) { in.AddMousePosEvent(x, y); };
+  const auto button = [&](bool down) { in.AddMouseButtonEvent(0, down); };
+
+  // A held fader whose box moves or changes size goes on from where it is: no jump.
+  enum { Volume, Low, Cross };
+  static const char* const kWhat[3] = {"volume", "EQ low", "crossfader"};
+  for (int which = Volume; which <= Cross; which++)
+    for (int fold = 0; fold < 2; fold++)
+      for (int byFinger = 0; byFinger < 2; byFinger++) {
+        in.DisplaySize = open;
+        Ui ui(host, make(8, 8));
+        ui.setMixPage(which == Low ? 1 : 0);
+        put(-1, -1);
+        frame(ui, 3);
+        const Mix control = which == Volume ? Mix::Volume : which == Low ? Mix::Low : Mix::Crossfader;
+        const int track = which == Cross ? 0 : 1;
+        const auto value = [&] {
+          const auto& m = ui.perform().mixer();
+          return which == Volume ? (double)m.volume(1) : which == Low ? (double)m.eq(1, 0) : (double)m.crossfader();
+        };
+        const Box b = ui.mixBox(track, control);
+        const ImVec2 at(which == Cross ? b.min.x + (b.max.x - b.min.x) * 0.3f : mid(b).x, which == Cross ? mid(b).y : b.min.y + (b.max.y - b.min.y) * 0.3f);
+        if (byFinger)
+          ui.finger(1, Touch::Down, at.x, at.y);
+        else {
+          put(at.x, at.y);
+          frame(ui);
+          button(true);
+        }
+        frame(ui, 2);
+        const double held = value();
+        if (fold)
+          in.DisplaySize = cover;
+        else
+          ui.setCueing(true);
+        frame(ui, 3);
+        const bool still = value() == held;
+        if (byFinger)
+          ui.finger(1, Touch::Move, at.x + 1, at.y + 1);
+        else
+          put(at.x + 1, at.y + 1);
+        frame(ui, 2);
+        const double range = which == Low ? 0.06 * std::max(1.0, std::fabs(held)) + 40.0 : which == Volume ? 10.0 : 0.05;   // about a pixel's worth
+        const bool near = std::fabs(value() - held) <= range;
+        if (byFinger)
+          ui.finger(1, Touch::Up, 0, 0);
+        else
+          button(false);
+        frame(ui, 2);
+        check(still && near, std::string(kWhat[which]) + (byFinger ? " under a finger" : " under the mouse") + (fold ? " through a fold" : " as CUE opens") +
+                                 ": " + std::to_string(held) + " -> " + std::to_string(value()));
+      }
+
+  // PAN: a dead zone, a notch at centre, two taps to centre; two flicks are not two taps.
+  in.DisplaySize = open;
+  {
+    Ui ui(host, make(8, 8));
+    ui.setMixPage(1);
+    put(-1, -1);
+    frame(ui, 3);
+    auto& m = ui.perform().mixer();
+    const Box b = ui.mixBox(1, Mix::Pan);
+    const ImVec2 c = mid(b);
+    m.setPan(1, 60);
+    put(c.x, c.y);
+    frame(ui);
+    button(true);
+    frame(ui);
+    put(c.x + 4, c.y);
+    frame(ui);
+    check(m.pan(1) == 60, "PAN does not move for a finger that only rolls");
+    bool notched = true, centred = false;
+    for (int dx = 8; dx <= 150; dx++) {
+      put(c.x + (float)dx, c.y);
+      frame(ui);
+      notched = notched && (m.pan(1) == 128 || std::abs((int)m.pan(1) - 128) > 6);
+      centred = centred || m.pan(1) == 128;
+    }
+    button(false);
+    frame(ui, 40);
+    check(notched && centred, "PAN has a notch at centre");
+    for (int finger = 0; finger < 2; finger++) {
+      m.setPan(1, 200);
+      for (int tap = 0; tap < 2; tap++) {
+        if (finger) {
+          ui.finger(1, Touch::Down, c.x, c.y);
+          ui.finger(1, Touch::Up, 0, 0);
+          frame(ui, 3);
+        } else {
+          put(c.x, c.y);
+          frame(ui);
+          button(true);
+          frame(ui, 2);
+          button(false);
+          frame(ui, 2);
+        }
+      }
+      check(m.pan(1) == 128, finger ? "two taps of a second finger centre PAN" : "two taps centre PAN");
+      frame(ui, 40);
+    }
+    m.setPan(1, 250);
+    for (int flick = 0; flick < 2; flick++) {
+      put(c.x, c.y);
+      frame(ui);
+      button(true);
+      frame(ui);
+      put(c.x - 30, c.y);
+      frame(ui);
+      button(false);
+      frame(ui, 2);
+    }
+    check(m.pan(1) != 128 && m.pan(1) < 250, "two quick flicks do not reset PAN: " + std::to_string(m.pan(1)));
+  }
+
+  // EDIT shows the pad it is about; CUE leaves the grid its scenes; a second finger turns the pages; four tracks stay.
+  for (int folded = 0; folded < 2; folded++) {
+    in.DisplaySize = folded ? cover : open;
+    Ui ui(host, make(8, 8));
+    put(-1, -1);
+    frame(ui, 4);
+    const int scene = scenesShown(ui, 8) - 1;
+    click(ui, ui.cellBox(0, scene));
+    ui.setEditing(true);
+    frame(ui, 3);
+    check(ui.cellBox(0, scene).valid, "EDIT has the selected pad on the screen");
+    ui.setEditing(false);
+    ui.setCueing(true);
+    frame(ui, 3);
+    check(scenesShown(ui, 8) >= (folded ? 4 : 3), "CUE leaves the grid its scenes: " + std::to_string(scenesShown(ui, 8)));
+    ui.setCueing(false);
+    frame(ui, 3);
+    for (const bool tracks : {false, true}) {
+      const Box page = tracks ? ui.trackPageBox() : ui.scenePageBox();
+      if (!page.valid) continue;
+      std::vector<Box> before;
+      for (int i = 0; i < 8; i++) before.push_back(tracks ? ui.cellBox(i, scene) : ui.cellBox(ui.cellBox(0, i).valid ? 0 : 4, i));
+      ui.finger(2, Touch::Down, mid(page).x, mid(page).y);
+      ui.finger(2, Touch::Up, 0, 0);
+      frame(ui, 3);
+      bool moved = false;
+      for (int i = 0; i < 8; i++) moved = moved || before[(size_t)i].valid != (tracks ? ui.cellBox(i, scene) : ui.cellBox(ui.cellBox(0, i).valid ? 0 : 4, i)).valid;
+      check(moved, tracks ? "a second finger turns the track page" : "a second finger turns the scene page");
+    }
+  }
+  in.DisplaySize = ImVec2(360, 694);
+  {
+    Ui ui(host, make(4, 8));
+    frame(ui, 4);
+    check(tracksShown(ui, 4) == 4, "a set of four tracks has all four on a narrow cover");
+  }
+
+  // The strip: under the crossfader, gone by a tap or by itself; a refused press says why for a moment.
+  in.DisplaySize = cover;
+  {
+    Ui ui(host, make(8, 8));
+    put(-1, -1);
+    frame(ui, 4);
+    ui.importSelected("/no/such/file.wav");
+    frame(ui, 2);
+    const Box strip = ui.errorBox();
+    check(strip.valid && strip.min.y >= ui.mixBox(0, Mix::Crossfader).max.y, "an error is a strip under the crossfader");
+    frame(ui, 60 * 9);
+    check(!ui.errorBox().valid && !ui.error().empty(), "the strip goes by itself, the error stays");
+    ui.importSelected("/no/such/other.wav");
+    frame(ui, 2);
+    ui.finger(3, Touch::Down, mid(ui.errorBox()).x, mid(ui.errorBox()).y);
+    ui.finger(3, Touch::Up, 0, 0);
+    frame(ui, 2);
+    check(!ui.errorBox().valid, "a tap takes the strip away");
+    click(ui, ui.cellBox(1, 1));   // a clip with no sound
+    check(ui.errorBox().valid, "a pad that cannot play says so in the strip");
+    frame(ui, 60 * 4);
+    check(!ui.errorBox().valid, "and not for long");
+  }
+
+  // The cutout and the bars: nothing is drawn there, and the layout goes by the width that is left.
+  const ImVec2 sizes[] = {open, cover, ImVec2(694, 475), ImVec2(1280, 800)};
+  for (const ImVec2 size : sizes) {
+    in.DisplaySize = size;
+    Ui ui(host, make(8, 8));
+    ui.setInsets(40, 30, 20, 24);
+    put(-1, -1);
+    bool fine = true;
+    for (int state = 0; state < 4; state++) {
+      ui.setEditing(state == 1);
+      ui.setCueing(state == 2);
+      ui.setMapping(state == 3);
+      frame(ui, 3);
+      fine = fine && clear(ui, 8, 8, ImVec2(size.x - 20, size.y - 24), ImVec2(40, 30));
+    }
+    check(fine, "every control is inside the safe area at " + std::to_string((int)size.x) + " x " + std::to_string((int)size.y));
+  }
+  for (const float width : {1100.0f, 740.0f}) {
+    in.DisplaySize = ImVec2(width, 694);
+    Ui ui(host, make(8, 8));
+    frame(ui, 4);
+    const bool panBefore = ui.mixBox(0, Mix::Pan).valid;
+    const int tracksBefore = tracksShown(ui, 8);
+    ui.setInsets(30, 0, 30, 0);
+    frame(ui, 4);
+    if (width > 1000)
+      check(panBefore && !ui.mixBox(0, Mix::Pan).valid, "insets that leave 1040 make it the phone's layout");
+    else
+      check(tracksBefore > 4 && tracksShown(ui, 8) == 4, "insets that leave 680 make it the cover's");
+  }
+  in.DisplaySize = ImVec2(1280, 800);
 }
 
 }  // namespace phone_tests
@@ -3338,6 +3551,7 @@ int main() {
   }
 
   phone_tests::all(host);
+  phone_tests::fingers(host);
 
   tp::ui::shutdown();
 

@@ -1204,14 +1204,22 @@ the margins), on every platform; under 700 it is the Fold's cover. The desk does
 
 - **The clip panel is there only with EDIT, CUE or MIDI on, or a question open.** SET is reached through EDIT and the panel's
   SET tab, so UNSAVED, UNDO and MASTER are there too. A right click on a pad still picks it, and shows nothing until EDIT is on.
-- **No line of news while playing.** An error lies over the window's bottom edge for as long as it is one; it takes no press
-  and moves nothing.
+- **No line of news while playing.** An error, or why a press did nothing, is a strip at the window's bottom edge, under the
+  crossfader; it moves nothing. A tap takes it away, else it goes after 8 s (a refused press after 3). The error itself stays.
+- **With CUE or MIDI on, the panel is only as high as its controls** (no line of news), so the grid keeps 3 scenes unfolded and
+  4 on the cover with CUE. EDIT scrolls the grid to the selected pad.
 - **Sizes:** faders and crossfader 44, tabs and M / S / side 36 to 44, stops 32 / 36 (cover), pads 48 or more (at least 40
   where something else needs the room). A window too low for that uses smaller faders and stops.
 - **The tabs are in one place** on every page: two by two beside the mixer, or a row across the cover. CURVE is left of the
   crossfader.
 - **PAN is on the EQ page,** beside FILTER. Both are dragged from where they are, never placed by a touch (160 points from end
-  to end); a double click resets. The sends are on two rows: DELAY with its TIME beside it, REVERB under them.
-- **The cover shows four tracks** at most, unfolded eight. A pad name that is too long takes a second line at the same size,
+  to end) after the hand has gone 6 points; they catch at centre, and two taps that did not move reset, with the mouse or
+  any finger. The sends are on two rows: DELAY with its TIME beside it, REVERB under them.
+- **The cover shows four tracks** at most (a set of four always has all four), unfolded eight. A pad name that is too long takes a second line at the same size,
   in place of the line about the clip. A narrow scene column has the name under the triangle.
 - **STEMS** keeps the tabs in their place and three scenes above it where the window can (step 6 rebuilds the page).
+- **A held fader never jumps.** When it moves or changes size under a finger (a panel opens, the phone folds), it goes on from
+  its value by how far the finger moves. Page buttons answer a second finger.
+- **Android hides the system's bars** (the crossfader lies where the gesture home starts; a swipe shows them for a moment).
+  The window reaches under the cutout; `ThunderActivity` reports the cutout and any bars that stay, the shell asks for them
+  twice a second and on a resize, and `Ui::setInsets` leaves that much empty.

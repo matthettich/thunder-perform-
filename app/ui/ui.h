@@ -304,7 +304,13 @@ class Ui {
   // LAUNCH, OUT; then MASTER, SET, EDIT, CUE, MIDI on a desk and CUE, MIDI, EDIT on a phone (decisions 64, 66).
   const std::vector<Box>& barCells() const { return barCells_; }
   Box outBox() const { return outBox_; }         // the bar's OUT meter
-  Box errorBox() const { return errorBox_; }     // where error() is shown: the line of news, or a playing phone's bottom edge
+  // Where error() is shown: the line of news, or, on a phone without that line, a strip under the crossfader, which also
+  // says for a moment why a press did nothing. A tap or a few seconds take the strip away; error() stays.
+  Box errorBox() const { return errorBox_; }
+  // What the system keeps of the window's edges (a camera cutout, bars that stay), in pixels: nothing is drawn there.
+  void setInsets(float left, float top, float right, float bottom) {
+    inset_[0] = std::max(0.0f, left), inset_[1] = std::max(0.0f, top), inset_[2] = std::max(0.0f, right), inset_[3] = std::max(0.0f, bottom);
+  }
   Box masterBox() const { return masterBox_; }   // MASTER: in the bar on a desk, else in the SET panel
   Box setBox() const { return setBox_; }         // the desk's SET
   void setMixPage(int page) { mixPage_ = page; }   // 0 MIX, 1 EQ, 2 and 3 FX, 4 STEMS
@@ -437,8 +443,43 @@ class Ui {
   float gridRoom(int scenes) const;
   float mixerHeight(float row, float buttons) const;
   void phoneTabs(float left, float top, float width, float row, float buttons);
-  int cellHeld_ = 0;   // the phone's FILT or PAN the mouse drags: 1 + 2 * track, + 1 for PAN; 0 none
-  float cellDrag_ = 0.0f;
+  float inset_[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+  ImVec2 safeMax_{0.0f, 0.0f};
+  unsigned errorSerial_ = 0, stripSerial_ = 0, stripGone_ = 0;   // which error_ is up, since when, and which was tapped away
+  double stripAt_ = 0.0, refusalAt_ = 0.0;
+  bool stripShown_ = false, wasEditing_ = false;
+  std::string refusal_;
+  void refuse(const std::string& why);   // note(), for a press that did nothing
+  void dismissStrip();
+  void turnScenes();
+  void turnTracks();
+  float midiHelpHeight(float width) const;
+  // The mouse's slider, followed so that it does not jump when its box does.
+  struct Held {
+    unsigned id = 0;
+    Box box;
+    bool relative = false;
+    float value = 0.0f;
+  };
+  Held held_;
+  bool heldSlider(bool vertical, float lo, float hi, float before, float* v, bool changed);
+  bool heldInt(bool vertical, int lo, int hi, int before, int* v, bool changed);
+  // A phone's FILT or PAN in the hand (key 1 + 2 * track, + 1 for PAN; 0 none), and the last tap on one.
+  struct Turn {
+    int key = 0;
+    float x0 = 0.0f, y0 = 0.0f, from = 0.0f;
+    bool moved = false;
+  };
+  struct Tap {
+    int key = 0;
+    double at = 0.0;
+    float x = 0.0f, y = 0.0f;
+  };
+  Turn turn_;
+  Tap tap_;
+  void turnStart(Turn& t, int track, bool pan, float x, float y);
+  void turnMove(Turn& t, float x);
+  void turnEnd(Turn& t);
   Box errorBox_;
   int fxPage_ = 2;    // the one of the two the FX tab opens
   // A finger beyond the first and what it came down on. A pad is held by it, a slider follows it, a repeat lasts as long.
@@ -449,7 +490,10 @@ class Ui {
     bool pad = false;
     bool slider = false;
     bool master = false;             // MASTER is dragged, not placed: a touch must not jump the output
-    bool relative = false;           // as is a phone's FILT and PAN
+    bool relative = false;           // a slider that moved under the finger: by how far it goes from here (x0, y0, from)
+    Box box;                         // the slider as it was when the finger last moved
+    float y0 = 0.0f, lx = 0.0f, ly = 0.0f;
+    Turn turn;                       // a phone's FILT or PAN
     float x0 = 0.0f, from = 0.0f;    // ... from where the finger came down, and the value then
     MixControl control = MixControl::Volume;
     double repeat = 0.0;
@@ -457,7 +501,9 @@ class Ui {
   Finger fingers_[10];
   int mousePad_ = -1, mouseClip_ = -1;   // the track and clip of the pad the first finger holds
   double mouseRepeat_[session::kMaxTracks] = {};   // what the first finger, or the mouse, holds
-  void slide(const Finger& f, float x, float y);
+  void slide(Finger& f, float x, float y);
+  float sliderValue(const Finger& f, float* lo, float* hi) const;
+  void sliderPut(const Finger& f, float value);
   double repeatAt(int track, float x, float y) const;   // the step of the repeat pad under a point (held to its edges)
   void applyRepeats();
   float stopY_ = 0.0f, stopH_ = 0.0f, sceneX_ = 0.0f, sceneW_ = 0.0f;   // the stop row and the scene column

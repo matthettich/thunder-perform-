@@ -131,7 +131,7 @@ bool Ui::travel(std::deque<Step>& from, std::deque<Step>& to, const char* said) 
       int j = 0;
       while (j < (int)next.clips.size() && (next.clipInUse(j) || isBusy(j))) j++;
       if (j >= perform::kEnginePads) {
-        error_ = "there is no free pad to put it back on: stop a track first";
+        errorSerial_++, error_ = "there is no free pad to put it back on: stop a track first";
         note("undo: " + error_);
         return false;
       }
@@ -146,7 +146,7 @@ bool Ui::travel(std::deque<Step>& from, std::deque<Step>& to, const char* said) 
   const session::Set prior = perform_.set();
   std::string why;
   if (!perform_.editSet(next, &why)) {
-    error_ = why.empty() ? "the edit was refused" : why;
+    errorSerial_++, error_ = why.empty() ? "the edit was refused" : why;
     note("undo: " + error_);
     return false;
   }
