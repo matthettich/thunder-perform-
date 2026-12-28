@@ -398,7 +398,17 @@ class Ui {
   bool autosaved_ = false;   // the file there is this run's: only then may it be written over or removed
   FileLock autosaveLock_;
   std::string startNote_;    // what the start has to say, once the window is up
-  std::string keepAside(const std::string& file);   // renames what is not to be lost; the new name, "" when it cannot
+  // Renames what is not to be lost, its sidecar (that of `of`) with it; the new name, "" when it cannot.
+  std::string keepAside(const std::string& file, const std::string& of);
+  void gatherOthers();   // what instances beside this one left
+  void sayAtStart(const std::string& text);
+  // While what was restored has not run for a while, it keeps the name that stops the next start from trying it again.
+  void tickTrying();   // pump()'s
+  void settleTrying();
+  std::string autosaveBase_;   // the name that was asked for
+  bool trying_ = false, started_ = false;   // started_: start() has run
+  double settleAt_ = 0.0;
+  int settleFrames_ = 0;
   Box undoBox_[2], openBox_, askBox_[3], unsavedBox_;
   void askPanel(const ImVec2& at, float width, float height);
   void handleLine(const std::string& line);

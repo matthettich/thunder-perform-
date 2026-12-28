@@ -653,6 +653,78 @@ void all(const std::filesystem::path& root) {
     }
   }
 
+  // ---- what a second instance left; the guard that stays until the restored set has run; a file moved aside is said
+  {
+    const fs::path profile = dir / "profile3";
+    fs::create_directories(profile);
+    const std::string left = (profile / "autosave.tpset").string(), second = (profile / "autosave-2.tpset").string(),
+                      trying = (profile / "autosave.trying.tpset").string();
+    check(tp::session::saveSet(start, setFile, &why), "others: the set as it was");
+    const auto crashTwo = [&] {
+      auto a = open(setFile);
+      a->setAutosave(left, 30);
+      auto b = open(setFile);
+      b->setAutosave(left, 30);
+      change(*b, "loop", [](tp::session::Set* s) { s->clips[0].loop = false; });
+      b->autosaveNow();
+    };
+    crashTwo();
+    {
+      auto live = open(setFile);
+      live->setAutosave(second, 30);   // one that still runs holds its own
+      Ui ui(host);
+      ui.setAutosave(left, 30);
+      check(!ui.restoreAutosave(&why) && fs::exists(second), "others: a running instance's file is left alone");
+    }
+    {
+      Ui ui(host);
+      ui.setAutosave(left, 30);
+      check(ui.restoreAutosave(&why) && !ui.perform().set().clips[0].loop && ui.setPath() == setFile && !fs::exists(second),
+            "others: the second instance's work comes back when there is no first " + why);
+      ui.pump();
+      check(fs::exists(trying) && !fs::exists(left), "trying: the guard stays before the start");
+      ui.start();
+      for (int i = 0; i < 40; i++) ui.pump();
+      check(fs::exists(trying), "trying: and for a while after it");
+      std::this_thread::sleep_for(std::chrono::milliseconds(2100));
+      ui.pump();
+      check(!fs::exists(trying) && fs::exists(left), "trying: then the file has its name again");
+    }
+    for (int leaving = 0; leaving < 2; leaving++) {   // at once: an Android pause, or SAVE
+      Ui ui(host);
+      ui.setAutosave(left, 30);
+      check(ui.restoreAutosave(&why) && fs::exists(trying), "trying: restored again " + why);
+      if (leaving == 0) {
+        ui.autosaveNow();
+        check(!fs::exists(trying) && fs::exists(left), "trying: an autosave finishes the rename first");
+      } else {
+        check(ui.save(&why) && !fs::exists(trying) && !fs::exists(left), "trying: SAVE leaves neither");
+      }
+    }
+    check(tp::session::saveSet(start, setFile, &why), "others: the set as it was");
+    crashTwo();
+    fs::copy_file(second, left);
+    {
+      Ui ui(host);
+      ui.setAutosave(left, 30);
+      check(ui.restoreAutosave(&why) && !fs::exists(second) && fs::exists(profile / "autosave-old.tpset"),
+            "others: beside a first file the second's is kept aside");
+      ui.pump();
+      check(ui.error().find("autosave-old.tpset in " + profile.string()) != std::string::npos, "others: and said " + ui.error());
+      ui.autosaveNow();   // the first file has its name again
+      check(fs::exists(left), "others: it stays the first instance's");
+    }
+    {
+      Ui ui(host, start, dir.string());
+      ui.setAutosave(left, 30);   // as with --set: the file there is another run's
+      change(ui, "loop", [](tp::session::Set* s) { s->clips[0].loop = false; });
+      ui.autosaveNow();
+      ui.pump();
+      check(fs::exists(profile / "autosave-old2.tpset") && ui.error().find("autosave-old2.tpset in " + profile.string()) != std::string::npos,
+            "autosave: moving another run's file is said: " + ui.error());
+    }
+  }
+
   // ---- a tempo heard after SAVE
   {
     check(tp::session::saveSet(start, setFile, &why), "tempo: the set as it was");

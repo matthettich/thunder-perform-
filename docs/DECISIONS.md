@@ -1191,8 +1191,9 @@ there is no copy in this repository.
   close. A clean SAVE or QUIT WITHOUT SAVING removes it; a start with `--set` does not restore it. On the Mac, a logout
   that meets unsaved work is cancelled while the question is up.
 - **An autosave another run left is never written over or removed:** it is renamed `autosave-old.tpset` first. A second
-  instance uses `autosave-2.tpset` (a lock on `<file>.lock`). One that the app died opening, or that will not open, is
-  kept aside and said.
+  instance uses `autosave-2.tpset` (a lock on `<file>.lock`); the next first start restores such a file if it has none
+  of its own, else keeps it aside. One that the app died opening or first playing (it is `.trying` until 2 s after the
+  start), or that will not open, is kept aside. Each move is said, with the folder.
 - **CLEAR with another clip queued** leaves that launch: it ends the cleared clip when it starts, and the stop is still
   owed if it is called off.
 

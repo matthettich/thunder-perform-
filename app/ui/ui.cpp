@@ -1666,6 +1666,7 @@ std::string Ui::send(const std::string& command) {
 }
 
 void Ui::start() {
+  started_ = true;
   std::string why;
   if (!perform_.play(&why)) {
     error_ = why.empty() ? "the audio did not start" : why;
@@ -1865,6 +1866,7 @@ void Ui::pump() {
   takeSongs();
   noteStems();
   if (const std::string why = perform_.takeStretchNote(); !why.empty()) note("pad: " + why);
+  tickTrying();
   if (!startNote_.empty()) {   // said here: what was opened after the start must not have covered it
     error_ = std::exchange(startNote_, std::string());
     note("set: " + error_);

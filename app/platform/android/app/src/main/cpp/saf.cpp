@@ -440,6 +440,17 @@ bool copyOut(JNIEnv* env, const std::string& uri, const tp::ui::FileRequest& req
   jobject uriObject = parse ? env->CallStaticObjectMethod(uriClass, parse, env->NewStringUTF(uri.c_str())) : nullptr;
   if (!uriObject || env->ExceptionCheck()) return fail("the picker returned a place this app cannot write");
 
+  // The picker has made the document already: a copy that fails takes it away again, where the provider lets it.
+  auto discard = [&](const std::string& why) {
+    env->ExceptionClear();
+    jclass contract = env->FindClass("android/provider/DocumentsContract");
+    jmethodID remove = contract ? env->GetStaticMethodID(contract, "deleteDocument",
+                                                         "(Landroid/content/ContentResolver;Landroid/net/Uri;)Z")
+                                : nullptr;
+    if (remove) env->CallStaticBooleanMethod(contract, remove, resolver, uriObject);
+    return fail(why);   // which clears whatever that threw
+  };
+
   jclass resolverClass = env->GetObjectClass(resolver);
   jmethodID openStream =
       resolverClass ? env->GetMethodID(resolverClass, "openOutputStream",
@@ -450,15 +461,15 @@ bool copyOut(JNIEnv* env, const std::string& uri, const tp::ui::FileRequest& req
   jmethodID flush = write ? env->GetMethodID(streamClass, "flush", "()V") : nullptr;
   jmethodID closeStream = flush ? env->GetMethodID(streamClass, "close", "()V") : nullptr;
   jbyteArray buffer = closeStream ? env->NewByteArray(kChunk) : nullptr;
-  if (!buffer || env->ExceptionCheck()) return fail("the copy could not be written");
+  if (!buffer || env->ExceptionCheck()) return discard("the copy could not be written");
 
   std::FILE* in = std::fopen(request.source.c_str(), "rb");
-  if (!in) return fail("the saved set could not be read");
+  if (!in) return discard("the saved set could not be read");
   jobject stream = env->CallObjectMethod(resolver, openStream, uriObject, env->NewStringUTF("wt"));
   if (env->ExceptionCheck() || !stream) {
     env->ExceptionDescribe();
     std::fclose(in);
-    return fail("the copy could not be opened for writing");
+    return discard("the copy could not be opened for writing");
   }
   bool ok = true;
   std::vector<char> chunk(kChunk);
@@ -487,7 +498,7 @@ bool copyOut(JNIEnv* env, const std::string& uri, const tp::ui::FileRequest& req
     env->ExceptionClear();
     ok = false;
   }
-  if (!ok) return fail("the copy was not written whole; try another place");
+  if (!ok) return discard("the copy was not written whole; try another place");
   if (path) *path = uri;
   if (error) error->clear();
   return true;
