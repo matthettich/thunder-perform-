@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstdio>
 
 #include "audiofile.h"   // setFolderFor: a stored clip path resolves against the set's folder
 
@@ -280,7 +281,19 @@ void Perform::setBpm(double bpm) {
 
 // ---- the grid's presses --------------------------------------------------------------------------------------------
 
-int64_t Perform::press(int track, int scene, std::string* error) {
+std::string Perform::deadClip(int clip) const {
+  const session::Clip* c = pads_ == &enginePads_ ? set().clip(clip) : nullptr;
+  if (!c || c->audio.empty()) return std::string();
+  const std::string path = session::resolveSetPath(mediaFolder_, c->audio);
+  const bool failed = enginePads_.failed(clip, path);
+  if (enginePads_.holds(clip, path)) return std::string();   // in the engine, whatever became of the file since
+  FILE* f = std::fopen(path.c_str(), "rb");
+  if (f) std::fclose(f);
+  if (!f) return "its file is missing";
+  return failed ? "its file did not load" : std::string();
+}
+
+int64_t Perform::press(int track, int scene, std::string* error, bool coming) {
   const session::Set& set = launcher_.set();
   if (!set.inGrid(track, scene)) {
     if (error) *error = "that cell is not in the grid";
@@ -300,6 +313,13 @@ int64_t Perform::press(int track, int scene, std::string* error) {
     }
     return -1;
   }
+  // Nor one whose file is not there or did not load: it would show as playing and be silent.
+  const auto dead = [&] {
+    const std::string why = cell.kind == session::CellKind::Clip && !coming ? deadClip(cell.clip) : std::string();
+    if (!why.empty() && error) *error = set.clip(cell.clip)->name + " cannot play: " + why;
+    return !why.empty();
+  };
+  if (dead()) return -1;
   // A press on a cell is a press on the clock: a grid whose pads wait for a separate play button feels broken, and
   // it is what a DJ expects. The press is timestamped just after, so its boundary is one on the new grid. A clock that
   // was anchored offline (anchorClock) is already running, so nothing is opened here.
@@ -313,6 +333,7 @@ int64_t Perform::press(int track, int scene, std::string* error) {
     transport_.start();
   }
   if (cell.kind == session::CellKind::Stop) return launcher_.requestStop(track, clockNow());
+  if (dead()) return -1;   // the clock's start loads the pads: only now is a file known to be unreadable
   return launcher_.requestLaunch(track, scene, clockNow(), error);
 }
 

@@ -54,6 +54,8 @@ double nowSeconds() {
   return std::chrono::duration<double>(clk::now().time_since_epoch()).count();
 }
 
+const char* const kGone = "the sound output is gone: trying again";
+
 bool fileExists(const char* path) {
   FILE* f = std::fopen(path, "rb");
   if (!f) return false;
@@ -198,6 +200,14 @@ const char* curveShort(session::CrossfaderCurve curve) {
 // A new clip's colour, by track (the starter set's own four first).
 const char* const kTrackColours[] = {"#2f8fd0", "#1f9e5a", "#d9a514", "#a8246c", "#6a5acd", "#1f9e9e", "#d0602f", "#7a9a2a"};
 
+float gSmallest = FLT_MAX;   // points at scale 1
+void write(ImDrawList* dl, ImFont* font, float size, const ImVec2& at, ImU32 color, const char* text, const char* end = nullptr, float wrap = 0.0f) {
+  if (*text && text != end) gSmallest = std::min(gSmallest, size / S(1));
+  dl->AddText(font, size, at, color, text, end, wrap);
+}
+// A name at 12 points where it fits, else at the labels' size.
+float nameType(const std::string& text, float room) { return gBold->CalcTextSizeA(S(12), FLT_MAX, 0.0f, text.c_str()).x <= room ? S(12) : gFont->FontSize * ImGui::GetIO().FontGlobalScale * 0.74f; }
+
 const char* modeShort(session::LaunchMode m) {
   switch (m) {
     case session::LaunchMode::Trigger: return "TRIGGER";
@@ -263,6 +273,8 @@ void twoLines(const std::string& text, float size, float maxW, std::string out[2
 int notched(int v, int mark, int by) { return std::abs(v - mark) <= by ? mark : v; }
 
 float tiny() { return gFont->FontSize * ImGui::GetIO().FontGlobalScale * 0.74f; }
+// Nothing is read at arm's length under 10 points (decision 72): what is made smaller to fit stops here, and is then cut.
+float readable(float size) { return std::max(S(10), size); }
 float gap4() { return S(4); }
 ImU32 fade(ImU32 color) { return ImGui::GetColorU32(color); }   // a disabled control's alpha
 
@@ -279,21 +291,27 @@ void drawCell(ImDrawList* dl, const ImVec2& a, const ImVec2& b, const char* labe
   float size = body;
   float textW = gBold->CalcTextSizeA(size, FLT_MAX, 0.0f, value).x;
   if (textW > w - S(6)) {   // smaller before it is cut
-    size = std::max(body * 0.68f, size * (w - S(6)) / textW);
+    size = readable(size * (w - S(6)) / textW);
     textW = gBold->CalcTextSizeA(size, FLT_MAX, 0.0f, value).x;
   }
-  float small = tiny() * 0.88f;
+  std::string cut;
+  if (textW > w - S(2)) {   // still too wide at the floor: cut at a letter
+    cut = fit(value, gBold, size, w - S(2));
+    value = cut.c_str();
+    textW = gBold->CalcTextSizeA(size, FLT_MAX, 0.0f, value).x;
+  }
+  float small = readable(tiny() * 0.88f);
   if (two) {
     // A narrow cell's label gets smaller before it loses letters, as its value does.
     const float wanted = gFont->CalcTextSizeA(small, FLT_MAX, 0.0f, label).x;
-    if (wanted > w - S(4)) small = std::max(small * 0.8f, small * (w - S(4)) / wanted);
+    if (wanted > w - S(4)) small = readable(small * (w - S(4)) / wanted);
     const std::string text = fit(label, gFont, small, w - S(4));
     const float labelW = gFont->CalcTextSizeA(small, FLT_MAX, 0.0f, text.c_str()).x;
-    dl->AddText(gFont, small, ImVec2(a.x + (w - labelW) * 0.5f, a.y + S(4)), fade(ink == kInk ? kMuted : ink), text.c_str());
+    write(dl, gFont, small, ImVec2(a.x + (w - labelW) * 0.5f, a.y + S(4)), fade(ink == kInk ? kMuted : ink), text.c_str());
   }
   const float y = two ? a.y + S(4) + small + (h - S(8) - small - size) * 0.5f + S(1) : a.y + (h - size) * 0.5f;
   dl->PushClipRect(a, b, true);
-  dl->AddText(gBold, size, ImVec2(a.x + (w - textW) * 0.5f, y), fade(ink), value);
+  write(dl, gBold, size, ImVec2(a.x + (w - textW) * 0.5f, y), fade(ink), value);
   dl->PopClipRect();
 }
 
@@ -315,9 +333,14 @@ bool pageCell(const char* id, const char* text, const char* brief, bool down, co
   const auto wide = [&](const char* s) { return gBold->CalcTextSizeA(fs, FLT_MAX, 0.0f, s).x; };
   if (wide(text) + gap + mark > room) text = brief;
   const bool under = wide(text) + gap + mark > room;
-  if (wide(text) > size.x - S(2)) fs *= (size.x - S(2)) / wide(text);
+  if (wide(text) > size.x - S(2)) fs = readable(fs * (size.x - S(2)) / wide(text));
+  std::string first;
+  if (const char* dash = std::strchr(text, '-'); dash && wide(text) > size.x) {   // no room for "33-40": the first one
+    first.assign(text, dash);
+    text = first.c_str();
+  }
   const float w = wide(text), x = at.x + (size.x - (under ? w : w + gap + mark)) * 0.5f;
-  dl->AddText(gBold, fs, ImVec2(x, at.y + (under ? S(2) : (size.y - fs) * 0.5f)), fade(kInk), text);
+  write(dl, gBold, fs, ImVec2(x, at.y + (under ? S(2) : (size.y - fs) * 0.5f)), fade(kInk), text);
   const ImVec2 c(under ? at.x + size.x * 0.5f : x + w + gap + mark * 0.5f, under ? at.y + size.y - S(5) : at.y + size.y * 0.5f);
   const float r = under ? S(3) : S(4);
   if (down) dl->AddTriangleFilled(ImVec2(c.x - r, c.y - r * 0.6f), ImVec2(c.x + r, c.y - r * 0.6f), ImVec2(c.x, c.y + r * 0.8f), fade(kInk));
@@ -377,7 +400,7 @@ void drawFader(ImDrawList* dl, float at, float from, const char* label, const ch
   dl->AddRect(a, b, fade(kInk), 0.0f, 0, S(1));
   const float size = tiny();
   const float y = a.y + (h - size) * 0.5f;
-  if (label && named) dl->AddText(gFont, size, ImVec2(a.x + S(8), y), fade(kMuted), label);
+  if (label && named) write(dl, gFont, size, ImVec2(a.x + S(8), y), fade(kMuted), label);
   if (value) {
     const float w = gBold->CalcTextSizeA(size, FLT_MAX, 0.0f, value).x;
     // At the far end; before the cap when the cap is there, or at the near end when no name is.
@@ -385,7 +408,7 @@ void drawFader(ImDrawList* dl, float at, float from, const char* label, const ch
     float tx = !covered ? b.x - w - S(8) : named ? x - cap * 0.5f - w - S(8) : a.x + S(8);
     const std::string shown = placeValue(value, a.x, b.x, x - cap * 0.5f, x + cap * 0.5f, S(1),
                                          [size](const std::string& text) { return gBold->CalcTextSizeA(size, FLT_MAX, 0.0f, text.c_str()).x; }, &tx);
-    if (!shown.empty()) dl->AddText(gBold, size, ImVec2(tx, y), fade(kInk), shown.c_str());
+    if (!shown.empty()) write(dl, gBold, size, ImVec2(tx, y), fade(kInk), shown.c_str());
   }
   dl->AddRectFilled(ImVec2(x - cap * 0.5f, a.y + S(1)), ImVec2(x + cap * 0.5f, b.y - S(1)), ImGui::IsItemActive() ? kPink : fade(kInk));
 }
@@ -418,7 +441,7 @@ void drawColumn(ImDrawList* dl, float at, const char* label) {
       ty = above >= below ? a.y + std::max(S(1), (above - size) * 0.5f) : y + cap * 0.5f + std::max(0.0f, (below - size) * 0.5f);
     }
   }
-  dl->AddText(gBold, size, ImVec2((a.x + b.x - w) * 0.5f, ty), fade(kInk), label);
+  write(dl, gBold, size, ImVec2((a.x + b.x - w) * 0.5f, ty), fade(kInk), label);
   dl->AddRectFilled(ImVec2(a.x + S(1), y - cap * 0.5f), ImVec2(b.x - S(1), y + cap * 0.5f), ImGui::IsItemActive() ? kPink : fade(kInk));
 }
 
@@ -446,7 +469,7 @@ void drawStacked(ImDrawList* dl, float at, const char* label, const char* value)
   dl->AddRectFilled(a, ImVec2(x, b.y), fade(kPanel2));
   dl->AddRect(a, b, fade(kInk), 0.0f, 0, S(1));
   dl->AddRectFilled(ImVec2(x - cap * 0.5f, a.y + S(1)), ImVec2(x + cap * 0.5f, b.y - S(1)), ImGui::IsItemActive() ? kPink : fade(kInk));
-  const float size = tiny() * 0.9f, top = a.y + (b.y - a.y - 2.0f * size - S(2)) * 0.5f;
+  const float size = readable(tiny() * 0.9f), top = a.y + (b.y - a.y - 2.0f * size - S(2)) * 0.5f;
   const std::string name = fit(label, gFont, size, b.x - a.x - S(4));
   for (int i = 0; i < 2; i++) {
     ImFont* font = i ? gBold : gFont;
@@ -454,7 +477,7 @@ void drawStacked(ImDrawList* dl, float at, const char* label, const char* value)
     const float w = font->CalcTextSizeA(size, FLT_MAX, 0.0f, text).x, y = top + (float)i * (size + S(2));
     const float tx = (a.x + b.x - w) * 0.5f;
     dl->AddRectFilled(ImVec2(tx - S(1), y), ImVec2(tx + w + S(1), y + size), fade(tx + w * 0.5f < x ? kPanel2 : kPanel));   // the cap goes under
-    dl->AddText(font, size, ImVec2(tx, y), fade(i ? kInk : kMuted), text);
+    write(dl, font, size, ImVec2(tx, y), fade(i ? kInk : kMuted), text);
   }
 }
 
@@ -531,13 +554,58 @@ Ui::Ui(HostCore& host, session::Set set, std::string setFolder)
   perform_.setFolder(setFolder_);   // the set's clips resolve their files against it, and load into the engine from it
   lastMeter_ = nowSeconds();
   bpm_ = perform_.bpm();
-  note(perform_.playing() ? "grid: running" : "grid: press a pad or PLAY");
+  if (perform_.playing()) note("grid: running");
+  else tell("press a pad or PLAY");
+}
+
+void Ui::say(const std::string& text) {
+  news_ = text;
+  note(text);
+}
+
+void Ui::tell(const std::string& text) {
+  say(text);
+  if (text != error_) errorPassed_ = errorSerial_;
 }
 
 void Ui::refuse(const std::string& why) {
-  note(why);
+  tell(why);
   refusal_ = why;
   refusalAt_ = ImGui::GetCurrentContext() ? ImGui::GetTime() : 0.0;
+}
+
+bool Ui::errorShown() const {
+  // A lost output is a state: its error stays until the output is back or it is dismissed.
+  return !error_.empty() && stripGone_ != errorSerial_ && (error_ == kGone || errorPassed_ != errorSerial_);
+}
+
+std::string Ui::deadPads() const {
+  const session::Set& set = perform_.set();
+  std::string first, why;
+  int count = 0;
+  for (int t = 0; t < set.trackCount(); t++)
+    for (int s = 0; s < set.sceneCount(); s++) {
+      const int clip = set.clipAt(t, s);
+      if (clip < 0 || songProgress(clip) >= 0.0) continue;
+      const std::string dead = perform_.deadClip(clip);
+      if (dead.empty()) continue;
+      if (count++ == 0) first = set.clip(clip)->name, why = dead;
+    }
+  if (count == 0) return std::string();
+  if (count == 1) return first + " cannot play: " + why;
+  return std::to_string(count) + " pads cannot play their files: " + first + " and " + std::to_string(count - 1) + " more";
+}
+
+void Ui::setMute(int track, bool on) {
+  if (track < 0 || track >= perform_.set().trackCount() || perform_.mixer().mute(track) == on) return;
+  perform_.mixer().setMute(track, on);
+  tell(perform_.set().tracks[(size_t)track].name + (on ? " muted" : " unmuted"));
+}
+
+void Ui::setSolo(int track, bool on) {
+  if (track < 0 || track >= perform_.set().trackCount() || perform_.mixer().solo(track) == on) return;
+  perform_.mixer().setSolo(track, on);
+  tell(perform_.set().tracks[(size_t)track].name + (on ? " soloed" : " solo off"));
 }
 
 void Ui::note(const std::string& text) {
@@ -551,6 +619,7 @@ bool Ui::loadSet(const std::string& path, std::string* error) {
   if (!perform_.loadSet(path, &why)) {
     errorSerial_++, error_ = why.empty() ? "the set did not load" : why;
     note("set: " + error_);
+    news_ = error_;
     if (error) *error = error_;
     return false;
   }
@@ -573,10 +642,13 @@ bool Ui::loadSet(const std::string& path, std::string* error) {
   std::snprintf(b, sizeof b, "set: %s (%d tracks x %d scenes)", loaded.name.c_str(), loaded.trackCount(),
                 loaded.sceneCount());
   note(b);
+  news_ = "opened " + loaded.name;
+  note(news_);
   addDemo();
   if (perform_.set().midi.empty() && !profileFolder_.empty() && fileExists(midiMapPath().c_str())) recallMidi();
   askSongs();
   markSaved();
+  if (deadSaid_ = deadPads(); !deadSaid_.empty()) refuse(deadSaid_);
   if (error) error->clear();
   return true;
 }
@@ -585,6 +657,7 @@ bool Ui::apply(const std::function<bool(session::Set*, std::string*)>& change, c
   auto fail = [&](const std::string& why) {
     errorSerial_++, error_ = why;
     note(std::string(what) + ": " + why);
+    news_ = why;
     if (error) *error = why;
     return false;
   };
@@ -623,12 +696,21 @@ bool Ui::apply(const std::function<bool(session::Set*, std::string*)>& change, c
       } else {
         const session::Clip* clip = after.inGrid(selectedTrack_, selectedScene_) ? after.clip(after.clipAt(selectedTrack_, selectedScene_)) : nullptr;
         if (!clip && before.inGrid(selectedTrack_, selectedScene_)) clip = before.clip(before.clipAt(selectedTrack_, selectedScene_));
-        const std::string name = clip ? clip->name : std::string();
+        // (the group editor's edits are on its own clip, whatever pad is picked)
+        const std::string name = !stepName_.empty() ? stepName_ : clip ? clip->name : std::string();
         const std::string kindOf = what;
-        std::string label = kindOf == "clear" ? "cleared " + (name.empty() ? std::string("a pad") : name)
-                            : kindOf == "grid" ? "grid size"
-                            : kindOf == "quantize" ? "launch quantize"
-                            : name.empty() ? kindOf : kindOf + " of " + name;
+        // What UNDO and REDO say: the edit in a person's words, and the clip it was on.
+        static const char* const kWords[][2] = {{"clip", "a change to"}, {"start / end", "the start and end of"}, {"warp", "the warp of"}, {"tempo", "the tempo of"}, {"trim", "the trim of"},
+                                                {"whole file", "the whole file of"}, {"make stems", "the stem groups of"}, {"clear stems", "clearing the stems of"}, {"import", "the import of"}};
+        std::string words = kindOf;
+        for (const auto& w : kWords)
+          if (kindOf == w[0]) words = w[1] + (name.empty() ? std::string(" a pad") : std::string());
+        std::string label = kindOf == "clear"      ? "cleared " + (name.empty() ? std::string("a pad") : name)
+                            : kindOf == "grid"     ? "the grid size"
+                            : kindOf == "quantize" ? "the launch quantize"
+                            : kindOf == "stop pad" ? "a stop pad"
+                            : name.empty()         ? words
+                                                   : words + " " + name;
         undo_.push_back({std::move(before), std::move(ids), std::move(label), std::move(was)});
         if (undo_.size() > kMaxUndo) undo_.pop_front();
         if (steps_ < savedSteps_) savedSteps_ = -1;   // the saved one is on a branch that is gone
@@ -640,7 +722,7 @@ bool Ui::apply(const std::function<bool(session::Set*, std::string*)>& change, c
       stepPress_ = presses_;
     }
   }
-  error_.clear();
+  if (kind == Change::Step || kind == Change::Aside) error_.clear();   // what arrives by itself leaves a message standing
   if (error) error->clear();
   return true;
 }
@@ -691,9 +773,10 @@ bool Ui::importSelected(const std::string& path, std::string* error) {
   const session::Clip* now = perform_.set().clip(perform_.set().clipAt(track, scene));
   detectTempo(perform_.set().clipAt(track, scene), true);
   char b[192];
-  std::snprintf(b, sizeof b, "imported '%s' - %lld frames at %d Hz", now ? now->name.c_str() : "?",
+  std::snprintf(b, sizeof b, "import: '%s', %lld frames at %d Hz", now ? now->name.c_str() : "?",
                 now ? (long long)now->frames : 0, now ? now->rate : 0);
   note(b);
+  tell("imported " + (now ? now->name : std::string("a file")));
   return true;
 }
 
@@ -763,7 +846,7 @@ bool Ui::importSong(const std::string& path, std::string* error) {
   if (!done) return false;
   fileCheckFor_.clear();
   askSong(index, std::move(job));
-  note("song: rendering '" + perform_.set().clip(index)->name + "'");
+  tell("rendering " + perform_.set().clip(index)->name);
   return true;
 }
 
@@ -814,6 +897,7 @@ bool Ui::setClipStems(int index, std::vector<session::StemGroup> groups, std::st
   unsigned kept = 1u;   // REST
   for (const session::StemGroup& g : groups)
     if (g.id >= 1 && g.id <= session::kMaxStemGroups) kept |= 1u << g.id;
+  if (const session::Clip* had = perform_.set().clip(index)) stepName_ = had->name;
   const bool done = edit([&](session::Set* set, std::string* why) {
     session::Clip* clip = set->clip(index);
     if (!clip || !clip->setStemGroups(std::move(groups))) { *why = "stems need a song clip and 1 to 8 groups"; return false; }
@@ -822,6 +906,7 @@ bool Ui::setClipStems(int index, std::vector<session::StemGroup> groups, std::st
       if (clear || !(kept >> id & 1u)) clip->faders[id] = session::StemFader();
     return true;
   }, clear ? "clear stems" : "make stems", error);
+  stepName_.clear();
   if (!done) return false;
   for (int id = 0; id < session::kStemIds; id++)
     if (clear || !(kept >> id & 1u)) perform_.setStemFader(index, id, session::StemFader());
@@ -978,7 +1063,6 @@ void Ui::takeSongs() {
         bool same = clip->stemKey == state.stemKey && clip->layers.size() == state.layers.size();
         for (size_t k = 0; same && k < state.layers.size(); k++) same = clip->layers[k].file == state.layers[k].file;
         // Even the same layers are applied: their files may have just been made again, and the pad reads them then.
-        const std::string said = error_;
         const bool put = apply([&](session::Set* set, std::string*) {
           applyStems(set->clip(job.clip), state.stemKey, state.layers);
           return true;
@@ -988,11 +1072,10 @@ void Ui::takeSongs() {
           if (c->song == job.song && c->songKey == state.key && !c->stemGroups.empty() && state.stemKey == stemsKey(state.key, c->stemGroups))
             applyStems(c, state.stemKey, state.layers);
         });
-        if (put) error_ = said;   // what arrives by itself does not take a message off the screen
-        if (put && !same) note("song: '" + name + "': its stems are ready");
+        if (put && !same) say(name + ": its stems are ready");
       } else if (state.status == SongStatus::Failed) {
         stemFail_[job.clip] = state.message.empty() ? "the stems could not be rendered" : state.message;
-        note("song: '" + name + "': " + stemFail_[job.clip]);
+        say(name + ": " + stemFail_[job.clip]);
       }
       songs_->forget(job.id);
       continue;
@@ -1012,9 +1095,9 @@ void Ui::takeSongs() {
           const session::Clip* now = perform_.set().clip(job.clip);
           char b[192];
           const int beats = (int)std::lround(now->beats());
-          if (now->bpm > 0.0) std::snprintf(b, sizeof b, "song: '%s' is ready, %d beats at %.0f BPM", name.c_str(), beats, now->bpm);
-          else std::snprintf(b, sizeof b, "song: '%s' is ready", name.c_str());
-          note(std::string(b) + (now->songNotes.empty() ? "" : " - see SONG for what is missing"));
+          if (now->bpm > 0.0) std::snprintf(b, sizeof b, "%s is ready: %d beats at %.0f BPM", name.c_str(), beats, now->bpm);
+          else std::snprintf(b, sizeof b, "%s is ready", name.c_str());
+          say(std::string(b) + (now->songNotes.empty() ? "" : ". SONG lists what is missing"));
         }
       }
     } else {
@@ -1046,11 +1129,11 @@ void Ui::takeSongs() {
           undo_.pop_back();
           steps_--;
         }
-        errorSerial_++, error_ = "'" + name + "': " + why;
+        errorSerial_++, error_ = name + " did not render: " + why;
         // What it goes back to may be a song that was not ready either.
         if (!job.fresh && job.before.fromSong()) askSong(job.clip, SongJob());
       }
-      note("song: '" + name + "': " + why);
+      say(name + " did not render: " + why);
     }
     songs_->forget(job.id);
     if (state.status == SongStatus::Ready) askStems(job.clip);
@@ -1171,8 +1254,8 @@ void Ui::takeTempos() {
     if (!byItself && !perform_.set().clipInUse(index)) continue;
     if (f.bpm <= 0.0) {
       // A person asked: on a phone, which has no line of news, that is said over the track heads.
-      if (byItself) note("tempo: none found in '" + clip->name + "'");
-      else refuse("tempo: none found in '" + clip->name + "'");
+      if (byItself) say("imported " + clip->name + ": no tempo found");
+      else refuse("no tempo found in " + clip->name);
       continue;
     }
     apply([&](session::Set* set, std::string*) {
@@ -1181,11 +1264,18 @@ void Ui::takeTempos() {
     }, f.warp ? "warp" : f.trim ? "trim" : "tempo", byItself ? Change::App : Change::Step, nullptr);
     char b[160];
     const session::Clip* heard = perform_.set().clip(index);
+    const char* const name = heard->name.c_str();
+    const double beats = std::round(heard->beats() * 100.0) / 100.0;
     if (heard->warped())
-      std::snprintf(b, sizeof b, "warp: '%s', %d beats, about %.2f BPM", heard->name.c_str(), (int)heard->warp.size(), heard->bpm);
+      std::snprintf(b, sizeof b, "warped %s: %d beats, about %.2f BPM", name, (int)heard->warp.size(), heard->bpm);
+    else if (f.trim)
+      std::snprintf(b, sizeof b, "trimmed %s to %g beat%s", name, beats, beats == 1.0 ? "" : "s");
+    else if (byItself)
+      std::snprintf(b, sizeof b, "imported %s: %g beat%s at %g BPM", name, beats, beats == 1.0 ? "" : "s", std::round(heard->bpm * 100.0) / 100.0);
     else
-      std::snprintf(b, sizeof b, "tempo: '%s' is %.2f BPM", heard->name.c_str(), heard->bpm);
-    note(b);
+      std::snprintf(b, sizeof b, "%s is %g BPM", name, std::round(heard->bpm * 100.0) / 100.0);
+    if (byItself) say(b);
+    else tell(b);
   }
 }
 
@@ -1301,7 +1391,7 @@ void Ui::waveBand(float left, float top, float width, float height) {
   if (!clip) {
     pickedEdge_ = dragEdge_ = 0;
     const char* const say = phone_ ? "EDIT: press a pad that has a file to see its wave" : "pick a pad that has a file to see its wave";
-    dl->AddText(gFont, smallSize, ImVec2(a.x + S(10), a.y + S(10)), kMuted, fit(say, gFont, smallSize, width - S(20)).c_str());
+    write(dl, gFont, smallSize, ImVec2(a.x + S(10), a.y + S(10)), kMuted, fit(say, gFont, smallSize, width - S(20)).c_str());
     return;
   }
   const double frames = (double)clip->frames;
@@ -1363,7 +1453,7 @@ void Ui::waveBand(float left, float top, float width, float height) {
   const float tagW = S(28), tagH = S(18), hitH = std::max(tagH, std::min(S(34), height - S(38)));
   // One that is out of sight has no tag, and leaves the other its whole place.
   const auto tagsAt = [&](int64_t from, int64_t to, float out[2]) {
-    out[0] = !inView(from) ? a.x - tagW - S(2) : std::max(a.x, std::min(xOf((double)from), b.x - (inView(to) ? 2.0f * tagW + S(2) : tagW)));
+    out[0] = !inView(from) ? a.x - tagW - S(2) : session::within(xOf((double)from), a.x, b.x - (inView(to) ? 2.0f * tagW + S(2) : tagW));
     out[1] = std::min(b.x - tagW, std::max(xOf((double)to) - tagW, out[0] + tagW + S(2)));
   };
   const bool seen[2] = {inView(clip->start), inView(clip->regionEnd())};
@@ -1556,7 +1646,7 @@ void Ui::waveBand(float left, float top, float width, float height) {
                   px >= x0 && px <= x1 ? kInk : kMuted);
     }
   } else {
-    dl->AddText(gFont, smallSize, ImVec2(a.x + S(10), mid), kMuted, "reading the file...");
+    write(dl, gFont, smallSize, ImVec2(a.x + S(10), mid), kMuted, "reading the file...");
   }
   if (clip->warped() && beatW > S(3) && !markersTaken && gDisplay.touch && !pickedEdge_) {
     const char* const say = "ZOOM IN TO MOVE A MARKER";
@@ -1564,7 +1654,7 @@ void Ui::waveBand(float left, float top, float width, float height) {
     if (sayW + S(16) <= w && b.y - a.y >= S(48)) {
       const ImVec2 at(a.x + (w - sayW) * 0.5f, a.y + S(10));
       dl->AddRectFilled(ImVec2(at.x - S(4), at.y - S(1)), ImVec2(at.x + sayW + S(4), at.y + smallSize + S(1)), kPanel);
-      dl->AddText(gFont, smallSize, at, kInk, say);
+      write(dl, gFont, smallSize, at, kInk, say);
     }
   }
   dl->AddRectFilled(ImVec2(x0 - S(1), a.y), ImVec2(x0 + S(2), b.y), kPink);
@@ -1583,7 +1673,7 @@ void Ui::waveBand(float left, float top, float width, float height) {
     dl->AddRectFilled(p, q, picked ? kInk : kPink);
     const char* const word = i ? "OUT" : "IN";
     const float size = tiny(), wide = gBold->CalcTextSizeA(size, FLT_MAX, 0.0f, word).x;
-    dl->AddText(gBold, size, ImVec2(p.x + (tagW - wide) * 0.5f, p.y + (tagH - size) * 0.5f), picked ? kInverse : kInk, word);
+    write(dl, gBold, size, ImVec2(p.x + (tagW - wide) * 0.5f, p.y + (tagH - size) * 0.5f), picked ? kInverse : kInk, word);
   }
   dl->PopClipRect();
   if (pickedEdge_ && stepBox_[0].valid)
@@ -1605,12 +1695,12 @@ bool Ui::clearSelected(std::string* error) {
     return true;
   }, "clear", error);
   if (done && playing) perform_.stopTrack(track, true);   // a cleared clip does not play on with no pad to show it
-  if (done && had) note("cleared " + name + ": UNDO brings it back");
+  if (done && had) tell("cleared " + name + ": UNDO brings it back");
   return done;
 }
 
 bool Ui::resizeGrid(int tracks, int scenes, std::string* error) {
-  return edit([&](session::Set* set, std::string* why) {
+  const bool done = edit([&](session::Set* set, std::string* why) {
     if (tracks < 1 || tracks > session::kMaxTracks) { *why = "a set has 1 to 32 tracks"; return false; }
     if (scenes < 1 || scenes > session::kMaxScenes) { *why = "a set has 1 to 256 scenes"; return false; }
     // Taking one away must not take clips with it unseen.
@@ -1623,6 +1713,8 @@ bool Ui::resizeGrid(int tracks, int scenes, std::string* error) {
     set->resizeGrid(tracks, scenes);
     return true;
   }, "grid", error);
+  if (done) tell(std::to_string(tracks) + (tracks == 1 ? " track, " : " tracks, ") + std::to_string(scenes) + (scenes == 1 ? " scene" : " scenes"));
+  return done;
 }
 
 void Ui::setFileChooser(FileChooser chooser, void* user) {
@@ -1634,6 +1726,7 @@ bool Ui::browseImport(std::string* error) {
   auto fail = [&](const std::string& why) {
     errorSerial_++, error_ = why;
     note("import: " + why);
+    news_ = why;
     if (error) *error = why;
     return false;
   };
@@ -1659,6 +1752,7 @@ bool Ui::openSet(std::string* error) {
   auto fail = [&](const std::string& why) {
     errorSerial_++, error_ = why;
     note("set: " + why);
+    news_ = why;
     if (error) *error = why;
     return false;
   };
@@ -1690,6 +1784,7 @@ bool Ui::filePicked(FilePurpose purpose, const std::string& path, const std::str
     if (why.empty()) return false;   // the person backed out
     errorSerial_++, error_ = why;
     note((purpose == FilePurpose::OpenAudio ? "import: " : "set: ") + why);
+    news_ = why;
     return false;
   }
   if (purpose == FilePurpose::OpenAudio) return importSelected(path);
@@ -1699,7 +1794,7 @@ bool Ui::filePicked(FilePurpose purpose, const std::string& path, const std::str
     return true;
   }
   if (purpose == FilePurpose::KeepSet) {   // the copy is made
-    note("set: a copy is kept");
+    tell("a copy is kept");
     if (ask_ == Ask::Open) openAsked();
     return true;
   }
@@ -1743,6 +1838,7 @@ bool Ui::restore(const std::string& autosaved, const std::string& path, std::str
 bool Ui::failSet(const std::string& why, std::string* error) {
   errorSerial_++, error_ = why;
   note("set: " + why);
+  news_ = why;
   if (error) *error = why;
   return false;
 }
@@ -1777,6 +1873,7 @@ bool Ui::saveTo(const std::string& path, std::string* error) {
   // already absolute stays as it is (it names the same file wherever the set goes). Only a set with no file yet can
   // change folders — a save to a known file always writes next to its own media.
   const std::string folder = session::setFolderFor(path);
+  std::vector<std::string> left;   // the songs that stayed where they were
   if (folder != setFolder_) {
     session::Set copy = perform_.liveSet();
     if (!setFolder_.empty()) {
@@ -1795,7 +1892,8 @@ bool Ui::saveTo(const std::string& path, std::string* error) {
       const std::string file = session::resolveSetPath(setFolder_, clip.song);
       std::string stored, whyNot;
       if (!keepSong(folder, file, &stored, &whyNot)) {
-        note("song: '" + clip.name + "' was not copied into the set: " + whyNot);
+        note(clip.name + " was not copied into the set: " + whyNot);
+        left.push_back(clip.name);
         stored = file;
       }
       for (size_t j = 0; j < songJobs_.size(); j++)
@@ -1829,6 +1927,10 @@ bool Ui::saveTo(const std::string& path, std::string* error) {
   bpm_ = perform_.bpm();
   error_.clear();
   note("set: saved " + path);
+  const std::string saved = "saved " + path.substr(path.find_last_of("/\\") + 1);
+  if (left.empty()) tell(saved);
+  else if (left.size() == 1) refuse(saved + ", but " + left[0] + " was not copied");
+  else refuse(saved + ", but " + std::to_string(left.size()) + " songs were not copied: " + left[0] + " and " + std::to_string(left.size() - 1) + " more");
   markSaved();
   forgetAutosave();
   if (error) error->clear();
@@ -1843,7 +1945,10 @@ void Ui::handleLine(const std::string& line) {
   note(line);
   if (t == "error") {
     const std::string message = jsonString(line, "message");
-    errorSerial_++, error_ = message.empty() ? line : message;
+    // The host's words are a developer's; they are in the log.
+    note("host: " + (message.empty() ? line : message));
+    errorSerial_++, error_ = message.find("not running") != std::string::npos ? "the audio is not running: press PLAY" : "the audio engine refused that: press STOP, then PLAY";
+    news_ = error_;
   }
 }
 
@@ -1857,8 +1962,9 @@ void Ui::start() {
   started_ = true;
   std::string why;
   if (!perform_.play(&why)) {
-    errorSerial_++, error_ = why.empty() ? "the audio did not start" : why;
-    note("audio: " + error_);
+    note("audio: " + why);
+    errorSerial_++, error_ = "the audio did not start: check the sound output, then press PLAY";
+    news_ = error_;
     return;
   }
   error_.clear();
@@ -1866,11 +1972,13 @@ void Ui::start() {
   char b[96];
   std::snprintf(b, sizeof b, "grid: running at %d Hz", host_.sampleRate());
   note(b);
+  if (news_ == "stopped") news_ = "playing";
+  if (news_ == "press a pad or PLAY") news_ = "press a pad to play it";   // it is playing now
 }
 
 void Ui::stopGrid() {
   perform_.stop();
-  note("grid: stopped");
+  tell("stopped");
 }
 
 void Ui::toggleTone() {
@@ -1991,13 +2099,6 @@ void Ui::setBpm(double bpm) {
   send(b);
 }
 
-// The last thing worth reading: the host's own replies are for the log's other readers.
-std::string Ui::lastNews() const {
-  for (size_t i = log_.size(); i-- > 0;)
-    if (!log_[i].empty() && log_[i][0] != '{') return log_[i];
-  return std::string();
-}
-
 void Ui::notePads() {
   // What the audio thread decided since the last frame: the launches and the stops. This is the grid's honesty — a pad that lights up here is a frame the engine was told about (or will be,
   // once docs/DECISIONS.md item 19's pad start lands).
@@ -2015,6 +2116,7 @@ void Ui::notePads() {
     } else {
       const session::Clip* clip = set.clip(e.clip);
       std::snprintf(b, sizeof b, "%s / %s", track.c_str(), clip ? clip->name.c_str() : "?");
+      if (news_ == "press a pad or PLAY" || news_ == "press a pad to play it") news_.clear();   // it has been
     }
     note(b);
   }
@@ -2045,13 +2147,22 @@ void Ui::stopAll() {
   for (int t = 0; t < perform_.set().trackCount(); t++) {
     // (coming first: a launch that lands between the two looks is published as playing before it leaves the queue)
     if (perform_.queuedClip(t) < 0 && perform_.playingClip(t) < 0) continue;
-    if (perform_.stopTrack(t) < 0) return refuse("STOP ALL: the stop was refused");   // a full queue refuses the rest too
+    if (perform_.stopTrack(t) < 0) return refuse("STOP ALL did not reach every track: press it again");   // a full queue refuses the rest too
   }
 }
 
 void Ui::launchScene(int scene) {
   if (scene < 0 || scene >= perform_.set().sceneCount()) return;
   perform_.launchScene(scene);
+  // The row goes as a whole; a pad of it that will be silent says why.
+  for (int t = 0; t < perform_.set().trackCount(); t++) {
+    const int clip = perform_.set().clipAt(t, scene);
+    if (clip < 0 || songProgress(clip) >= 0.0) continue;
+    if (const std::string why = perform_.deadClip(clip); !why.empty()) {
+      refuse(perform_.set().clip(clip)->name + " cannot play: " + why);
+      break;
+    }
+  }
   askedScene_ = scene;
   askedDead_ = -1;
 }
@@ -2124,20 +2235,41 @@ void Ui::watchOutput(double now) {
     movedAt_ = now;
     if (!host_.running()) watchedAt_ = -10.0;
   }
+  // Said once when it goes, and once when blocks are asked for again: an output that opens may still ask for none.
+  if (soundLost_ && frames < lostFrames_) lostFrames_ = frames;   // a set opened meanwhile counts from nothing again
+  if (soundLost_ && (!host_.running() || frames > lostFrames_)) {
+    soundLost_ = false;
+    if (error_ == kGone) error_.clear();
+    if (host_.running()) say("the sound is back");
+  }
+  // Something else cleared or replaced it and is gone itself: the output still is.
+  if (soundLost_ && !goneDismissed_ && !errorShown()) errorSerial_++, error_ = kGone;
   if (!host_.running()) return;
+  const auto lost = [&] {
+    if (soundLost_) return;
+    soundLost_ = true;
+    goneDismissed_ = false;
+    lostFrames_ = frames;
+    errorSerial_++, error_ = kGone;
+    tell(error_);
+  };
   if (now - revivedAt_ >= 1.0) {   // once a second at the most, also when it fails: an open takes its time
     revivedAt_ = now;
     if (host_.revive()) {
       reopenedAt_ = movedAt_ = now;
+      lost();
       note("audio: the output was opened again");
       return;
     }
   }
   if (now - movedAt_ >= (frames > 0 && reopenedAt_ < movedAt_ ? 2.0 : 5.0)) {
     reopenedAt_ = movedAt_ = now;
+    lost();
     if (host_.reopenOutput()) note("audio: the output was opened again");
   }
 }
+
+float Ui::smallestType() { return gSmallest; }
 
 size_t Ui::sizeInLibrary() { return sizeof(Ui); }
 
@@ -2169,11 +2301,11 @@ void Ui::pump() {
   takeTempos();
   takeSongs();
   noteStems();
-  if (const std::string why = perform_.takeStretchNote(); !why.empty()) note("pad: " + why);
+  if (const std::string why = perform_.takeStretchNote(); !why.empty()) say(why);
   tickTrying();
   if (!startNote_.empty()) {   // said here: what was opened after the start must not have covered it
     errorSerial_++, error_ = std::exchange(startNote_, std::string());
-    note("set: " + error_);
+    tell(error_);
   }
   if (autosaveEvery_ > 0.0 && !quitting_ && now - autosavedAt_ >= autosaveEvery_) {
     autosavedAt_ = now;
@@ -2194,9 +2326,25 @@ void Ui::frame() {
   // the launch lines are. A launch on such a clip is refused at the press, so this is the same story, earlier.
   if (perform_.padError() != padErrorSaid_) {
     padErrorSaid_ = perform_.padError();
-    if (!padErrorSaid_.empty()) note("pad: " + padErrorSaid_);
+    if (!padErrorSaid_.empty()) {
+      if (const std::string dead = deadPads(); dead.empty()) {
+        say(padErrorSaid_);
+      } else {
+        note(padErrorSaid_);
+        // A press that made the pads load has said why already: that stays.
+        if (dead != deadSaid_ && (refusal_.empty() || ImGui::GetTime() - refusalAt_ > 0.5)) {
+          say(deadSaid_ = dead);   // found by the app, not asked for
+          refusal_ = dead;
+          refusalAt_ = ImGui::GetTime();
+        }
+      }
+    }
   }
-  if (const std::string why = perform_.takeCueError(); !why.empty()) note("cue: " + why);
+  if (std::string why = perform_.takeCueError(); !why.empty()) {
+    // The set's own folder says nothing, and would push the reason off a phone's strip.
+    if (!setFolder_.empty() && why.rfind(setFolder_, 0) == 0) why.erase(0, why.find_first_not_of("/\\", setFolder_.size()));
+    refuse("cue: " + why);
+  }
 
   ImGuiIO& io = ImGui::GetIO();
   // The window is what the system leaves free (setInsets); the shell's clear colour is the same paper around it.
@@ -2211,6 +2359,7 @@ void Ui::frame() {
                    ImGuiWindowFlags_NoScrollWithMouse);
 
   // What is not drawn this frame cannot be pressed.
+  gSmallest = FLT_MAX;
   errorBox_ = Box();
   stripShown_ = false;
   barCells_.clear();
@@ -2230,7 +2379,10 @@ void Ui::frame() {
   if (groupsOpen()) {
     dragEdge_ = 0;
     const session::Clip* edited = perform_.set().clip(groups_.clip);
-    if (!edited || edited->song != groups_.song || ImGui::IsKeyPressed(ImGuiKey_Escape, false)) closeGroups();
+    const bool escape = ImGui::IsKeyPressed(ImGuiKey_Escape, false);
+    if (escape && groups_.list >= 0) groups_.want = -1;   // the list first
+    // (WantTextInput is still the last frame's here: the Escape that leaves a field leaves only the field.)
+    if (!edited || edited->song != groups_.song || (escape && groups_.list < 0 && !io.WantTextInput)) closeGroups();
   }
   if (groupsOpen()) {
     if (mousePad_ >= 0 && !ImGui::IsMouseDown(0)) {
@@ -2520,7 +2672,7 @@ void Ui::frame() {
           title += more;
         } else if (missing) title += "  ·  FILE MISSING";
         else if (!clip->audio.empty() && clip->rate > 0) {
-          if (clip->bpm > 0.0) std::snprintf(more, sizeof more, clip->beats() == std::floor(clip->beats()) ? "  ·  %.2f s  ·  %.0f beats" : "  ·  %.2f s  ·  %.2f beats", (double)clip->regionFrames() / clip->rate, clip->beats());
+          if (clip->bpm > 0.0) std::snprintf(more, sizeof more, clip->beats() == 1.0 ? "  ·  %.2f s  ·  %.0f beat" : clip->beats() == std::floor(clip->beats()) ? "  ·  %.2f s  ·  %.0f beats" : "  ·  %.2f s  ·  %.2f beats", (double)clip->regionFrames() / clip->rate, clip->beats());
           else std::snprintf(more, sizeof more, "  ·  %.2f s", (double)clip->regionFrames() / clip->rate);
           title += more;
         }
@@ -2540,11 +2692,11 @@ void Ui::frame() {
     const float titleW = gBold->CalcTextSizeA(titleSize, FLT_MAX, 0.0f, title.c_str()).x + S(16);
     const ImU32 chip = missing ? kPink : !aboutSet && (mapping || cueing_) ? kGreen : kInk;
     dl->AddRectFilled(ImVec2(origin.x, panelY + S(3)), ImVec2(origin.x + titleW, panelY + titleH - S(3)), chip);
-    dl->AddText(gBold, titleSize, ImVec2(origin.x + S(8), panelY + (titleH - titleSize) * 0.5f), missing ? kInk : kInverse, title.c_str());
+    write(dl, gBold, titleSize, ImVec2(origin.x + S(8), panelY + (titleH - titleSize) * 0.5f), missing ? kInk : kInverse, title.c_str());
     if (mark) {
       unsavedBox_ = rectOf(ImVec2(origin.x + titleW + S(6), panelY + S(4)), ImVec2(origin.x + titleW + S(6) + markW, panelY + titleH - S(4)));
       dl->AddRectFilled(unsavedBox_.min, unsavedBox_.max, kPink);
-      dl->AddText(gBold, tiny(), ImVec2(unsavedBox_.min.x + S(5), panelY + (titleH - tiny()) * 0.5f), kInk, "UNSAVED");
+      write(dl, gBold, tiny(), ImVec2(unsavedBox_.min.x + S(5), panelY + (titleH - tiny()) * 0.5f), kInk, "UNSAVED");
     }
     if (tabs) {
       // UNDO and REDO, then the tabs; folded, only the tab that is not shown, and UNDO stays put when REDO comes.
@@ -2603,15 +2755,18 @@ void Ui::frame() {
     if (host_.running()) std::snprintf(audio, sizeof audio, "%g kHz / %d", host_.sampleRate() / 1000.0, host_.blockFrames());
     const float audioW = gFont->CalcTextSizeA(size, FLT_MAX, 0.0f, audio).x;
     const float y = newsY + (newsH - size) * 0.5f;
-    dl->AddText(gFont, size, ImVec2(origin.x + width - audioW, y), kMuted, audio);
+    write(dl, gFont, size, ImVec2(origin.x + width - audioW, y), kMuted, audio);
     float x = origin.x;
-    if (!error_.empty()) {
+    const bool wrong = errorShown();
+    if (wrong) {
       errorBox_ = rectOf(ImVec2(x, y), ImVec2(origin.x + width - audioW - S(16), y + size));
+      stripShown_ = true;
       dl->AddRectFilled(ImVec2(x, y), ImVec2(x + size, y + size), kPink);
       x += size + S(6);
     }
-    const std::string line = !error_.empty() ? error_ : lastNews();
-    dl->AddText(gFont, size, ImVec2(x, y), error_.empty() ? kMuted : kInk, fit(line, gFont, size, width - audioW - S(16) - (x - origin.x)).c_str());
+    const std::string line = wrong ? error_ : news_;
+    write(dl, gFont, size, ImVec2(x, y), wrong ? kInk : kMuted, fit(line, gFont, size, width - audioW - S(16) - (x - origin.x)).c_str());
+    if (wrong && ImGui::IsMouseClicked(0) && errorBox_.contains(io.MousePos)) dismissStrip();
   } else {
     const double now = ImGui::GetTime();
     const bool wrong = !error_.empty() && stripGone_ != stripSerial_ && now - stripAt_ < 8.0;
@@ -2633,7 +2788,7 @@ void Ui::frame() {
         lines[0] = fit(say, gBold, body, inW);
       float y = errorBox_.min.y + (high - (lines[1].empty() ? body : 2.0f * body)) * 0.5f;
       for (const std::string& line : lines) {
-        if (!line.empty()) over->AddText(gBold, body, ImVec2(errorBox_.min.x + S(6), y), why ? kInverse : kInk, line.c_str());
+        if (!line.empty()) write(over, gBold, body, ImVec2(errorBox_.min.x + S(6), y), why ? kInverse : kInk, line.c_str());
         y += body;
       }
       if (ImGui::IsMouseClicked(0) && errorBox_.contains(io.MousePos)) dismissStrip();
@@ -2653,11 +2808,11 @@ void Ui::topBar(const ImVec2& origin, float width, float height, bool mapping) {
   if (desk) {
     const float size = gBig->FontSize * ImGui::GetIO().FontGlobalScale;
     const float w = gBig->CalcTextSizeA(size, FLT_MAX, 0.0f, "THUNDER").x;
-    dl->AddText(gBig, size, ImVec2(x, y + (h - size) * 0.5f), kInk, "THUNDER");
+    write(dl, gBig, size, ImVec2(x, y + (h - size) * 0.5f), kInk, "THUNDER");
     x += w + S(8);
     const float small = tiny() * 1.12f, chip = gBold->CalcTextSizeA(small, FLT_MAX, 0.0f, "PERFORM").x + S(12);
     dl->AddRectFilled(ImVec2(x, y + h * 0.5f - S(10)), ImVec2(x + chip, y + h * 0.5f + S(10)), kPink);
-    dl->AddText(gBold, small, ImVec2(x + S(6), y + (h - small) * 0.5f), kInk, "PERFORM");
+    write(dl, gBold, small, ImVec2(x + S(6), y + (h - small) * 0.5f), kInk, "PERFORM");
     x += chip + S(16);
   }
   const float right = origin.x + width;
@@ -2759,7 +2914,8 @@ void Ui::topBar(const ImVec2& origin, float width, float height, bool mapping) {
   session::Quantize q = set.quantize;
   next();
   if (quantizeCell("##setq", "LAUNCH", at, size, false, &q))
-    edit([&](session::Set* s, std::string*) { s->quantize = q; return true; }, "quantize");
+    if (edit([&](session::Set* s, std::string*) { s->quantize = q; return true; }, "quantize"))
+      tell(std::string("launch quantize: ") + quantizeShort(q));
 
   // The output: how loud, with its peak, and 0 dB at the far end. A cell of its own, so nothing is drawn under it.
   {
@@ -2778,10 +2934,10 @@ void Ui::topBar(const ImVec2& origin, float width, float height, bool mapping) {
     if (hold > 0.001f) dl->AddLine(ImVec2(peak, a.y), ImVec2(peak, b.y), fade(kPink), S(2));
     char db[24] = "-inf dB";
     if (hold > 0.001f) std::snprintf(db, sizeof db, "%.1f dB", 20.0 * std::log10((double)hold));
-    const float small = tiny() * 0.88f;
-    dl->AddText(gFont, small, ImVec2(a.x, at.y + S(5)), fade(kMuted), "OUT");
+    const float small = readable(tiny() * 0.88f);
+    write(dl, gFont, small, ImVec2(a.x, at.y + S(5)), fade(kMuted), "OUT");
     const float dw = gBold->CalcTextSizeA(small, FLT_MAX, 0.0f, db).x;
-    dl->AddText(gBold, small, ImVec2(b.x - dw, at.y + S(5)), fade(kInk), db);
+    write(dl, gBold, small, ImVec2(b.x - dw, at.y + S(5)), fade(kInk), db);
   }
 
   if (desk) {
@@ -2823,6 +2979,8 @@ void Ui::topBar(const ImVec2& origin, float width, float height, bool mapping) {
 }
 
 void Ui::dismissStrip() {
+  if (error_ == kGone) goneDismissed_ = true;
+  if (news_ == error_) news_.clear();   // else the line would go on saying it
   stripGone_ = stripSerial_;
   refusal_.clear();
 }
@@ -2926,7 +3084,7 @@ void Ui::turnMove(Turn& t, float x) {
   const int track = (t.key - 1) / 2;
   const bool pan = (t.key - 1) % 2 != 0;
   const float past = std::fabs(gone) <= dead ? 0.0f : gone - (gone > 0.0f ? dead : -dead);
-  const int v = (int)std::lround(std::min(pan ? 255.0f : 1000.0f, std::max(pan ? 0.0f : -1000.0f, t.from + past * (pan ? 255.0f : 2000.0f) / S(kDragAcross))));
+  const int v = (int)std::lround(session::within(t.from + past * (pan ? 255.0f : 2000.0f) / S(kDragAcross), pan ? 0.0f : -1000.0f, pan ? 255.0f : 1000.0f));
   // A notch at the middle.
   if (pan) perform_.mixer().setPan(track, std::abs(v - session::MixerState::kCentrePan) <= 6 ? session::MixerState::kCentrePan : v);
   else perform_.mixer().setFilter(track, std::abs(v) < 60 ? 0 : v);
@@ -3010,7 +3168,8 @@ void Ui::turnSide(int track) {
                                        : side == session::CrossfaderAssign::A ? session::CrossfaderAssign::B
                                                                              : session::CrossfaderAssign::Off;
   mix.setCrossfaderAssign(track, to);
-  note(std::string("mix: ") + perform_.set().tracks[(size_t)track].name + " crossfader " + session::crossfaderAssignName(to));
+  const std::string& name = perform_.set().tracks[(size_t)track].name;
+  tell(to == session::CrossfaderAssign::Off ? name + " is off the crossfader" : name + " is on crossfader side " + (to == session::CrossfaderAssign::A ? "A" : "B"));
 }
 
 // A phone's four tabs, in one place on every page: two by two in the scene column beside the mixer's two rows, or, folded,
@@ -3040,7 +3199,7 @@ float Ui::mixerHeight(float row, float buttons) const {
 // The pads of a grid from `top` to the band that starts at `end`: how high, and in *shown how many rows of them.
 float Ui::padHeight(float top, float end, float least, int scenes, int* shown) const {
   const float gap = S(4), roomH = end - S(8) - top - gridHead() - gap - gridStop();
-  *shown = std::min(scenes, std::max(1, (int)((roomH + (phone_ ? S(1.5f) : oneDesk_ ? S(0.5f) : 0.0f)) / (least + gap))));
+  *shown = session::within((int)((roomH + (phone_ ? S(1.5f) : oneDesk_ ? S(0.5f) : 0.0f)) / (least + gap)), 1, scenes);
   return std::min(S(112), roomH / (float)*shown - gap);
 }
 
@@ -3061,7 +3220,7 @@ void Ui::turnCurve() {
                                       : mix.crossfaderCurve() == session::CrossfaderCurve::ConstantPower ? session::CrossfaderCurve::Sharp
                                                                                                         : session::CrossfaderCurve::Smooth;
   mix.setCrossfaderCurve(to);
-  note(std::string("mix: crossfader curve ") + session::crossfaderCurveName(to));
+  tell(std::string("crossfader curve: ") + session::crossfaderCurveName(to));
 }
 
 // The crossfader, the whole band's: A on the left, B on the right, and its curve in the scene column. A track assigned
@@ -3187,7 +3346,7 @@ void Ui::gridAndMixer(const ImVec2& origin, float width, const Bands& bands) {
     dl->AddRectFilled(ImVec2(x, origin.y), ImVec2(x + cellW, origin.y + headerH), fill);
     const std::string number = std::to_string(t + 1);
     const float numberW = gBold->CalcTextSizeA(smallSize, FLT_MAX, 0.0f, number.c_str()).x;
-    dl->AddText(gBold, smallSize, ImVec2(x + S(6), origin.y + (headerH - smallSize) * 0.5f), heard ? kDim : kMuted, number.c_str());
+    write(dl, gBold, smallSize, ImVec2(x + S(6), origin.y + (headerH - smallSize) * 0.5f), heard ? kDim : kMuted, number.c_str());
     // What is not at rest on this track, in green at the far end; the name gives way to it. White on a soloed head; a head
     // too narrow for the words has a square for each in its corner.
     HeadMarks marks;
@@ -3200,7 +3359,7 @@ void Ui::gridAndMixer(const ImVec2& origin, float width, const Bands& bands) {
       const ImU32 green = live.solo(t) ? kInverse : heard ? kGreenLight : kGreenDark;
       if (room - wordsW - S(4) >= S(20)) {
         marks.mark = rectOf(ImVec2(x + cellW - S(5) - wordsW, origin.y + (headerH - smallSize) * 0.5f), ImVec2(x + cellW - S(5), origin.y + (headerH + smallSize) * 0.5f));
-        dl->AddText(gBold, smallSize, marks.mark.min, green, words);
+        write(dl, gBold, smallSize, marks.mark.min, green, words);
         room -= wordsW + S(4);
       } else {
         const int n = (marks.eq ? 1 : 0) + (marks.fx ? 1 : 0);
@@ -3210,14 +3369,13 @@ void Ui::gridAndMixer(const ImVec2& origin, float width, const Bands& bands) {
         room -= S(2);
       }
     }
-    const std::string name = fit(set.tracks[(size_t)t].name, gBold, smallSize, room);
-    const ImVec2 at(x + S(12) + numberW, origin.y + (headerH - smallSize) * 0.5f);
-    dl->AddText(gBold, smallSize, at, ink, name.c_str());
-    if (!heard) {
-      const float nameW = gBold->CalcTextSizeA(smallSize, FLT_MAX, 0.0f, name.c_str()).x;
-      dl->AddLine(ImVec2(at.x, at.y + smallSize * 0.55f), ImVec2(at.x + nameW, at.y + smallSize * 0.55f), kMuted, S(1));
-    }
-    if (!name.empty()) marks.name = rectOf(at, ImVec2(at.x + gBold->CalcTextSizeA(smallSize, FLT_MAX, 0.0f, name.c_str()).x, at.y + smallSize));
+    const float headSize = nameType(set.tracks[(size_t)t].name, room);
+    const std::string name = fit(set.tracks[(size_t)t].name, gBold, headSize, room);
+    const ImVec2 at(x + S(12) + numberW, origin.y + (headerH - headSize) * 0.5f);
+    write(dl, gBold, headSize, at, ink, name.c_str());
+    const float nameW = gBold->CalcTextSizeA(headSize, FLT_MAX, 0.0f, name.c_str()).x;
+    if (!heard) dl->AddLine(ImVec2(at.x, at.y + headSize * 0.55f), ImVec2(at.x + nameW, at.y + headSize * 0.55f), kMuted, S(1));
+    if (!name.empty()) marks.name = rectOf(at, ImVec2(at.x + nameW, at.y + headSize));
     headMarks_.resize((size_t)set.trackCount());
     headMarks_[(size_t)t] = marks;
   }
@@ -3244,11 +3402,13 @@ void Ui::gridAndMixer(const ImVec2& origin, float width, const Bands& bands) {
     dl->AddTriangleFilled(ImVec2(tx, triY - ty), ImVec2(tx, triY + ty), ImVec2(tx + ty * 1.6f, triY), running ? kPink : kInk);
     if (named) {
       const float nameX = tx + ty * 1.6f + S(8);
-      dl->AddText(gBold, smallSize, ImVec2(nameX, cy - smallSize * 0.5f), ink, fit(set.scenes[(size_t)s].name, gBold, smallSize, q.x - nameX - S(4)).c_str());
+      const float room = q.x - nameX - S(4), type = nameType(set.scenes[(size_t)s].name, room);
+      write(dl, gBold, type, ImVec2(nameX, cy - type * 0.5f), ink, fit(set.scenes[(size_t)s].name, gBold, type, room).c_str());
     } else {   // a narrow column: the name (on a desk the number) under the triangle
-      const std::string number = phone_ ? fit(set.scenes[(size_t)s].name, gBold, smallSize, sceneW - S(4)) : std::to_string(s + 1);
-      const float w = gBold->CalcTextSizeA(smallSize, FLT_MAX, 0.0f, number.c_str()).x;
-      dl->AddText(gBold, smallSize, ImVec2(p.x + (sceneW - w) * 0.5f, cy + S(3)), ink, number.c_str());
+      const float type = phone_ ? nameType(set.scenes[(size_t)s].name, sceneW - S(4)) : smallSize;
+      const std::string number = phone_ ? fit(set.scenes[(size_t)s].name, gBold, type, sceneW - S(4)) : std::to_string(s + 1);
+      const float w = gBold->CalcTextSizeA(type, FLT_MAX, 0.0f, number.c_str()).x;
+      write(dl, gBold, type, ImVec2(p.x + (sceneW - w) * 0.5f, cy + S(3)), ink, number.c_str());
     }
   }
 
@@ -3298,7 +3458,7 @@ void Ui::gridAndMixer(const ImVec2& origin, float width, const Bands& bands) {
         const ImVec2 c((p.x + q.x) * 0.5f, (p.y + q.y) * 0.5f);
         dl->AddRectFilled(ImVec2(c.x - side * 0.5f, c.y - side * 0.5f), ImVec2(c.x + side * 0.5f, c.y + side * 0.5f), kInk);
         frameSelected();
-        if (activated && perform_.stopTrack(t) < 0) refuse("the stop was refused");
+        if (activated && perform_.stopTrack(t) < 0) refuse("that did not stop: press it again");
         continue;
       }
 
@@ -3333,7 +3493,7 @@ void Ui::gridAndMixer(const ImVec2& origin, float width, const Bands& bands) {
           const float wide = gBold->CalcTextSizeA(bodySize, FLT_MAX, 0.0f, "99").x;
           const float size = std::min(bodySize, bodySize * (blockW - S(2)) / wide);
           const float w = gBold->CalcTextSizeA(size, FLT_MAX, 0.0f, beats.c_str()).x;
-          dl->AddText(gBold, size, ImVec2(m.block.min.x + (blockW - w) * 0.5f, (p.y + q.y - size) * 0.5f), m.ending ? kInverse : kInk, beats.c_str());
+          write(dl, gBold, size, ImVec2(m.block.min.x + (blockW - w) * 0.5f, (p.y + q.y - size) * 0.5f), m.ending ? kInverse : kInk, beats.c_str());
         }
       }
       if (m.playing) {   // how far through the clip it is
@@ -3350,7 +3510,7 @@ void Ui::gridAndMixer(const ImVec2& origin, float width, const Bands& bands) {
       frameSelected();
       if (cell.clip == perform_.cuedClip()) {   // in the headphones
         dl->AddRect(ImVec2(p.x + S(2) + inset, p.y + S(2) + inset), ImVec2(q.x - S(2) - inset, q.y - S(2) - inset), kGreen, 0.0f, 0, S(3));
-        dl->AddText(gBold, smallSize, ImVec2(p.x + S(14), q.y - S(8) - smallSize), kInk, "CUE");
+        write(dl, gBold, smallSize, ImVec2(p.x + S(14), q.y - S(8) - smallSize), kInk, "CUE");
       }
 
       if (clip) {
@@ -3382,9 +3542,10 @@ void Ui::gridAndMixer(const ImVec2& origin, float width, const Bands& bands) {
           pad.track = t;
           pad.index = s;
           const float below = p.y + ImGui::GetFontSize() * 0.82f + S(2);
-          if (bindingFor(pad) && q.y - below >= nameSize) top = below;
+          if (bindingFor(pad) && q.y - (m.playing ? S(6) : S(1)) - below >= nameSize) top = below;
         }
-        const float foot = q.y - (phone_ && cued ? S(8) + smallSize : S(1));   // on a phone the name stays above CUE
+        // The name stays above CUE on a phone, and above a playing pad's progress bar.
+        const float foot = q.y - (phone_ && cued ? S(8) + smallSize : m.playing ? S(6) : S(1));
         std::string lines[2] = {fit(clip->name, gBold, nameSize, inW), std::string()};
         if ((blocked || phone_) && lines[0] != clip->name && foot - top >= 2.0f * nameSize + S(1)) twoLines(clip->name, nameSize, inW, lines);
         const float nameH = lines[1].empty() ? (phone_ ? nameSize : std::max(bodySize, nameSize)) : 2.0f * nameSize + S(1);
@@ -3394,12 +3555,12 @@ void Ui::gridAndMixer(const ImVec2& origin, float width, const Bands& bands) {
         const float first = y + (lines[1].empty() ? (nameH - nameSize) * 0.5f : 0.0f);
         float widest = 0.0f;
         for (int k = 0; k < 2; k++) {
-          dl->AddText(gBold, nameSize, ImVec2(inX, first + (float)k * (nameSize + S(1))), kInk, lines[k].c_str());
+          write(dl, gBold, nameSize, ImVec2(inX, first + (float)k * (nameSize + S(1))), kInk, lines[k].c_str());
           widest = std::max(widest, gBold->CalcTextSizeA(nameSize, FLT_MAX, 0.0f, lines[k].c_str()).x);
         }
         m.name = rectOf(ImVec2(inX, first), ImVec2(inX + widest, first + (lines[1].empty() ? nameSize : nameH)));
         if (!about.empty()) {
-          dl->AddText(gFont, smallSize, ImVec2(inX, y + nameH + S(4)), m.playing ? kInk : kMuted, about.c_str());
+          write(dl, gFont, smallSize, ImVec2(inX, y + nameH + S(4)), m.playing ? kInk : kMuted, about.c_str());
           m.about = rectOf(ImVec2(inX, y + nameH + S(4)), ImVec2(inX + gFont->CalcTextSizeA(smallSize, FLT_MAX, 0.0f, about.c_str()).x, y + nameH + S(4) + smallSize));
         }
       }
@@ -3407,7 +3568,7 @@ void Ui::gridAndMixer(const ImVec2& origin, float width, const Bands& bands) {
       if (activated) {
         std::string why;
         if (silent) refuse((clip ? clip->name : std::string("this pad")) + (songProgress(cell.clip) >= 0.0 ? " is still being rendered" : " has no sound yet: EDIT, then IMPORT"));
-        if (perform_.press(t, s, &why) < 0 && !why.empty()) refuse(why);
+        if (perform_.press(t, s, &why, songProgress(cell.clip) >= 0.0) < 0 && !why.empty()) refuse(why);
         mousePad_ = t;
         mouseClip_ = cell.clip;
       }
@@ -3429,7 +3590,7 @@ void Ui::gridAndMixer(const ImVec2& origin, float width, const Bands& bands) {
     if (side + space + w > sceneW - S(4)) w = gBold->CalcTextSizeA(smallSize, FLT_MAX, 0.0f, words = "ALL").x;
     const float x = p.x + (sceneW - side - space - w) * 0.5f, cy = p.y + (stopH - side) * 0.5f;
     dl->AddRectFilled(ImVec2(x, cy), ImVec2(x + side, cy + side), kInk);
-    dl->AddText(gBold, smallSize, ImVec2(x + side + space, p.y + (stopH - smallSize) * 0.5f), kInk, words);
+    write(dl, gBold, smallSize, ImVec2(x + side + space, p.y + (stopH - smallSize) * 0.5f), kInk, words);
   }
 
   // The stop row: one per track, under its column.
@@ -3437,12 +3598,12 @@ void Ui::gridAndMixer(const ImVec2& origin, float width, const Bands& bands) {
     const ImVec2 p(padOrigin(t, firstScene_).x, stopY_);
     ImGui::PushID(t);
     const bool worded = cellW > S(phone_ ? 60 : 90);
-    if (cellButton("##stop", nullptr, !phone_ && worded ? "   STOP" : "", p, ImVec2(cellW, stopH)) && perform_.stopTrack(t) < 0) refuse("the stop was refused");
+    if (cellButton("##stop", nullptr, !phone_ && worded ? "   STOP" : "", p, ImVec2(cellW, stopH)) && perform_.stopTrack(t) < 0) refuse("that did not stop: press it again");
     ImGui::PopID();
     const float side = S(8), space = S(6), wordW = phone_ && worded ? gBold->CalcTextSizeA(smallSize, FLT_MAX, 0.0f, "STOP").x : 0.0f;
     const float cx = !phone_ && worded ? p.x + cellW * 0.5f - S(20) : p.x + (cellW - side - (wordW > 0.0f ? space + wordW : 0.0f)) * 0.5f, cy = p.y + (stopH - side) * 0.5f;
     dl->AddRectFilled(ImVec2(cx, cy), ImVec2(cx + side, cy + side), kInk);
-    if (wordW > 0.0f) dl->AddText(gBold, smallSize, ImVec2(cx + side + space, p.y + (stopH - smallSize) * 0.5f), kInk, "STOP");
+    if (wordW > 0.0f) write(dl, gBold, smallSize, ImVec2(cx + side + space, p.y + (stopH - smallSize) * 0.5f), kInk, "STOP");
   }
 
   // ---- the mixer band: a strip per track on the grid's columns, then the crossfader ---------------------------
@@ -3478,11 +3639,11 @@ void Ui::gridAndMixer(const ImVec2& origin, float width, const Bands& bands) {
     phoneTabs(origin.x, mixY, width, mixRowH, mixBtnH);
     if (folded_ && mixPage_ != 4) {   // what the faders' row is, at its left
       static const char* const kRows[4] = {"VOL", "EQ", "REPEAT", "SENDS"};
-      dl->AddText(gFont, smallSize, ImVec2(origin.x, volY + (mixRowH - smallSize) * 0.5f), kMuted, kRows[std::min(3, std::max(0, mixPage_))]);
+      write(dl, gFont, smallSize, ImVec2(origin.x, volY + (mixRowH - smallSize) * 0.5f), kMuted, kRows[std::min(3, std::max(0, mixPage_))]);
     }
   } else if (oneDesk_) {
     const auto row = [&](const char* text, float y, float h) {
-      dl->AddText(gFont, smallSize, ImVec2(origin.x, y + (h - smallSize) * 0.5f), kMuted, fit(text, gFont, smallSize, sceneW).c_str());
+      write(dl, gFont, smallSize, ImVec2(origin.x, y + (h - smallSize) * 0.5f), kMuted, fit(text, gFont, smallSize, sceneW).c_str());
     };
     if (page == -1) {
       row("VOLUME", volY, mixRowH);
@@ -3623,13 +3784,11 @@ void Ui::gridAndMixer(const ImVec2& origin, float width, const Bands& bands) {
   // mixer. Both are latching: a press is the whole gesture, unlike the grid's gate pads.
   const auto buttons = [&](int t, float x) {
     if (cellButton("##mute", nullptr, "M", ImVec2(x, btnY), ImVec2(third, mixBtnH), mix.mute(t))) {
-      mix.setMute(t, !mix.mute(t));
-      note(std::string("mix: ") + set.tracks[(size_t)t].name + (mix.mute(t) ? " muted" : " unmuted"));
+      setMute(t, !mix.mute(t));
     }
     keep(MixControl::Mute, t);
     if (cellButton("##solo", nullptr, "S", ImVec2(x + third + gap, btnY), ImVec2(third, mixBtnH), mix.solo(t), kGreen, kInverse)) {
-      mix.setSolo(t, !mix.solo(t));
-      note(std::string("mix: ") + set.tracks[(size_t)t].name + (mix.solo(t) ? " solo" : " solo off"));
+      setSolo(t, !mix.solo(t));
     }
     keep(MixControl::Solo, t);
 
@@ -3661,11 +3820,11 @@ void Ui::gridAndMixer(const ImVec2& origin, float width, const Bands& bands) {
         send(t, 0, ImVec2(x, sendY), ImVec2(each, sendH));
         echo(t, nullptr, "", ImVec2(x + each + gap, sendY), ImVec2(timeW, sendH));
         const ImVec2 a = mixBox_[(int)MixControl::Echo][t].min;
-        const float size = tiny() * 0.9f, top = a.y + (sendH - 2.0f * size - S(1)) * 0.5f;
+        const float size = readable(tiny() * 0.9f), top = a.y + (sendH - 2.0f * size - S(1)) * 0.5f;
         for (int k = 0; k < 2; k++) {
           ImFont* font = k ? gBold : gFont;
           const char* text = k ? kEchoNames[mix.echo(t)] : "TIME";
-          dl->AddText(font, size, ImVec2(a.x + (timeW - font->CalcTextSizeA(size, FLT_MAX, 0.0f, text).x) * 0.5f, top + (float)k * (size + S(1))), k ? kInk : kMuted, text);
+          write(dl, font, size, ImVec2(a.x + (timeW - font->CalcTextSizeA(size, FLT_MAX, 0.0f, text).x) * 0.5f, top + (float)k * (size + S(1))), k ? kInk : kMuted, text);
         }
         send(t, 1, ImVec2(x + each + timeW + 2.0f * gap, sendY), ImVec2(cellW - each - timeW - 2.0f * gap, sendH));
       }
@@ -3792,7 +3951,7 @@ void Ui::stemsBand(float left, float top, float width, float tabsY, float bottom
     float y = top + S(2);
     const auto line = [&](const std::string& text, ImU32 color) {
       if (y + titleSize > columnEnd) return;
-      dl->AddText(gBold, titleSize, ImVec2(left, y), color, fit(text, gBold, titleSize, sceneW_).c_str());
+      write(dl, gBold, titleSize, ImVec2(left, y), color, fit(text, gBold, titleSize, sceneW_).c_str());
       y += titleSize + S(3);
     };
     if (*status) {
@@ -3806,7 +3965,7 @@ void Ui::stemsBand(float left, float top, float width, float tabsY, float bottom
     }
   } else if (head) {
     const std::string title = *status ? std::string(status) : trackName + (clip ? " / " + clip->name : std::string());
-    dl->AddText(gBold, titleSize, ImVec2(x0 + S(2), top + (headH - titleSize) * 0.5f), *status ? kPink : kInk, fit(title, gBold, titleSize, across - S(4)).c_str());
+    write(dl, gBold, titleSize, ImVec2(x0 + S(2), top + (headH - titleSize) * 0.5f), *status ? kPink : kInk, fit(title, gBold, titleSize, across - S(4)).c_str());
     areaTop += headH + gap;
   }
   // Folded: GROUPS at the left of the cuts, as high as they are.
@@ -3821,7 +3980,7 @@ void Ui::stemsBand(float left, float top, float width, float tabsY, float bottom
     const float mid = (areaTop + areaBottom) * 0.5f;
     const float w = gBold->CalcTextSizeA(small, FLT_MAX, 0.0f, say).x;
     const float bh = std::max(S(32), std::min(S(40), areaBottom - areaTop - small - S(6)));
-    dl->AddText(gBold, small, ImVec2(x0 + std::max(0.0f, (across - w) * 0.5f), clip ? std::max(areaTop, mid - (bh + small + S(6)) * 0.5f) : mid - small * 0.5f), kMuted, say);
+    write(dl, gBold, small, ImVec2(x0 + std::max(0.0f, (across - w) * 0.5f), clip ? std::max(areaTop, mid - (bh + small + S(6)) * 0.5f) : mid - small * 0.5f), kMuted, say);
     if (clip) {
       const float bw = std::min(across, S(180));
       const float y = std::max(areaTop + small + S(6), mid - (bh + small + S(6)) * 0.5f + small + S(6));
@@ -3834,7 +3993,7 @@ void Ui::stemsBand(float left, float top, float width, float tabsY, float bottom
   if (!why.empty()) {   // two lines at most
     const float size = small * 0.95f;
     dl->PushClipRect(ImVec2(x0, areaTop), ImVec2(x0 + across, areaTop + 2.0f * size + S(2)), true);
-    dl->AddText(gFont, size, ImVec2(x0 + S(2), areaTop), kPink, why.c_str(), nullptr, across - S(4));
+    write(dl, gFont, size, ImVec2(x0 + S(2), areaTop), kPink, why.c_str(), nullptr, across - S(4));
     const float tall = gFont->CalcTextSizeA(size, FLT_MAX, across - S(4), why.c_str()).y;
     dl->PopClipRect();
     areaTop += std::min(tall, 2.0f * size) + gap;
@@ -3849,7 +4008,7 @@ void Ui::stemsBand(float left, float top, float width, float tabsY, float bottom
   if (!hasGroup(index, stemPick_)) stemPick_ = strips.front().first;
   const int n = (int)strips.size();
   const float colW = std::min(S(92), (stripsW - (float)(n - 1) * between) / (float)n);
-  const float nameSize = small * 0.86f;
+  const float numberSize = readable(small * 0.86f);
   // Very low (a folded window on its side): one line of name and no numbers, so that the faders keep some height.
   const bool flat = areaBottom - areaTop < S(over ? 84 : 64);
   const float nameH = flat ? S(20) : lowBand ? S(24) : S(34), valueH = flat ? 0.0f : small + S(2);
@@ -3864,6 +4023,15 @@ void Ui::stemsBand(float left, float top, float width, float tabsY, float bottom
     const bool picked = id == stemPick_;
     dl->AddRectFilled(ImVec2(x, areaTop), ImVec2(x + colW, areaTop + nameH), fade(picked ? kInk : kPanel2));
     std::string lines[2];
+    // 12 points where the whole name fits, on one line or broken between words.
+    const float nameSize = [&] {
+      const std::string& text = strips[(size_t)i].second;
+      const auto fits = [&](const std::string& part) { return gBold->CalcTextSizeA(S(12), FLT_MAX, 0.0f, part.c_str()).x <= colW - S(4); };
+      if (fits(text)) return S(12);
+      for (size_t at = text.find(' '); !lowBand && !flat && at != std::string::npos; at = text.find(' ', at + 1))
+        if (fits(text.substr(0, at)) && fits(text.substr(at + 1))) return S(12);
+      return readable(small * 0.86f);
+    }();
     twoLines(strips[(size_t)i].second, nameSize, colW - S(4), lines);
     // Two words or more break between words only: a first word too long for its line is cut, the rest goes under it.
     const std::string& whole = strips[(size_t)i].second;
@@ -3875,7 +4043,7 @@ void Ui::stemsBand(float left, float top, float width, float tabsY, float bottom
     const float block = lines[1].empty() ? nameSize : 2.0f * nameSize + S(1);
     for (int k = 0; k < 2; k++) {
       const float w = gBold->CalcTextSizeA(nameSize, FLT_MAX, 0.0f, lines[k].c_str()).x;
-      dl->AddText(gBold, nameSize, ImVec2(x + (colW - w) * 0.5f, areaTop + (nameH - block) * 0.5f + (float)k * (nameSize + S(1))), fade(picked ? kInverse : kInk), lines[k].c_str());
+      write(dl, gBold, nameSize, ImVec2(x + (colW - w) * 0.5f, areaTop + (nameH - block) * 0.5f + (float)k * (nameSize + S(1))), fade(picked ? kInverse : kInk), lines[k].c_str());
     }
 
     const session::StemFader f = perform_.stemFader(index, id);
@@ -3910,8 +4078,8 @@ void Ui::stemsBand(float left, float top, float width, float tabsY, float bottom
     if (!(level > 0.0005)) std::snprintf(number, sizeof number, "OFF");
     else if (std::fabs(db) < 0.05) std::snprintf(number, sizeof number, "0 dB");
     else std::snprintf(number, sizeof number, std::fabs(db) >= 9.95 ? "%+.0f" : "%+.1f", db);
-    const float w = gFont->CalcTextSizeA(nameSize, FLT_MAX, 0.0f, number).x;
-    if (!flat) dl->AddText(gFont, nameSize, ImVec2(x + (colW - w) * 0.5f, faderTop + faderH + S(2)), fade(kInk), number);
+    const float w = gFont->CalcTextSizeA(numberSize, FLT_MAX, 0.0f, number).x;
+    if (!flat) write(dl, gFont, numberSize, ImVec2(x + (colW - w) * 0.5f, faderTop + faderH + S(2)), fade(kInk), number);
     ImGui::PopID();
   }
 
@@ -3983,6 +4151,12 @@ bool Ui::openGroups(int index) {
   return read;
 }
 
+std::string Ui::groupLabel(int id) const {
+  if (!id) return "REST";
+  const std::string name = groups_.names[id].empty() ? autoName(id) : groups_.names[id];
+  return name == "Group " + std::to_string(id) ? name : std::to_string(id) + " " + name;
+}
+
 void Ui::setTrackGroup(int track, int group) {
   if (groupsOpen() && track >= 0 && track < session::kMaxTracks) groups_.of[track] = std::min(session::kMaxStemGroups, std::max(0, group));
 }
@@ -4026,11 +4200,15 @@ void Ui::groupsEditor(const ImVec2& origin, float width, float height) {
   makeBox_ = cancelBox_ = clearBox_ = pagesBox_ = Box();
   for (Box& b : rowBox_) b = Box();
   for (Box& b : nameBox_) b = Box();
+  for (Box& b : groupBox_) b = Box();
+  for (Box& b : listBox_) b = Box();
+  const int want = std::exchange(groups_.want, -2);   // a second finger's, for this frame
+  int opened = want >= 0 ? want : -1;
   const bool low = height < S(480);
   const bool hasStems = !clip->stemGroups.empty();
 
   dl->AddRectFilled(origin, ImVec2(origin.x + width, origin.y + S(26)), kInk);
-  dl->AddText(gBold, body, ImVec2(origin.x + S(8), origin.y + (S(26) - body) * 0.5f), kInverse, fit("STEM GROUPS  ·  " + clip->name, gBold, body, width - S(16)).c_str());
+  write(dl, gBold, body, ImVec2(origin.x + S(8), origin.y + (S(26) - body) * 0.5f), kInverse, fit("STEM GROUPS  ·  " + clip->name, gBold, body, width - S(16)).c_str());
   float top = origin.y + S(26) + gap;
 
   // From the bottom up: the buttons, what MAKE does, and the names.
@@ -4056,7 +4234,7 @@ void Ui::groupsEditor(const ImVec2& origin, float width, float height) {
                 renders, renders == 1 ? "" : "s", hasStems ? " CLEAR goes back to the plain clip." : "");
   const float sayH = gFont->CalcTextSizeA(small, FLT_MAX, width, say).y;
   y -= sayH + gap;
-  dl->AddText(gFont, small, ImVec2(origin.x, y), kInk, say, nullptr, width);
+  write(dl, gFont, small, ImVec2(origin.x, y), kInk, say, nullptr, width);
 
   const int across = width > S(600) ? 4 : 2;
   const float nameH = S(low ? 26 : 32);
@@ -4066,7 +4244,7 @@ void Ui::groupsEditor(const ImVec2& origin, float width, float height) {
     for (int i = 0; i < renders; i++) {
       const int id = groups[(size_t)i].id;
       const ImVec2 at(origin.x + (float)(i % across) * (w + gap), y + gap + (float)(i / across) * (nameH + gap));
-      dl->AddText(gBold, body, ImVec2(at.x + S(4), at.y + (nameH - body) * 0.5f), kInk, std::to_string(id).c_str());
+      write(dl, gBold, body, ImVec2(at.x + S(4), at.y + (nameH - body) * 0.5f), kInk, std::to_string(id).c_str());
       char typed[41];
       std::snprintf(typed, sizeof typed, "%s", groups_.names[id].c_str());
       ImGui::PushID(32000 + id);
@@ -4081,9 +4259,9 @@ void Ui::groupsEditor(const ImVec2& origin, float width, float height) {
   // The tracks, a page at a time.
   const float roomBottom = y - gap;
   if (!groups_.why.empty()) {
-    dl->AddText(gFont, small, ImVec2(origin.x, top), kPink, groups_.why.c_str(), nullptr, width);
+    write(dl, gFont, small, ImVec2(origin.x, top), kPink, groups_.why.c_str(), nullptr, width);
   } else if (groups_.tracks.empty()) {
-    dl->AddText(gFont, small, ImVec2(origin.x, top), kMuted, "No track of this song has a note.");
+    write(dl, gFont, small, ImVec2(origin.x, top), kMuted, "No track of this song has a note.");
   } else {
     const float rowH = S(low ? 32 : 40), pagerH = S(26);
     const int columns = width > S(700) ? 2 : 1;
@@ -4093,14 +4271,14 @@ void Ui::groupsEditor(const ImVec2& origin, float width, float height) {
     else rows = (total + columns - 1) / columns;   // all of them fit: the columns are filled evenly
     const int per = rows * columns, pages = (total + per - 1) / per;
     groups_.page = std::min(groups_.page, pages - 1);
-    const float colW = (width - (float)(columns - 1) * gap) / (float)columns, groupW = S(72);
+    const float colW = (width - (float)(columns - 1) * gap) / (float)columns, groupW = std::floor(std::min(S(180), colW * 0.5f));
     for (int i = groups_.page * per; i < std::min(total, (groups_.page + 1) * per); i++) {
       const SongTrack& t = groups_.tracks[(size_t)i];
       const int k = i - groups_.page * per;
       const ImVec2 at(origin.x + (float)(k / rows) * (colW + gap), top + (float)(k % rows) * (rowH + gap));
       const ImVec2 end(at.x + colW, at.y + rowH);
       int& of = groups_.of[t.track];
-      // A tap goes on to the next group, a drag to the side goes through them, the right button goes back.
+      // A press opens the list of the groups; a drag to the side goes through them.
       ImGui::SetCursorScreenPos(at);
       ImGui::PushID(33000 + t.track);
       const bool pressed = ImGui::InvisibleButton("##track", ImVec2(colW, rowH));
@@ -4111,8 +4289,7 @@ void Ui::groupsEditor(const ImVec2& origin, float width, float height) {
         if (std::fabs(dx) > S(12)) dragged_ = true;
         if (dragged_) of = std::min(session::kMaxStemGroups, std::max(0, dragFrom0_ + (int)std::lround(dx / S(20))));
       }
-      if (pressed && !dragged_) of = (of + 1) % (session::kMaxStemGroups + 1);
-      if (ImGui::IsItemHovered() && ImGui::IsMouseClicked(1)) of = (of + session::kMaxStemGroups) % (session::kMaxStemGroups + 1);
+      if ((pressed && !dragged_) || (ImGui::IsItemHovered() && ImGui::IsMouseClicked(1))) opened = t.track;
       ImGui::PopID();
       dl->AddRectFilled(at, end, kPanel);
       dl->AddRect(at, end, kInk, 0.0f, 0, S(1));
@@ -4123,14 +4300,24 @@ void Ui::groupsEditor(const ImVec2& origin, float width, float height) {
       if (t.bus) {
         const float chip = gBold->CalcTextSizeA(small, FLT_MAX, 0.0f, "BUS").x + S(8);
         dl->AddRectFilled(ImVec2(textX, at.y + S(4)), ImVec2(textX + chip, at.y + S(6) + small), kGreen);
-        dl->AddText(gBold, small, ImVec2(textX + S(4), at.y + S(5)), kInverse, "BUS");
+        write(dl, gBold, small, ImVec2(textX + S(4), at.y + S(5)), kInverse, "BUS");
         textX += chip + S(6);
         room -= chip + S(6);
       }
-      dl->AddText(gBold, body, ImVec2(textX, about.empty() && !t.bus ? at.y + (rowH - body) * 0.5f : at.y + S(5)), kInk, fit(name, gBold, body, room).c_str());
-      if (!about.empty()) dl->AddText(gFont, small * 0.9f, ImVec2(at.x + S(8), end.y - S(3) - small * 0.9f), kMuted, fit(about, gFont, small * 0.9f, colW - groupW - S(14)).c_str());
-      const std::string group = of ? "< " + std::to_string(of) + " >" : "< REST >";
-      drawCell(dl, ImVec2(end.x - groupW, at.y), end, nullptr, group.c_str(), of ? kInk : kPanel2, of ? kInverse : kInk);
+      write(dl, gBold, body, ImVec2(textX, about.empty() && !t.bus ? at.y + (rowH - body) * 0.5f : at.y + S(5)), kInk, fit(name, gBold, body, room).c_str());
+      const float aboutSize = readable(small * 0.9f);
+      if (!about.empty()) write(dl, gFont, aboutSize, ImVec2(at.x + S(8), end.y - S(3) - aboutSize), kMuted, fit(about, gFont, aboutSize, colW - groupW - S(14)).c_str());
+      // The button: the group's name, cut at a letter, and a mark that there is a list (the atlas is Latin text only).
+      const ImVec2 button(end.x - groupW, at.y);
+      groupBox_[t.track] = rectOf(button, end);
+      const ImU32 ink = of ? kInverse : kInk;
+      dl->AddRectFilled(button, end, of ? kInk : kPanel2);
+      dl->AddRect(button, end, kInk, 0.0f, 0, S(1));
+      const std::string group = fit(groupLabel(of), gBold, body, groupW - S(26));
+      const float wide = gBold->CalcTextSizeA(body, FLT_MAX, 0.0f, group.c_str()).x;
+      const float gx = button.x + (groupW - S(14) - wide) * 0.5f, cy = at.y + rowH * 0.5f;
+      write(dl, gBold, body, ImVec2(gx, cy - body * 0.5f), ink, group.c_str());
+      dl->AddTriangleFilled(ImVec2(end.x - S(15), cy - S(2)), ImVec2(end.x - S(7), cy - S(2)), ImVec2(end.x - S(11), cy + S(3)), ink);
     }
     if (pages > 1) {
       char page[40];
@@ -4141,9 +4328,78 @@ void Ui::groupsEditor(const ImVec2& origin, float width, float height) {
     }
   }
 
+  if (opened >= 0) {
+    groups_.list = opened;
+    dragRow_ = -1;
+    ImGui::ClearActiveID();   // a finger that is held on a row drags nothing from under the list
+    ImGui::OpenPopup("##groups");
+  }
+  groupList(origin, width, height, want);
+
   if (make) makeStems();
   else if (clear) clearStems();
   else if (cancel) closeGroups();
+}
+
+// The eight groups by name and REST, under the track's button, over it or beside it, inside the window. It is a popup: a press
+// outside it closes it and is heard by nothing else, as is a second press of its button.
+void Ui::groupList(const ImVec2& origin, float width, float height, int want) {
+  const int track = groups_.list;
+  if (track < 0) return;
+  const Box button = track < session::kMaxTracks ? groupBox_[track] : Box();
+  const int items = session::kMaxStemGroups + 1;
+  const float itemH = std::min(S(40), std::floor((height - S(2)) / (float)items));
+  const ImVec2 size(std::min(S(240), width), (float)items * itemH + S(2));
+  float x = std::min(std::max(button.max.x - size.x, origin.x), origin.x + width - size.x);
+  float y = button.max.y;
+  if (y + size.y > origin.y + height) y = button.min.y - size.y;
+  if (y < origin.y) {   // too high for under or over: beside the button, which stays to be pressed again
+    y = origin.y + height - size.y;
+    x = button.min.x - size.x - S(2);
+    if (x < origin.x) x = std::min(button.max.x + S(2), origin.x + width - size.x);
+  }
+  ImGui::SetNextWindowPos(ImVec2(x, y));
+  ImGui::SetNextWindowSize(size);
+  ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(S(1), S(1)));
+  ImGui::PushStyleVar(ImGuiStyleVar_PopupBorderSize, 0.0f);
+  ImGui::PushStyleVar(ImGuiStyleVar_PopupRounding, 0.0f);
+  ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(0.0f, 0.0f));
+  ImGui::PushStyleVar(ImGuiStyleVar_WindowMinSize, ImVec2(1.0f, 1.0f));
+  if (ImGui::BeginPopup("##groups", ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse)) {
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    int& of = groups_.of[track];
+    bool done = want == -1 || !button.valid;
+    for (int id = 0; id < items; id++) {
+      const ImVec2 a(x + S(1), y + S(1) + (float)id * itemH), b(x + size.x - S(1), a.y + itemH);
+      ImGui::SetCursorScreenPos(a);
+      ImGui::PushID(id);
+      if (ImGui::InvisibleButton("##group", ImVec2(b.x - a.x, itemH))) of = id, done = true;
+      ImGui::PopID();
+      listBox_[id] = rectOf(a, b);
+      const bool on = id == of;
+      dl->AddRectFilled(a, b, on ? kInk : ImGui::IsItemActive() ? kDim : ImGui::IsItemHovered() && !gDisplay.touch ? kPanel2 : kPanel);
+      dl->AddRect(a, b, kInk, 0.0f, 0, S(1));
+      const float body = tiny() * 1.12f;
+      write(dl, gBold, body, ImVec2(a.x + S(8), a.y + (itemH - body) * 0.5f), on ? kInverse : kInk, fit(groupLabel(id), gBold, body, b.x - a.x - S(16)).c_str());
+    }
+    if (done) ImGui::CloseCurrentPopup(), groups_.list = -1;
+    ImGui::EndPopup();
+  } else {
+    groups_.list = -1;   // a press outside it, or Escape
+  }
+  ImGui::PopStyleVar(5);
+}
+
+// (the first finger is ImGui's mouse; the others open the list, pick from it and close it here)
+void Ui::groupsTouch(const ImVec2& at) {
+  if (groups_.list >= 0) {
+    for (int id = 0; id <= session::kMaxStemGroups; id++)
+      if (listBox_[id].contains(at)) groups_.of[groups_.list] = id;
+    groups_.want = -1;   // any press closes it, and nothing under it hears it
+    return;
+  }
+  for (int t = 0; t < session::kMaxTracks; t++)
+    if (rowBox_[t].contains(at)) groups_.want = t;
 }
 
 // ---- the clip panel: the pad picked last, its file and how it launches (decision 26: the stored file is re-checked
@@ -4405,7 +4661,7 @@ void Ui::clipPanel(const ImVec2& at, float width, float h, bool wave) {
     float unit = (width - (float)rows[r].size() * labelW - (float)(count - 1) * gap) / weights;
     if (desk && !tightDesk_) unit = std::min(unit, (width - 3.0f * labelW - 14.0f * gap) / 1036.0f);
     for (const Group& g : rows[r]) {
-      ImGui::GetWindowDrawList()->AddText(gFont, small, ImVec2(x, y + (h - small) * 0.5f), kMuted, g.name);
+      write(ImGui::GetWindowDrawList(), gFont, small, ImVec2(x, y + (h - small) * 0.5f), kMuted, g.name);
       x += labelW;
       for (int c : g.cells) {
         const float w = std::floor((folded_ ? 1.0f : desk ? kDeskW[c] : kFlatW[c]) * unit);
@@ -4423,7 +4679,7 @@ void Ui::clipPanel(const ImVec2& at, float width, float h, bool wave) {
                            : target->audio.empty() ? "This pad has a name and no sound yet: IMPORT a file into it."
                                                    : tightDesk_   ? "Double-click a fader to reset it."
                                                    : "WAVE shows the wave. Double-click a fader to reset it.";
-  ImGui::GetWindowDrawList()->AddText(gFont, tiny() * 1.05f, ImVec2(at.x, at.y + (float)rows.size() * (h + gap) + S(4)), kMuted, hint);
+  write(ImGui::GetWindowDrawList(), gFont, tiny() * 1.05f, ImVec2(at.x, at.y + (float)rows.size() * (h + gap) + S(4)), kMuted, hint);
 }
 
 // ---- the question before unsaved work is left (decision 67): in the panel's place, so the grid plays on above it
@@ -4444,13 +4700,13 @@ void Ui::askPanel(const ImVec2& at, float width, float height) {
   const std::string tail = quit ? "\" before quitting?" : "\" before opening another?";
   const float tailW = gBold->CalcTextSizeA(body, FLT_MAX, 0.0f, (head + tail).c_str()).x;
   const std::string title = head + fit(perform_.set().name, gBold, body, inner - tailW) + tail;
-  dl->AddText(gBold, body, ImVec2(at.x + pad, at.y + S(row ? 6 : 9)), kInk, fit(title, gBold, body, inner).c_str());
+  write(dl, gBold, body, ImVec2(at.x + pad, at.y + S(row ? 6 : 9)), kInk, fit(title, gBold, body, inner).c_str());
   const int changes = savedSteps_ >= 0 ? std::abs(steps_ - savedSteps_) : 0;
   char count[64] = "Changes are not saved.";
   if (changes) std::snprintf(count, sizeof count, changes == 1 ? "%d change is not saved." : "%d changes are not saved.", changes);
   const std::string about = copy ? (dirty ? std::string(count) + " " : std::string()) + "OPEN replaces the set on this phone."
                                  : std::string(count) + (quit ? " The music stops when the app quits." : " The music stops when a set opens.");
-  dl->AddText(gFont, small, ImVec2(at.x + pad, at.y + (row ? h - small - S(6) : S(29))), kMuted, fit(about, gFont, small, inner).c_str());
+  write(dl, gFont, small, ImVec2(at.x + pad, at.y + (row ? h - small - S(6) : S(29))), kMuted, fit(about, gFont, small, inner).c_str());
 
   const char* const labels[3] = {quit ? "SAVE AND QUIT" : copy ? "KEEP A COPY, THEN OPEN" : "SAVE, THEN OPEN",
                                  quit ? "QUIT WITHOUT SAVING" : dirty ? "OPEN WITHOUT SAVING" : "OPEN", "CANCEL"};
@@ -4518,7 +4774,7 @@ void Ui::setPanel(const ImVec2& at, float width, float h, float bottom) {
   float y = oneDesk_ ? at.y : at.y + std::ceil((float)n / (float)across) * (h + gap) + S(4);
   const auto say = [&](const std::string& text, ImU32 color) {
     if (y + line > bottom + 0.5f) return;
-    dl->AddText(gFont, line, ImVec2(textX, y), color, fit(text, gFont, line, at.x + width - textX).c_str());
+    write(dl, gFont, line, ImVec2(textX, y), color, fit(text, gFont, line, at.x + width - textX).c_str());
     y += step;
   };
   char about[160];
@@ -4526,7 +4782,7 @@ void Ui::setPanel(const ImVec2& at, float width, float h, float bottom) {
   const std::string file = setPath_.empty() ? std::string("not saved yet") : setPath_;
   if (oneDesk_) {   // one line for both: the two under it are the log's
     say(file + "  ·  " + about, kInk);
-    const std::string news = error_.empty() ? lastNews() : error_;
+    const std::string news = errorShown() ? error_ : news_;
     std::vector<const std::string*> last;
     bool skipped = false;
     for (size_t i = log_.size(); i-- > 0 && last.size() < 2;) {
@@ -4638,11 +4894,11 @@ void Ui::cuePanel(float width, bool helped) {
     std::string lines[2];
     if (left + width - x > S(120)) twoLines(help, size, left + width - x, lines);
     for (int i = 0; i < 2; i++)
-      ImGui::GetWindowDrawList()->AddText(gFont, size, ImVec2(x, top + (h - 2.0f * size - S(2)) * 0.5f + (float)i * (size + S(2))), kMuted, lines[i].c_str());
+      write(ImGui::GetWindowDrawList(), gFont, size, ImVec2(x, top + (h - 2.0f * size - S(2)) * 0.5f + (float)i * (size + S(2))), kMuted, lines[i].c_str());
   } else if (phone_ && !helped) {
   } else if (phone_) {   // one line under the buttons
     const float y = top + (width > S(700) ? h : 2.0f * h + S(4)) + S(4), size = tiny();
-    ImGui::GetWindowDrawList()->AddText(gFont, size, ImVec2(left, y), kMuted, fit(help, gFont, size, width).c_str());
+    write(ImGui::GetWindowDrawList(), gFont, size, ImVec2(left, y), kMuted, fit(help, gFont, size, width).c_str());
   } else {
     ImGui::PushStyleColor(ImGuiCol_Text, ImGui::ColorConvertU32ToFloat4(kMuted));
     ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + width);
@@ -4804,7 +5060,8 @@ void Ui::finger(int id, Touch what, float x, float y) {
     if (trackPageBox_.contains(ImVec2(x, y))) return turnTracks();
     return (void)pickAt(x, y);
   }
-  if (groupsOpen() || ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel)) return;
+  if (groupsOpen()) return groupsTouch(ImVec2(x, y));
+  if (ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel)) return;
   const ImVec2 at(x, y);
   if (scenePageBox_.contains(at)) return turnScenes();
   if (trackPageBox_.contains(at)) return turnTracks();
@@ -4849,7 +5106,7 @@ void Ui::finger(int id, Touch what, float x, float y) {
   f->id = id;   // held even over nothing, so its Up finds it
   for (int t = 0; t < gridTracks_; t++) {
     if (stopBox(t).contains(at)) {
-      if (perform_.stopTrack(t) < 0) refuse("the stop was refused");
+      if (perform_.stopTrack(t) < 0) refuse("that did not stop: press it again");
       return;
     }
     for (int s = 0; s < gridScenes_; s++) {
@@ -4865,9 +5122,9 @@ void Ui::finger(int id, Touch what, float x, float y) {
       applyRepeats();
       return;
     }
-    if (mixBox(t, MixControl::Mute).contains(at)) return perform_.mixer().setMute(t, !perform_.mixer().mute(t));
+    if (mixBox(t, MixControl::Mute).contains(at)) return setMute(t, !perform_.mixer().mute(t));
     if (mixBox(t, MixControl::Echo).contains(at)) return perform_.mixer().setEcho(t, (perform_.mixer().echo(t) + 1) % 4);
-    if (mixBox(t, MixControl::Solo).contains(at)) return perform_.mixer().setSolo(t, !perform_.mixer().solo(t));
+    if (mixBox(t, MixControl::Solo).contains(at)) return setSolo(t, !perform_.mixer().solo(t));
     if (mixBox(t, MixControl::Assign).contains(at)) return turnSide(t);
     for (MixControl c : {MixControl::Volume, MixControl::Pan, MixControl::Low, MixControl::Mid, MixControl::High, MixControl::Filter, MixControl::Delay, MixControl::Reverb}) {
       if (!mixBox(t, c).contains(at)) continue;
@@ -4916,6 +5173,8 @@ Ui::Box Ui::stemBox(StemSpot which, int index) const {
     case StemSpot::Clear: return groupsOpen() ? clearBox_ : Box();
     case StemSpot::Pages: return groupsOpen() ? pagesBox_ : Box();
     case StemSpot::TrackRow: return groupsOpen() && index >= 0 && index < session::kMaxTracks ? rowBox_[index] : Box();
+    case StemSpot::GroupButton: return groupsOpen() && index >= 0 && index < session::kMaxTracks ? groupBox_[index] : Box();
+    case StemSpot::ListItem: return groupsOpen() && groups_.list >= 0 && index >= 0 && index <= session::kMaxStemGroups ? listBox_[index] : Box();
     case StemSpot::Name: return groupsOpen() && index >= 0 && index <= session::kMaxStemGroups ? nameBox_[index] : Box();
   }
   return Box();
@@ -4980,7 +5239,8 @@ void Ui::addDemo() {
 bool Ui::storeMidi(std::string* error) {
   std::string why = "there is no folder to keep it in";
   const bool ok = !profileFolder_.empty() && session::saveMidiMap(perform_.set().midi, midiMapPath(), &why);
-  note(ok ? "midi: stored for every set without a map of its own" : "midi: " + why);
+  if (ok) tell("MIDI map stored for every set without its own");
+  else refuse("the MIDI map was not stored: " + why);
   if (error) *error = ok ? "" : why;
   return ok;
 }
@@ -4990,7 +5250,7 @@ bool Ui::recallMidi(std::string* error) {
   std::string why = "nothing is stored yet";
   bool ok = !profileFolder_.empty() && fileExists(midiMapPath().c_str()) && session::loadMidiMap(midiMapPath(), &map, &why);
   if (ok) ok = changeMap([&](std::vector<MidiBinding>* m) { *m = map; });
-  else note("midi: " + why);
+  else refuse("no MIDI map to recall: " + why);
   if (error) *error = ok ? "" : why;
   return ok;
 }
@@ -5046,7 +5306,7 @@ void Ui::readMidi() {
     const std::vector<std::string> names = midi_->devices();
     std::string all;
     for (const std::string& n : names) all += (all.empty() ? "" : ", ") + n;
-    note("midi: " + (all.empty() ? std::string("no controller") : all));
+    say(all.empty() ? std::string("no controller is plugged in") : "controller: " + all);
   }
   session::MidiMessage m;
   // No more than the queue holds, so a controller that never stops talking cannot keep the window from drawing.
@@ -5070,7 +5330,7 @@ void Ui::midiMessage(const session::MidiMessage& m) {
           map->erase(std::remove_if(map->begin(), map->end(), [&](const MidiBinding& x) { return x.sameTarget(b); }), map->end());
           map->push_back(b);
         }))
-      note("midi: " + targetText(b) + "  <  " + session::midiSourceText(b));
+      tell(targetText(b) + " learned " + session::midiSourceText(b));
     return;
   }
   mapper_.follow(perform_.set().midi);
@@ -5142,12 +5402,12 @@ int Ui::padDown(int track, int scene) {
     return -1;
   }
   const session::Cell cell = set.cell(track, scene);
-  if (cell.kind == session::CellKind::Stop && perform_.stopTrack(track) < 0) refuse("the stop was refused");
+  if (cell.kind == session::CellKind::Stop && perform_.stopTrack(track) < 0) refuse("that did not stop: press it again");
   if (cell.kind != session::CellKind::Clip) return -1;
   if (const session::Clip* clip = set.clip(cell.clip); !clip || clip->audio.empty())
     refuse((clip ? clip->name : std::string("this pad")) + (songProgress(cell.clip) >= 0.0 ? " is still being rendered" : " has no sound yet: EDIT, then IMPORT"));
   std::string why;
-  if (perform_.press(track, scene, &why) < 0 && !why.empty()) refuse(why);
+  if (perform_.press(track, scene, &why, songProgress(cell.clip) >= 0.0) < 0 && !why.empty()) refuse(why);
   return cell.clip;
 }
 
@@ -5179,13 +5439,13 @@ void Ui::actButton(const MidiBinding& b, bool down) {
       if (down) launchScene(b.index);
       return;
     case MidiTarget::Stop:
-      if (down && perform_.stopTrack(b.track) < 0) refuse("the stop was refused");
+      if (down && perform_.stopTrack(b.track) < 0) refuse("that did not stop: press it again");
       return;
     case MidiTarget::Mute:
-      if (down || !toggle) perform_.mixer().setMute(b.track, toggle ? !perform_.mixer().mute(b.track) : down);
+      if (down || !toggle) setMute(b.track, toggle ? !perform_.mixer().mute(b.track) : down);
       return;
     case MidiTarget::Solo:
-      if (down || !toggle) perform_.mixer().setSolo(b.track, toggle ? !perform_.mixer().solo(b.track) : down);
+      if (down || !toggle) setSolo(b.track, toggle ? !perform_.mixer().solo(b.track) : down);
       return;
     case MidiTarget::Repeat: {
       double& held = midiRepeat_[b.track];
@@ -5463,13 +5723,16 @@ void Ui::drawMidiMarks(ImDrawList* dl) {
     if (gFont->CalcTextSizeA(size, FLT_MAX, 0.0f, text.c_str()).x > room) text = text.substr(0, text.find(" ch "));
     text = fit(text, gFont, size, room);
     const ImVec2 t = gFont->CalcTextSizeA(size, FLT_MAX, 0.0f, text.c_str());
-    const ImVec2 at = corner ? ImVec2(right - t.x - S(3), box.min.y + S(1)) : ImVec2(box.min.x + S(3), box.max.y - t.y - S(2));
+    // A folded scene's name is at its foot: its tag goes in the top corner.
+    const bool high = folded_ && b.target == MidiTarget::Scene;
+    const ImVec2 at = corner ? ImVec2(right - t.x - S(3), box.min.y + S(1)) : ImVec2(box.min.x + S(3), high ? box.min.y + S(1) : box.max.y - t.y - S(2));
     const Box tag = corner ? rectOf(ImVec2(at.x - S(3), box.min.y), ImVec2(right, at.y + t.y + S(1)))
+                    : high ? rectOf(box.min, ImVec2(at.x + t.x + S(3), at.y + t.y + S(1)))
                            : rectOf(ImVec2(box.min.x, at.y - S(1)), ImVec2(at.x + t.x + S(3), box.max.y));
     if (pad) pad->tag = tag;
     dl->AddRectFilled(tag.min, tag.max, kGreen);
     dl->AddRect(box.min, box.max, kGreen, 0.0f, 0, S(2));
-    dl->AddText(gFont, size, at, kInverse, text.c_str());
+    write(dl, gFont, size, at, kInverse, text.c_str());
   }
   if (!hasPicked_) return;
   const Box box = targetBox(picked_.target, picked_.track, picked_.index);
@@ -5569,7 +5832,7 @@ void Ui::midiPanel(float width, int lines) {
       std::string help[2];
       twoLines(kHelp[(int)b.mode], size, room, help);
       for (int i = 0; i < 2; i++)
-        ImGui::GetWindowDrawList()->AddText(gFont, size, ImVec2(x, end.y - h + (h - 2.0f * size - S(2)) * 0.5f + (float)i * (size + S(2))), kMuted, help[i].c_str());
+        write(ImGui::GetWindowDrawList(), gFont, size, ImVec2(x, end.y - h + (h - 2.0f * size - S(2)) * 0.5f + (float)i * (size + S(2))), kMuted, help[i].c_str());
     }
   }
   if (lines == 3) {

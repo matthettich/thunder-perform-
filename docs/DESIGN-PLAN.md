@@ -2,7 +2,7 @@
 
 From the design review of 25 Dec 2026, approved by Matt. Mockups, now beside new: https://claude.ai/artifact/9qWdiGtHESiyJnpt1fHBGV
 
-**Steps 1 to 7 are built, 27 Dec 2026. Next: step 8.**
+**Steps 1 to 8 are built, 28 Dec 2026: the plan is built.** Left: step 9, which waits for Matt.
 
 | Step | State |
 |---|---|
@@ -13,16 +13,19 @@ From the design review of 25 Dec 2026, approved by Matt. Mockups, now beside new
 | 5 Phone, playing | Merged, PR #30, decision 68. **Tell Matt when its build is ready for the Fold** |
 | 6 EDIT and STEMS keep the crossfader | PR #31, decision 69, with the Fold's fixes (decision 70) |
 | 7 Desktop mixer on one page | PR #32, decision 71 |
-| 8 Stem groups by name; words and type | **Next.** Not started |
+| 8 Stem groups by name; words and type | PR #33, decision 72 |
 | 9 Level per track | The proposal is written (`ENGINE-PROPOSALS.md`, part 3): no engine change is needed. Waits for Matt's answer |
 
 ## Before going on
+
+- **Left:** step 9 (Matt's answer), `phase5/stem-groups` (Matt's "go on STEM"; merge it into step 8's `groupsEditor`), and
+  the cut CUE button on the cover, whose cause is not known (decision 70).
 
 - **`phase5/stem-groups`** is parked, not dead: it has about 90 lines in `ui.cpp` (a song's own STEM groups) and waits for Matt's
   "go on STEM". It uses decision 63, so this plan's decisions start at 64. Whichever lands second has a small merge to do, mostly
   in `groupsEditor` (step 8). Ask which goes first if it is still open.
 - Left as they are for a later step: a one-shot near its own end is not marked as ending (its end is not
-  published), `tiny()` text under 10 (step 8).
+  published).
 - The test build is published by pushes to `dev` only, so let the run on `dev` finish after a merge.
 
 ## How the steps were built

@@ -141,6 +141,9 @@ class EnginePads final : public PadOutput, public PadRender {
 
   // The pads with audio the last loadPads() left in the engine.
   int loadedPads() const { return loaded_; }
+  // Whether the engine has samples for `pad`, and whether the last loadPads() could not give it those of `path`.
+  bool holds(int pad, const std::string& path) const { return pad >= 0 && pad < kEnginePads && hasAudio_[pad] && padPath_[pad] == path; }
+  bool failed(int pad, const std::string& path) const { return pad >= 0 && pad < kEnginePads && !path.empty() && failedPath_[pad] == path; }
   // Control thread, while it plays: every clip that keeps its pitch gets samples made for `bpm`, on a worker thread.
   // Until they are in, it plays what it has at another speed. Does nothing for the clips that have them.
   void stretchFor(const session::Set& set, const std::string& setFolder, double bpm);
@@ -237,6 +240,8 @@ class EnginePads final : public PadOutput, public PadRender {
     std::atomic<bool> busy{false};
   };
   std::shared_ptr<Workshop> workshop_ = std::make_shared<Workshop>();   // shared with the worker, which may outlive this
+  std::string failedPath_[kEnginePads];       // the file loadPads() could not give the pad
+  std::string padPath_[kEnginePads];          // the clip's file the pad's samples came from
   bool hasAudio_[kEnginePads] = {};   // the pads loadPads() gave samples to (a clip that lost its file must lose its pad)
   int loaded_ = 0;
   std::atomic<bool> stopAll_{false};  // the UI asked for it: the audio thread's next block stops the engine's voices
@@ -335,8 +340,11 @@ class Perform final : private BlockSink {
 
   // ---- the grid's presses (UI thread) --------------------------------------------------------------------------
   // Presses a cell: a clip launches (and starts the transport if it was stopped), a stop cell stops the track. The
-  // return is the frame the change is due on, as an estimate, or -1 with `error` set.
-  int64_t press(int track, int scene, std::string* error = nullptr);
+  // return is the frame the change is due on, as an estimate, or -1 with `error` set. A clip whose file is missing or did
+  // not load is refused (deadClip), unless `coming`: its file is being made.
+  int64_t press(int track, int scene, std::string* error = nullptr, bool coming = false);
+  // Why a clip that has a file cannot be heard, or "" (also for a clip with no file: that is a pad not yet filled).
+  std::string deadClip(int clip) const;
   // The finger came up: a gate or a repeat stops at its next line.
   void release(int track, int clip = -1);   // `clip`: the one the finger was on
   // The track's stop button (or a stop cell's own press, which press() forwards here).

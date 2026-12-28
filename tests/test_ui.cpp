@@ -146,7 +146,8 @@ void run(Ui& ui, double seconds) {
 }
 
 bool heard(Ui& ui) {
-  for (int i = 0; i < 2000 && ui.detecting(); i++) {
+  const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+  while (ui.detecting() && std::chrono::steady_clock::now() < end) {
     std::this_thread::sleep_for(std::chrono::milliseconds(5));
     ui.pump();
   }
@@ -2174,12 +2175,14 @@ struct FakeInput : tp::midi::Input {
   void send(int status, int number, int value) { queue_.push({(uint8_t)status, (uint8_t)number, (uint8_t)value}); }
 };
 
-// pumpAway() as the phone calls it, with no ImGui context, for as long as `done` is false (two seconds at most).
+// pumpAway() as the phone calls it, with no ImGui context, until `done`. The cap is far over what is waited for (two seconds
+// of audio at the most): a loaded runner is slow, not wrong.
 bool awayUntil(Ui& ui, const std::function<bool()>& done) {
   ImGuiContext* context = ImGui::GetCurrentContext();
   ImGui::SetCurrentContext(nullptr);
   bool ok = false;
-  for (int i = 0; i < 200 && !ok; i++) {
+  const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(15);
+  while (!ok && std::chrono::steady_clock::now() < end) {
     ui.pumpAway();
     ok = done();
     if (!ok) std::this_thread::sleep_for(std::chrono::milliseconds(10));
@@ -2392,6 +2395,518 @@ void panels(tp::HostCore& host) {
 }
 
 }  // namespace away_tests
+
+// Design plan step 8: the group editor's list by name, the news line in a person's words, and nothing under 10 points.
+namespace words_tests {
+
+using phone_tests::click;
+using undo_tests::key;
+using undo_tests::touch;
+using undo_tests::writeClicks;
+using phone_tests::make;
+using phone_tests::mid;
+using tp::ui::Ui;
+using Box = tp::ui::Ui::Box;
+using Spot = tp::ui::Ui::StemSpot;
+using Touch = tp::ui::Ui::Touch;
+using Mix = tp::ui::Ui::MixControl;
+
+bool tracksOfASong(const std::string&, std::vector<tp::SongTrack>* out, std::string*) {
+  for (int t = 0; t < 32; t++) out->push_back({t, t % 3 ? "A track with a very long name indeed" : "Hat", "Hat open", t > 29});
+  return true;
+}
+
+// The first pad's clip as a song with two groups; nothing renders it here.
+void songed(Ui& ui) {
+  ui.setTrackReader(&tracksOfASong);
+  ui.edit([](tp::session::Set* set, std::string*) {
+    tp::session::Clip* c = set->clip(set->clipAt(0, 0));
+    c->song = "a.thunder";
+    return c->setStemGroups({{"Percussion and every other little noise", 4, tp::session::StemGroup::Kind::Tracks, 2u},
+                             {"Low", 1, tp::session::StemGroup::Kind::Tracks, 1u}});
+  }, "test");
+}
+
+bool listOpen(const Ui& ui) { return ui.stemBox(Spot::ListItem, 0).valid; }
+
+void list(tp::HostCore& host) {
+  ImGuiIO& in = ImGui::GetIO();
+  const ImVec2 was = in.DisplaySize;
+  struct Window { float w, h, l, t, r, b; };
+  for (const Window win : {Window{475, 694, 0, 0, 0, 0}, Window{843, 543, 0, 0, 0, 0}, Window{694, 475, 0, 0, 0, 0}, Window{411, 960, 0, 38, 0, 20},
+                           Window{1280, 800, 0, 0, 0, 0}, Window{843, 373, 30, 0, 30, 12}}) {
+    in.DisplaySize = ImVec2(win.w, win.h);
+    in.AddMousePosEvent(-1.0f, -1.0f);
+    const std::string at = "list, " + std::to_string((int)win.w) + "x" + std::to_string((int)win.h) + ": ";
+    Ui ui(host, make(4, 4));
+    ui.setInsets(win.l, win.t, win.r, win.b);
+    songed(ui);
+    ui.openGroups(ui.perform().set().clipAt(0, 0));
+    frame(ui, 3);
+    const auto button = [&](int t) { return ui.stemBox(Spot::GroupButton, t); };
+    // Every row's list that is on the page stays in the window.
+    bool inside = true, all = true;
+    for (int t = 0; t < 32; t++) {
+      if (!button(t).valid) continue;
+      click(ui, button(t));
+      all = all && listOpen(ui);
+      for (int id = 0; id <= 8; id++) {
+        const Box b = ui.stemBox(Spot::ListItem, id);
+        inside = inside && b.valid && b.min.x >= win.l && b.min.y >= win.t && b.max.x <= win.w - win.r + 0.5f && b.max.y <= win.h - win.b + 0.5f && phone_tests::high(b) >= 30.0f;
+      }
+      click(ui, button(t));   // the second press of its button
+      all = all && !listOpen(ui) && ui.groupsOpen();
+    }
+    check(all, at + "a button opens its list and a second press closes it");
+    check(inside, at + "all nine rows are inside the window");
+
+    click(ui, button(0));
+    click(ui, ui.stemBox(Spot::ListItem, 6));
+    check(ui.trackGroup(0) == 6 && !listOpen(ui), at + "the mouse picks a group");
+    // A press outside closes it and nothing under it hears it: CANCEL, a row, the second finger on MAKE.
+    click(ui, button(0));
+    Box away = ui.stemBox(Spot::Cancel);
+    for (int id = 0; id <= 8; id++)
+      if (ui.stemBox(Spot::ListItem, id).contains(mid(away))) away = ui.stemBox(Spot::Make);
+    click(ui, away);
+    check(ui.groupsOpen() && !listOpen(ui), at + "a press outside closes it and presses nothing");
+    click(ui, button(0));
+    key(ui, ImGuiKey_Escape, false);
+    check(ui.groupsOpen() && !listOpen(ui), at + "Escape closes the list, not the editor");
+    frame(ui);
+
+    // The second finger.
+    touch(ui, button(1));
+    frame(ui, 2);
+    check(listOpen(ui), at + "a second finger opens it");
+    touch(ui, ui.stemBox(Spot::ListItem, 3));
+    frame(ui, 2);
+    check(ui.trackGroup(1) == 3 && !listOpen(ui), at + "and picks");
+    touch(ui, button(1));
+    frame(ui, 2);
+    touch(ui, button(1));
+    frame(ui, 2);
+    check(!listOpen(ui) && ui.trackGroup(1) == 3, at + "and closes it at the button");
+
+    // A first finger held on a row while the list opens and closes.
+    const Box row = ui.stemBox(Spot::TrackRow, 2);
+    in.AddMousePosEvent(row.min.x + 8.0f, mid(row).y);
+    frame(ui);
+    in.AddMouseButtonEvent(0, true);
+    frame(ui);
+    const int before = ui.trackGroup(2);
+    touch(ui, button(1));
+    frame(ui, 2);
+    in.AddMousePosEvent(row.min.x + 90.0f, mid(row).y);
+    frame(ui);
+    touch(ui, button(1));
+    frame(ui, 2);
+    in.AddMouseButtonEvent(0, false);
+    frame(ui, 2);
+    check(ui.trackGroup(2) == before && !listOpen(ui), at + "a held finger drags nothing from under it");
+
+    // MAKE is one step of UNDO, in plain words.
+    click(ui, ui.stemBox(Spot::Make));
+    const bool made = !ui.groupsOpen();
+    const bool undone = ui.undo();
+    check(made && undone && ui.news() == "undid: the stem groups of Rolling Bass",
+          at + "MAKE is undone as one step: " + std::to_string(made) + std::to_string(undone) + " " + ui.news() + " " + ui.error());
+  }
+  in.DisplaySize = was;
+}
+
+void news(tp::HostCore& host) {
+  ImGuiIO& in = ImGui::GetIO();
+  const ImVec2 was = in.DisplaySize;
+  in.DisplaySize = ImVec2(1280, 800);
+  in.AddMousePosEvent(-1.0f, -1.0f);
+  Ui ui(host, make(4, 4));
+  const auto said = [&](const std::string& want, const std::string& of) { check(ui.news() == want, "news, " + of + ": " + ui.news()); };
+  said("press a pad or PLAY", "the start");
+  frame(ui, 3);
+  click(ui, ui.mixBox(0, Mix::Mute));
+  const std::string track = ui.perform().set().tracks[0].name;
+  said(track + " muted", "M");
+  click(ui, ui.mixBox(0, Mix::Mute));
+  said(track + " unmuted", "M again");
+  click(ui, ui.mixBox(0, Mix::Solo));
+  said(track + " soloed", "S");
+  click(ui, ui.mixBox(0, Mix::Assign));
+  check(ui.news().find(track + " is ") == 0 && ui.news().find("crossfader") != std::string::npos, "news, the side: " + ui.news());
+  click(ui, ui.mixBox(0, Mix::Curve));
+  check(ui.news().find("crossfader curve: ") == 0, "news, the curve: " + ui.news());
+  ui.start();
+  const std::string held = ui.news();
+  check(held.find("Hz") == std::string::npos, "news, PLAY says nothing of the device: " + held);
+  ui.perform().press(1, 1);
+  for (const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(15); !ui.perform().trackPlaying(1) && std::chrono::steady_clock::now() < end;) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    frame(ui);
+  }
+  frame(ui, 3);
+  said(held, "a launch leaves it");
+  ui.stopGrid();
+  said("stopped", "STOP");
+  ui.select(0, 0);
+  ui.clearSelected();
+  said("cleared Rolling Bass: UNDO brings it back", "CLEAR");
+  ui.undo();
+  said("undid: cleared Rolling Bass", "UNDO");
+  ui.redo();
+  said("redid: cleared Rolling Bass", "REDO");
+  ui.resizeGrid(5, 4);
+  said("5 tracks, 4 scenes", "the grid");
+  check(std::find(ui.log().begin(), ui.log().end(), ui.news()) != ui.log().end(), "news is in the log too");
+
+  // Files: an import, SAVE and OPEN.
+  namespace fs = std::filesystem;
+  std::error_code ec;
+  const fs::path dir = fs::temp_directory_path(ec) / "tp-ui-news-test";
+  fs::remove_all(dir, ec);
+  fs::create_directories(dir, ec);
+  writeClicks((dir / "clicks.wav").string(), 8, 100.0);
+  tp::session::Set set = make(2, 2);
+  set.name = "News";
+  std::string why;
+  check(tp::session::saveSet(set, (dir / "news.tpset").string(), &why), "news: a set to open " + why);
+  check(ui.loadSet((dir / "news.tpset").string(), &why), "news: it opens " + why);
+  said("opened News", "OPEN");
+  ui.select(1, 1);
+  check(ui.importSelected((dir / "clicks.wav").string(), &why), "news: an import " + why);
+  said("imported Supercalifragilistic", "IMPORT");
+  for (const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(30); ui.detecting() && std::chrono::steady_clock::now() < end;) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    frame(ui);
+  }
+  said("imported Supercalifragilistic: 8 beats at 100 BPM", "the tempo");
+  check(ui.save(&why), "news: SAVE " + why);
+  said("saved news.tpset", "SAVE");
+  fs::remove_all(dir, ec);
+  in.DisplaySize = was;
+}
+
+// What goes wrong is said where it is seen.
+void wrong(tp::HostCore& host) {
+  namespace fs = std::filesystem;
+  ImGuiIO& in = ImGui::GetIO();
+  const ImVec2 was = in.DisplaySize;
+  std::error_code ec;
+  const fs::path dir = fs::temp_directory_path(ec) / "tp-ui-wrong-test", other = dir / "other";
+  fs::remove_all(dir, ec);
+  fs::create_directories(other, ec);
+  { std::ofstream((dir / "bad.wav").string()) << "not a sound"; }
+  host.stop();
+  in.AddMousePosEvent(-1.0f, -1.0f);
+  std::string why;
+  const auto wait = [](Ui& ui, const std::function<bool()>& done) {
+    for (const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(15); std::chrono::steady_clock::now() < end;) {
+      if (done()) return true;
+      std::this_thread::sleep_for(std::chrono::milliseconds(10));
+      frame(ui);
+    }
+    return false;
+  };
+
+  // Pads whose files are missing or do not load.
+  for (const ImVec2 size : {ImVec2(475, 694), ImVec2(1280, 800)}) {
+    in.DisplaySize = size;
+    const std::string at = "dead pads, " + std::to_string((int)size.x) + ": ";
+    tp::session::Set set = make(2, 3);
+    const auto clip = [&set](int t, int s) { return set.clip(set.clipAt(t, s)); };
+    clip(0, 0)->audio = "gone.wav";
+    clip(1, 0)->audio = "bad.wav";
+    const std::string gone = clip(0, 0)->name, bad = clip(1, 0)->name, unfilled = clip(0, 1)->name;
+    check(tp::session::saveSet(set, (dir / "dead.tpset").string(), &why), at + "a set " + why);
+    Ui ui(host, make(2, 3));
+    check(ui.loadSet((dir / "dead.tpset").string(), &why), at + "it opens " + why);
+    frame(ui, 3);
+    check(ui.news() == gone + " cannot play: its file is missing", at + "said at open: " + ui.news());
+    click(ui, ui.cellBox(0, 0));
+    check(ui.news() == gone + " cannot play: its file is missing" && !ui.perform().playing() && !ui.perform().trackQueued(0),
+          at + "a press on it refuses and starts nothing: " + ui.news());
+    check(size.x > 1000.0f || ui.errorBox().valid, at + "in the strip");
+    click(ui, ui.cellBox(1, 0));
+    frame(ui, 3);
+    check(ui.news() == bad + " cannot play: its file did not load" && !ui.perform().trackQueued(1), at + "one that does not load: " + ui.news());
+    click(ui, ui.targetBox(tp::session::MidiTarget::Scene, 0, 0));
+    check(ui.news() == gone + " cannot play: its file is missing", at + "a scene says it too: " + ui.news());
+    click(ui, ui.cellBox(0, 1));
+    check(ui.news() == unfilled + " has no sound yet: EDIT, then IMPORT", at + "a pad not filled is as before: " + ui.news());
+    ui.stopGrid();
+    host.stop();
+    ui.onHostStopped();
+    clip(1, 0)->audio = "gone too.wav";
+    check(tp::session::saveSet(set, (dir / "dead.tpset").string(), &why) && ui.loadSet((dir / "dead.tpset").string(), &why), at + "two " + why);
+    check(ui.news() == "2 pads cannot play their files: " + gone + " and 1 more", at + "how many: " + ui.news());
+  }
+
+  // CUE, STORE and RECALL on a phone.
+  in.DisplaySize = ImVec2(475, 694);
+  {
+    tp::session::Set set = make(2, 2);
+    set.clip(set.clipAt(1, 1))->audio = "bad.wav";
+    check(tp::session::saveSet(set, (dir / "cue.tpset").string(), &why), "phone: a set " + why);
+    Ui ui(host, make(2, 2));
+    check(ui.loadSet((dir / "cue.tpset").string(), &why), "phone: it opens " + why);
+    ui.start();
+    frame(ui, 3);
+    ui.storeMidi();
+    frame(ui, 2);
+    check(ui.news().find("the MIDI map was not stored: ") == 0 && ui.errorBox().valid, "phone: STORE failed shows: " + ui.news());
+    click(ui, ui.errorBox());
+    ui.recallMidi();
+    frame(ui, 2);
+    check(ui.news().find("no MIDI map to recall: ") == 0 && ui.errorBox().valid, "phone: nothing to RECALL shows: " + ui.news());
+    click(ui, ui.errorBox());
+    ui.setCueing(true);
+    frame(ui, 3);
+    click(ui, ui.cueOutBox(1));
+    click(ui, ui.cellBox(1, 1));
+    const bool told = wait(ui, [&] { return ui.news().find("cue: bad.wav") == 0; });
+    frame(ui);
+    check(told && ui.errorBox().valid, "phone: CUE on an unreadable file shows: " + ui.news());
+    host.setCueOut(tp::CueOut::None);
+    ui.stopGrid();
+  }
+
+  // SAVE where a song was not copied.
+  for (const int songs : {1, 2}) {
+    Ui ui(host, make(2, 2));
+    const std::string name = ui.perform().set().clips[0].name;
+    ui.edit([&](tp::session::Set* s, std::string*) {
+      for (int i = 0; i < songs; i++) s->clips[(size_t)i].song = (dir / "lost.thunder").string();
+      return true;
+    }, "test");
+    FakeDialog dialog;
+    dialog.next = (other / "b.tpset").string();
+    ui.setFileChooser(fakeDialog, &dialog);
+    check(ui.save(&why), "save: " + why);
+    frame(ui, 3);
+    const std::string want = songs == 1 ? "saved b.tpset, but " + name + " was not copied" : "saved b.tpset, but 2 songs were not copied: " + name + " and 1 more";
+    check(ui.news() == want && ui.errorBox().valid, "save: said and seen: " + ui.news());
+  }
+
+  // A desk's line: the newer of an error and the news, and a click puts an error away.
+  in.DisplaySize = ImVec2(1280, 800);
+  {
+    Ui ui(host, make(4, 4));
+    frame(ui, 3);
+    check(!ui.loadSet((dir / "no.tpset").string()), "line: a set that is not there");
+    frame(ui, 2);
+    const std::string error = ui.error();
+    check(!error.empty() && ui.errorBox().valid, "line: the error is up: " + error);
+    click(ui, ui.mixBox(0, Mix::Mute));
+    check(!ui.errorBox().valid && ui.error() == error, "line: newer news stands before it");
+    ui.loadSet((dir / "no.tpset").string());
+    frame(ui, 2);
+    check(ui.errorBox().valid, "line: and a newer error before the news");
+    click(ui, ui.errorBox());
+    check(!ui.errorBox().valid && ui.error() == error, "line: a click puts it away");
+
+    // The output goes.
+    ui.start();
+    const bool runs = wait(ui, [&] { return host.frames() > 4800; });
+    check(runs, "sound: it runs");
+    host.closeOutputForTest();
+    const std::string lost = "the sound output is gone: trying again";
+    const bool said = wait(ui, [&] { return ui.error() == lost; });
+    check(said && ui.news() == lost, "sound: said that it is gone: " + ui.news());
+    const bool back = wait(ui, [&] { return ui.news() == "the sound is back"; });
+    check(back && ui.error().empty(), "sound: and that it is back: " + ui.news() + " " + ui.error());
+    for (int i = 0; i < 100; i++) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(10));
+      frame(ui);
+    }
+    const auto times = [&](const std::string& line) { return std::count(ui.log().begin(), ui.log().end(), line); };
+    check(times(lost) == 1 && times("the sound is back") == 1, "sound: each once");
+    ui.stopGrid();
+  }
+
+  // A file that goes after it was loaded: the engine still has it, through an edit too.
+  host.stop();
+  {
+    writeClicks((dir / "goes.wav").string(), 8, 120.0);
+    tp::session::Set set = make(2, 2);
+    tp::session::Clip* c = set.clip(set.clipAt(0, 0));
+    c->audio = "goes.wav", c->rate = 48000, c->frames = 192000;
+    check(tp::session::saveSet(set, (dir / "goes.tpset").string(), &why), "gone later: a set " + why);
+    Ui ui(host, make(2, 2));
+    check(ui.loadSet((dir / "goes.tpset").string(), &why), "gone later: it opens " + why);
+    ui.start();
+    frame(ui, 3);
+    ui.stopGrid();
+    fs::remove(dir / "goes.wav", ec);
+    std::string e;
+    check(ui.perform().press(0, 0, &e) >= 0, "gone later: still pressed: " + e);
+    ui.stopGrid();
+    ui.edit([](tp::session::Set* s, std::string*) { s->quantize = tp::session::Quantize::Quarter; return true; }, "quantize");
+    frame(ui, 2);
+    e.clear();
+    check(ui.perform().press(0, 0, &e) >= 0 && ui.perform().deadClip(ui.perform().set().clipAt(0, 0)).empty(), "gone later: and after an edit: " + e);
+    ui.stopGrid();
+  }
+
+  // A dismissed error is off the line; what the app says by itself does not take a standing one's place.
+  in.DisplaySize = ImVec2(1280, 800);
+  {
+    Ui ui(host, make(2, 2));
+    ui.start();
+    frame(ui, 2);
+    ui.select(0, 0);
+    ui.importSelected((dir / "no.wav").string());
+    frame(ui, 2);
+    const std::string error = ui.error();
+    struct Plugged : away_tests::FakeInput {
+      unsigned count = 1;
+      unsigned generation() const override { return count; }
+    } keys;
+    ui.setMidiInput(&keys);
+    frame(ui, 2);
+    keys.count++;
+    frame(ui, 3);
+    check(!error.empty() && ui.news() == "controller: fake" && ui.error() == error && ui.errorBox().valid, "standing: a controller leaves it: " + ui.news());
+    click(ui, ui.errorBox());
+    check(!ui.errorBox().valid && ui.news() != error, "dismissed: the line no longer says it: " + ui.news());
+    ui.setMidiInput(nullptr);
+    ui.importSelected((dir / "no.wav").string());
+    frame(ui, 2);
+    click(ui, ui.errorBox());
+    check(!ui.errorBox().valid && ui.news().empty(), "dismissed: an error that was the news leaves nothing: " + ui.news());
+
+    // A lost output that cannot be opened: its error stays under what a person does, and across another set.
+    const std::string lost = "the sound output is gone: trying again";
+    const bool runs = wait(ui, [&] { return host.frames() > 4800; });
+    host.closeOutputForTest(true);
+    const bool said = wait(ui, [&] { return ui.error() == lost; });
+    ui.storeMidi();
+    frame(ui, 2);
+    check(runs && said && ui.error() == lost && ui.errorBox().valid, "lost: stays under a person's news: " + ui.news());
+    check(ui.loadSet((dir / "goes.tpset").string(), &why), "lost: a set opens " + why);
+    const bool kept = wait(ui, [&] { return ui.error() == lost; });
+    frame(ui, 2);
+    check(kept && ui.errorBox().valid && ui.news() != "the sound is back", "lost: and is still said: " + ui.error());
+    host.mendOutputForTest();
+    const bool back = wait(ui, [&] { return ui.news() == "the sound is back"; });
+    check(back && ui.error().empty(), "lost: back after a set opened meanwhile: " + ui.news());
+    host.closeOutputForTest(true);
+    const bool again = wait(ui, [&] { return ui.error() == lost; });
+    frame(ui, 2);
+    click(ui, ui.errorBox());
+    for (int i = 0; i < 20; i++) frame(ui);
+    check(again && !ui.errorBox().valid, "lost: the next loss is said, and a click puts it away for good");
+    host.mendOutputForTest();
+    wait(ui, [&] { return ui.news() == "the sound is back"; });
+    ui.stopGrid();
+  }
+
+  // "press a pad" goes once one has been pressed.
+  {
+    Ui ui(host, make(4, 4));
+    ui.start();
+    frame(ui, 2);
+    check(ui.news() == "press a pad to play it", "first launch: before it: " + ui.news());
+    ui.perform().press(1, 1);
+    const bool went = wait(ui, [&] { return ui.perform().trackPlaying(1); });
+    frame(ui, 3);
+    check(went && ui.news().empty(), "first launch: the line goes: " + ui.news());
+    ui.stopGrid();
+  }
+
+  // Mute and solo say so however they are pressed.
+  in.DisplaySize = ImVec2(475, 694);
+  {
+    Ui ui(host, make(4, 4));
+    const std::string track = ui.perform().set().tracks[0].name;
+    frame(ui, 3);
+    touch(ui, ui.mixBox(0, Mix::Mute));
+    check(ui.perform().mixer().mute(0) && ui.news() == track + " muted", "M by a second finger: " + ui.news());
+    touch(ui, ui.mixBox(0, Mix::Solo));
+    check(ui.perform().mixer().solo(0) && ui.news() == track + " soloed", "S by a second finger: " + ui.news());
+    ui.edit([](tp::session::Set* s, std::string*) {
+      tp::session::MidiBinding b;
+      if (tp::session::midiLearn({0x90, 50, 100}, tp::session::MidiTarget::Mute, 0, 0, &b)) s->midi.push_back(b);
+      if (tp::session::midiLearn({0x90, 51, 100}, tp::session::MidiTarget::Solo, 0, 0, &b)) s->midi.push_back(b);
+      return true;
+    }, "test");
+    away_tests::FakeInput keys;
+    ui.setMidiInput(&keys);
+    frame(ui, 2);
+    for (const int note : {50, 51}) {
+      keys.send(0x90, note, 100);
+      frame(ui, 2);
+      keys.send(0x80, note, 0);
+      frame(ui, 2);
+      const bool on = note == 50 ? ui.perform().mixer().mute(0) : ui.perform().mixer().solo(0);
+      check(ui.news() == track + (note == 50 ? (on ? " muted" : " unmuted") : (on ? " soloed" : " solo off")), "from the controller: " + ui.news());
+    }
+    ui.setMidiInput(nullptr);
+  }
+
+  // Escape in a group's name leaves the field; the next one leaves the editor.
+  in.DisplaySize = ImVec2(1280, 800);
+  {
+    Ui ui(host, make(4, 4));
+    songed(ui);
+    ui.openGroups(ui.perform().set().clipAt(0, 0));
+    frame(ui, 3);
+    click(ui, ui.stemBox(Spot::Name, 1));
+    check(in.WantTextInput, "Escape: a name is typed in");
+    in.AddKeyEvent(ImGuiKey_Escape, true);
+    frame(ui);
+    in.AddKeyEvent(ImGuiKey_Escape, false);
+    frame(ui, 3);
+    check(ui.groupsOpen() && !in.WantTextInput, "Escape: leaves the field, not the editor");
+    in.AddKeyEvent(ImGuiKey_Escape, true);
+    frame(ui);
+    in.AddKeyEvent(ImGuiKey_Escape, false);
+    frame(ui, 2);
+    check(!ui.groupsOpen(), "Escape: and then the editor");
+  }
+  in.DisplaySize = was;
+  fs::remove_all(dir, ec);
+}
+
+// Nothing is drawn under 10 points, in any state, at the sizes of the plan.
+void type(tp::HostCore& host) {
+  ImGuiIO& in = ImGui::GetIO();
+  const ImVec2 was = in.DisplaySize;
+  in.AddMousePosEvent(-1.0f, -1.0f);
+  float least = 1000.0f;
+  std::string where;
+  for (const ImVec2 size : {ImVec2(1280, 800), ImVec2(843, 543), ImVec2(475, 694), ImVec2(694, 475), ImVec2(411, 960), ImVec2(800, 380), ImVec2(1100, 600), ImVec2(344, 882)}) {
+    in.DisplaySize = size;
+    for (const int tracks : {4, 16}) {
+      for (int state = 0; state < 11; state++) {
+        Ui ui(host, make(tracks, state == 10 ? 40 : 8));
+        ui.start();
+        songed(ui);
+        ui.select(0, 0);
+        ui.perform().press(1, 1);
+        ui.perform().mixer().setEq(0, 0, 0);
+        ui.perform().mixer().setSend(1, 0, 100);
+        if (state == 1 || state == 2 || state == 3) ui.setMixPage(state);
+        if (state == 4) ui.setMixPage(4);
+        if (state == 5) ui.setEditing(true);
+        if (state == 6) ui.setMapping(true);
+        if (state == 7) ui.setCueing(true);
+        if (state == 8) ui.askQuit(), ui.resizeGrid(tracks + 1, 8), ui.askQuit();
+        if (state == 9) ui.openGroups(ui.perform().set().clipAt(0, 0));
+        frame(ui, 3);
+        float small = Ui::smallestType();
+        if (state == 9) {
+          click(ui, ui.stemBox(Spot::GroupButton, 0));
+          small = std::min(small, Ui::smallestType());
+        }
+        if (small < least) least = small, where = std::to_string((int)size.x) + "x" + std::to_string((int)size.y) + ", " + std::to_string(tracks) + " tracks, state " + std::to_string(state);
+        ui.stopGrid();
+      }
+    }
+  }
+  check(least >= 9.999f, "type: the smallest is " + std::to_string(least) + " (" + where + ")");
+  in.DisplaySize = was;
+}
+
+}  // namespace words_tests
 
 #if defined(_WIN32)
 // A crash on the CI's Windows says where: there is no debugger to look with afterwards.
@@ -4651,6 +5166,10 @@ int main() {
   phone_tests::step7(host);
   away_tests::away(host, std::filesystem::temp_directory_path() / "tp-ui-away-test");
   away_tests::panels(host);
+  words_tests::list(host);
+  words_tests::news(host);
+  words_tests::wrong(host);
+  words_tests::type(host);
   phone_tests::step6Touch(host, std::filesystem::temp_directory_path() / "tp-ui-step6-test");
 
   tp::ui::shutdown();

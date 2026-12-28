@@ -23,6 +23,13 @@ shot ask-quit --grid 8 8 --playing --seconds 3 --ask-quit
 shot ask-phone --grid 8 8 --playing --seconds 3 --ask-open --one-set
 shot ask-phone-saved --grid 8 8 --playing --seconds 3 --ask-open --one-set --saved
 shot stems --grid 8 8 --stems x.thunder
+shot groups --grid 8 8 --stems x.thunder --groups
+shot groups-list --grid 8 8 --stems x.thunder --groups --list
+shot stems16 --grid 16 16 --stems x.thunder
+shot play16 --grid 16 16 --playing --seconds 3 --queue --long
+shot midi16 --grid 16 16 --midi --playing --seconds 3 --queue
+shot edit16 --grid 16 16 --import $W --seconds 1.5
+shot eq16 --grid 16 16 --playing --seconds 3 --eq --marks
 # A phone on its side, and sizes between: phone layout up to 1060 of content.
 for z in "694 475" "800 380" "600 900" "1000 600" "1060 700"; do set -- $z
   for s in "play --grid 8 8 --playing --seconds 3" "edit-on --grid 8 8 --edit-on" "eq --grid 8 8 --eq" "stems --grid 8 8 --stems x.thunder"; do

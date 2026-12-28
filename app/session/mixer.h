@@ -241,7 +241,7 @@ class MixerState {
     return snapped < 0.0 ? 0 : snapped > 255.0 ? 255 : (int)snapped;
   }
   static int toMilli(double position) {
-    const double t = std::min(1.0, std::max(0.0, std::isfinite(position) ? position : 0.0));
+    const double t = within(std::isfinite(position) ? position : 0.0, 0.0, 1.0);
     return (int)std::lround(t * (double)kFaderSteps);
   }
 
