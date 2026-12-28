@@ -396,7 +396,6 @@ constexpr float kHot = 0.7f;
 // A track's level along the bottom of its fader (decision 73), and what was drawn of it.
 struct Level {
   float level, hold;
-  bool dim;
   Ui::LevelBar* drawn;
 };
 
@@ -404,8 +403,7 @@ void drawLevel(ImDrawList* dl, const Level& v, const ImVec2& a, const ImVec2& b)
   const float level = meterPlace(std::min(1.0f, v.level)), hold = meterPlace(std::min(1.0f, v.hold));
   if (hold <= 0.0f) return;   // nothing when nothing sounds
   const float left = a.x + S(1), w = b.x - S(1) - left, bottom = b.y - S(1), top = bottom - S(3), hot = meterPlace(kHot);
-  const ImU32 ink = fade(v.dim ? IM_COL32(0x14, 0x14, 0x14, 0x48) : kInk);
-  const ImU32 pink = fade(v.dim ? IM_COL32(0xFF, 0x2D, 0x8A, 0x60) : kPink);
+  const ImU32 ink = fade(kInk), pink = fade(kPink);
   if (level > 0.0f) dl->AddRectFilled(ImVec2(left, top), ImVec2(left + w * std::min(hot, level), bottom), ink);
   if (level > hot) dl->AddRectFilled(ImVec2(left + w * hot, top), ImVec2(left + w * level, bottom), pink);
   const float tick = left + std::min(w - S(1), w * hold);
@@ -414,7 +412,6 @@ void drawLevel(ImDrawList* dl, const Level& v, const ImVec2& a, const ImVec2& b)
   v.drawn->bar.min = ImVec2(left, top);
   v.drawn->bar.max = ImVec2(std::max(left + w * level, tick + S(1)), bottom);
   v.drawn->pink = level > hot;
-  v.drawn->dim = v.dim;
 }
 
 // The last widget as a fader: a trough, filled from `from` to where it is, and a cap of ink. Its name and value are in it.
@@ -656,6 +653,7 @@ bool Ui::loadSet(const std::string& path, std::string* error) {
     return false;
   }
   resetHistory();
+  endSpeed("speed test stopped: another set opened");
   ask_ = Ask::None;
   mapper_ = session::MidiMapper();   // what the old set's faders were is nothing to this one
   forgetStems();
@@ -2035,6 +2033,7 @@ void Ui::onHostStopped() {
   hold_ = 0.0f;
   std::fill(std::begin(trackLevel_), std::end(trackLevel_), 0.0f);
   std::fill(std::begin(trackHold_), std::end(trackHold_), 0.0f);
+  endSpeed("speed test stopped: the audio stopped");
   letGoMidi();
   perform_.hostStopped();
 }
@@ -2057,6 +2056,7 @@ void Ui::saveAway() {
 }
 
 bool Ui::leave() {
+  endSpeed("speed test stopped: the app was left");
   saveAway();
   if (away_) return true;
   if (audible()) {
@@ -2314,6 +2314,7 @@ void Ui::pump() {
   perform_.collect();
   const double now = nowSeconds();
   watchOutput(now);
+  tickSpeed(now);
   const double gap = now - lastMeter_;
   const double dt = std::min(0.25, std::max(0.0, gap));
   lastMeter_ = now;
@@ -2352,7 +2353,76 @@ void Ui::pump() {
   }
 }
 
-// Each track's level (decision 73): as OUT's, fast up, a slow decay and a slower tick. A track that posts nothing (its
+// ---- the speed test: the levels on against off, on the phone itself ---------------------------------------------------
+
+namespace {
+// On and off in turn, mirrored, so that a phone that warms up or clocks down counts against both alike.
+constexpr bool kSpeedOn[8] = {true, false, false, true, true, false, false, true};
+}  // namespace
+
+bool Ui::clipsOn(bool queuedToo) const {
+  if (!host_.running() || !perform_.playing()) return false;
+  for (int t = 0; t < perform_.set().trackCount(); t++)
+    if (perform_.playingClip(t) >= 0 || (queuedToo && perform_.queuedClip(t) >= 0)) return true;
+  return false;
+}
+
+void Ui::toggleSpeedTest() {
+  if (speedTesting()) return endSpeed("speed test stopped");
+  if (!clipsOn(false)) return refuse("speed test: start some clips first");
+  if (!perform_.enginePads() || !perform_.enginePads()->trackLevels()) return refuse("speed test: there are no levels to switch");
+  speed_.window = 0;
+  speed_.measuring = false;
+  speed_.from = speed_.heardAt = nowSeconds();
+  speed_.sum[0] = speed_.sum[1] = HostCore::Load();
+  perform_.watchLevels(kSpeedOn[0]);
+}
+
+void Ui::endSpeed(const char* why) {
+  if (!speedTesting()) return;
+  speed_.window = -1;
+  perform_.watchLevels(true);
+  if (why) say(why);
+}
+
+void Ui::tickSpeed(double now) {
+  if (!speedTesting()) return;
+  if (!host_.running() || away_ || soundLost_) return endSpeed("speed test stopped: the audio stopped");
+  if (clipsOn(true)) speed_.heardAt = now;
+  else if (now - speed_.heardAt > 1.0) return endSpeed("speed test stopped: the music stopped");
+  const double t = now - speed_.from;
+  if (!speed_.measuring) {   // the switch is not in yet, and what it left behind
+    if (t >= speed_.skip) host_.takeLoad(), speed_.measuring = true;
+    return;
+  }
+  if (t < speed_.seconds) return;
+  const HostCore::Load w = host_.takeLoad();
+  if (w.frames <= 0) return endSpeed("speed test stopped: the audio stopped");
+  HostCore::Load& sum = speed_.sum[kSpeedOn[speed_.window] ? 1 : 0];
+  sum.ns += w.ns;
+  sum.frames += w.frames;
+  sum.late += w.late;
+  sum.worst = std::max(sum.worst, w.worst);
+  if (++speed_.window < 8) {
+    perform_.watchLevels(kSpeedOn[speed_.window]);
+    speed_.from = now;
+    speed_.measuring = false;
+    return;
+  }
+  const double rate = (double)std::max(1, host_.sampleRate());
+  const auto share = [rate](const HostCore::Load& l) { return 100.0 * (double)l.ns * rate / ((double)l.frames * 1e9); };
+  const HostCore::Load &off = speed_.sum[0], &on = speed_.sum[1];
+  char b[96];
+  std::snprintf(b, sizeof b, "speed: levels on %.1f%%, off %.1f%% of a block", share(on), share(off));
+  speed_.line[0] = b;
+  std::snprintf(b, sizeof b, "worst block on %.0f%%, off %.0f%%, late %lld / %lld", 100.0 * on.worst, 100.0 * off.worst, (long long)on.late, (long long)off.late);
+  speed_.line[1] = b;
+  endSpeed(nullptr);
+  note(speed_.line[0]);
+  say("speed test done: see SET");
+}
+
+// Each track's level (decision 73), kept as it left the effects (the gain is applied where it is drawn): as OUT's, fast up, a slow decay and a slower tick. A track that posts nothing (its
 // effects asleep, the audio stopped) falls to nothing by itself.
 void Ui::meterTracks(double gap, float dt) {
   // After a pause the engine's ring held only the oldest records; out of sight nothing is drawn. Both are taken and
@@ -2363,7 +2433,6 @@ void Ui::meterTracks(double gap, float dt) {
   for (int t = 0; t < session::kMaxTracks; t++) {
     float peak = perform_.takeTrackPeak(t);
     if (drop) peak = 0.0f;
-    if constexpr (perform::kTrackLevelPostFader) peak *= (float)perform_.mixer().trackGain(t);
     float& level = trackLevel_[t];
     float& hold = trackHold_[t];
     level = std::max(peak, level * decay);
@@ -2423,7 +2492,7 @@ void Ui::frame() {
   stripShown_ = false;
   barCells_.clear();
   padMarks_.clear();
-  editBox_ = outBox_ = masterBox_ = setBox_ = Box();
+  editBox_ = outBox_ = masterBox_ = setBox_ = speedBox_ = Box();
   for (LevelBar& b : levelBars_) b = LevelBar();
   stopAllBox_ = trackPageBox_ = scenePageBox_ = headsBox_ = Box();
   viewBox_[0] = viewBox_[1] = Box();
@@ -3837,8 +3906,10 @@ void Ui::gridAndMixer(const ImVec2& origin, float width, const Bands& bands) {
     const double gain = session::MixerState::faderGain(mix.volume(t));
     if (gain > 0.0005) std::snprintf(number, sizeof number, mix.volume(t) == session::MixerState::kUnityVolume ? "0 dB" : roomy ? "%+.1f dB" : "%+.1f", 20.0 * std::log10(gain));
     else std::snprintf(number, sizeof number, "OFF");
-    // Dimmed when the track is not heard: muted, soloed out, its fader down or crossfaded away.
-    const Level level{trackLevel_[t], trackHold_[t], mix.trackGain(t) < 0.0005, &levelBars_[t]};
+    // After the fader, by the gain as it is now and not as it was when the peak came: a fader pulled down, a mute or the
+    // crossfader takes the level and its tick along at once. A track that is not heard has a gain of 0 and shows nothing.
+    const float after = (float)mix.trackGain(t);
+    const Level level{trackLevel_[t] * after, trackHold_[t] * after, &levelBars_[t]};
     drawFader(dl, (float)mix.volume(t) / 255.0f, 0.0f, "VOL", number, named && !phone_, phone_ ? S(8) : 0.0f, &level);
   };
   // Mute is on ink when it is on (pink is for playing and queued); solo is the green bus block decision 27 kept for the
@@ -4827,6 +4898,16 @@ void Ui::setPanel(const ImVec2& at, float width, float h, float bottom) {
   // The engine's test tone: it proves the audio path with no clip and no grid.
   if (cellButton("##tone", "TEST TONE", tonePlaying_ ? "ON" : "OFF", next(), size, tonePlaying_, kPink, kInk)) toggleTone();
   if (width <= S(1060)) masterCell(next(), size);   // a phone's bar has no room for it
+  if (gDisplay.platform == "android" || speed_.offered) {   // levels on against off, on the phone itself (decision 73)
+    char how[24] = "START";
+    if (speedTesting()) {
+      const double in = std::min(speed_.seconds, std::max(0.0, nowSeconds() - speed_.from));
+      std::snprintf(how, sizeof how, "%d%% STOP", std::min(99, (int)(100.0 * ((double)speed_.window * speed_.seconds + in) / (8.0 * speed_.seconds))));
+    }
+    if (cellButton("##speed", "SPEED TEST", how, next(), size, speedTesting())) toggleSpeedTest();
+    speedBox_ = rectOf(ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
+    tip("what the audio costs with the track levels on and off: about 20 seconds");
+  }
 
   ImDrawList* dl = ImGui::GetWindowDrawList();
   const float line = tiny() * 1.05f, step = line + S(oneDesk_ ? 1 : 3);
@@ -4841,6 +4922,9 @@ void Ui::setPanel(const ImVec2& at, float width, float h, float bottom) {
   char about[160];
   std::snprintf(about, sizeof about, "%d tracks x %d scenes  ·  engine %s", set.trackCount(), set.sceneCount(), host_.options().enginePin.c_str());
   const std::string file = setPath_.empty() ? std::string("not saved yet") : setPath_;
+  // The last speed test's result comes first, so that a short panel does not cut it off.
+  for (int i = 0; i < 2; i++)
+    if (!speed_.line[i].empty()) say(speed_.line[i], kInk);
   if (oneDesk_) {   // one line for both: the two under it are the log's
     say(file + "  ·  " + about, kInk);
     const std::string news = errorShown() ? error_ : news_;

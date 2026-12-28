@@ -133,7 +133,11 @@ A fader-following level needs neither: the UI can multiply the pre-fader peak by
 - **For Matt to decide:** pre-fader (recommended) or following the fader. Nothing here changes Thunder Plus, so nothing needs
   his OK for the engine. The new call in 3.4, or fixing the `mix.h:175` comment, would be an engine change to ask about.
 
-## 3.8 Verified (28 Dec 2026, a draft of 3.2; decision 73)
+## 3.8 Built and verified (28 Dec 2026, 3.2; decision 73)
+
+**Matt chose the fader-following level** (the last line of 3.4), against 3.2's recommendation: the engine's peak is as in
+3.2 and the window multiplies it by `MixerState::trackGain` where it draws. The watch can be switched while it plays, for
+SET's SPEED TEST.
 
 Built and run on a Linux build machine (2 cores), engine `6e4c0ec`, offline and on the null device. Not on a phone.
 

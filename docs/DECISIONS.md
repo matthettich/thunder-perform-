@@ -1354,23 +1354,31 @@ the CUE button was a little cut off on the cover.
   and stem names are 12 where they fit whole. Every word is drawn by one function, and `Ui::smallestType()` gives the
   smallest of the last frame; the tests hold it at 10 or more.
 
-## 73. DRAFT, waiting for Matt: a level per track, in the VOL trough (design plan step 9)
+## 73. A level per track, in the VOL trough, after the fader (design plan step 9)
 
-Built as `ENGINE-PROPOSALS.md` part 3 proposes, with no change in Thunder Plus. Not merged: Matt has not yet said
-**before or after the fader**. `kTrackLevelPostFader` (`app/perform/perform.h`) is the one switch.
+Built as `ENGINE-PROPOSALS.md` part 3 proposes, with no change in Thunder Plus. **Matt's answer, 28 Dec 2026: after the
+fader.** (The proposal had recommended before it.)
 
 - **What is read:** the peak out of the eighth effect slot of each track (`FXLVL`, `thunder_live_meters_set`): after EQ,
-  filter, delay and reverb, before fader, mute, crossfader, pan and MASTER. So a track that is down is seen playing.
-  `false` (the draft's default) draws that; `true` multiplies it by `MixerState::trackGain`, and a track that is not heard
-  then has nothing.
-- **Threads:** the subscription is sent in `EnginePads::open()`, before the audio thread is the command ring's producer.
-  The UI thread empties the engine's event ring in `collect()`, also with no window. Nothing new runs in the app's audio
-  code; the engine takes the peaks.
+  filter, delay and reverb, before the fader.
+- **What is drawn:** that peak times `MixerState::trackGain` (volume, mute, solo, crossfader; pan and MASTER aside). A track
+  that is not heard shows nothing. The window keeps the peak and its tick as they left the effects and applies the gain as
+  it is **when it draws**, so a fader pulled down takes both with it at once; multiplied as the peak came in, they would
+  fall at the meter's own slow rate after the sound had gone.
+- **Threads:** the subscription is sent in `EnginePads::open()`, before the audio thread is the command ring's producer, and
+  after that only by the audio thread. The UI thread empties the engine's event ring in `collect()`, also with no window.
 - **The meter:** as OUT: -48 to 0 dB, pink over -3 dB, fast up, a slow decay, a pink tick held a little. 3 points high
-  inside the bottom of VOL, under the value and the cap, grey when the track is not heard. No number. None when silent.
+  inside the bottom of VOL, under the value and the cap. No number. None when silent.
 - **After a gap** of over 0.25 s, and with the app out of sight, what was waiting is thrown away. A set swapped in starts
   with none.
 - **Cost, measured on a Linux build machine (2 cores), not on a phone:** 32 sounding tracks, blocks of 128 at 48 kHz:
   about 0.86 ms a block without the watch and 0.92 ms with it, +62 to +72 us, 7 to 8% of the engine's render and 2.5% of
   the block's 2.67 ms. The test signal was noise, which is hard on a peak scan. If the phone cannot spare it, part 3.4 of
   the proposal (a new engine call) is the other way, and needs Matt's yes for the engine.
+- **SPEED TEST,** in SET on Android: so that the phone can be measured with no tools. While the set plays it switches the
+  levels on and off in eight windows of 2.5 s (on off off on on off off on), drops the first 0.3 s of each, and leaves two
+  lines in SET: the share of a block's own time the audio callback took with and without, the worst block, and how many
+  took longer than their own time. It times the audio callback only (`HostCore::noteLoad`), not the window's drawing of the
+  bars. The switch is `EnginePads::watchLevels`: the audio thread sends the engine an empty subscription or the full one at
+  the start of its next block. `F_METERS` stays set; with nothing subscribed the engine does no metering work (read in its
+  source, not measured). Leaving the app, the audio or the music stopping and another set end the test with the levels on.

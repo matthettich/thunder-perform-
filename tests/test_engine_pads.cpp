@@ -1127,6 +1127,43 @@ void trackLevelsAreHeard() {
               std::memcmp(with.r.data(), without.r.data(), with.r.size() * sizeof(float)) == 0 && with.out(0) > 0.1f && seen > 0.1f && unwatched == 0.0f,
           "levels: the output is bit-equal with and without the watch");
   }
+  // Switched while it plays (the speed test): the audio side tells the engine at its next block.
+  {
+    Run a(set, folder), steady(set, folder);
+    a.launch(3);
+    steady.launch(3);
+    a.run(9600);
+    a.pads.watchLevels(false);
+    check(a.pads.watchingLevels(), "levels: the switch waits for the audio thread");
+    a.run(128);
+    check(!a.pads.watchingLevels(), "levels: and is in from the next block");
+    a.run(800);   // what was already in the ring
+    a.run(9600);
+    check(a.peak[3] == 0.0f && a.out(a.frame - 800) > 0.1f, "levels: off, no record comes and the track plays on");
+    a.pads.watchLevels(true);
+    a.run(9600);
+    check(a.pads.watchingLevels() && std::fabs(a.peak[3] - unity) < 0.01f * unity, "levels: on again, they come again");
+    steady.run(a.frame);
+    check(a.l.size() == steady.l.size() && std::memcmp(a.l.data(), steady.l.data(), a.l.size() * sizeof(float)) == 0 &&
+              std::memcmp(a.r.data(), steady.r.data(), a.r.size() * sizeof(float)) == 0,
+          "levels: the output is bit-equal through the switching");
+    // A full command ring refuses it: it is tried again with the next block.
+    int filled = 0;
+    while (filled < 5000 && thunder_live_mix_set(a.pads.engine(), 9, THUNDER_LIVE_MIX_VOL, 100.0, -1.0, THUNDER_LIVE_NOW) == THUNDER_LIVE_OK) filled++;
+    a.pads.watchLevels(false);
+    a.run(128);
+    const bool waiting = a.pads.watchingLevels();
+    a.run(128);
+    check(filled < 5000 && waiting && !a.pads.watchingLevels(), "levels: refused by a full ring, the switch goes with a later block");
+  }
+  {
+    Run a(set, folder, false);
+    a.pads.watchLevels(false);
+    a.pads.watchLevels(true);
+    a.launch(3);
+    a.run(4800);
+    check(!a.pads.watchingLevels() && a.peak[3] == 0.0f, "levels: an engine opened unwatched stays so");
+  }
   {
     Run a(set, folder);
     for (int t = 0; t < 32; t++) a.launch(t);

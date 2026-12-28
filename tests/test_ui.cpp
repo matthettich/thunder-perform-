@@ -2958,6 +2958,7 @@ namespace level_tests {
 using tp::ui::Ui;
 using Box = tp::ui::Ui::Box;
 using Mix = tp::ui::Ui::MixControl;
+using phone_tests::click;
 using phone_tests::make;
 
 // A level a track in the VOL trough (decision 73): a loud, a middling and a silent clip, on the null device.
@@ -3017,7 +3018,7 @@ void levels(tp::HostCore& host, const std::filesystem::path& root) {
       return b.valid ? (b.max.x - b.min.x) / (v.max.x - v.min.x) : 0.0f;
     };
     check(until([&] { return width(0) > 0.65f && ui.levelBar(1).pink && ui.levelBar(3).bar.valid; }), "levels: the clips that sound have a bar");
-    check(width(0) > 0.65f && width(0) < 0.8f && !ui.levelBar(0).pink && !ui.levelBar(0).dim, "levels: -12 dB is three quarters of the way, in ink (" + std::to_string(width(0)) + ")");
+    check(width(0) > 0.65f && width(0) < 0.8f && !ui.levelBar(0).pink, "levels: -12 dB is three quarters of the way, in ink (" + std::to_string(width(0)) + ")");
     check(ui.levelBar(1).pink && width(1) > 0.93f, "levels: over -3 dB it turns pink (" + std::to_string(width(1)) + ")");
     check(!ui.levelBar(2).bar.valid && !ui.levelBar(4).bar.valid, "levels: a silent clip and a silent track have none");
 
@@ -3035,15 +3036,28 @@ void levels(tp::HostCore& host, const std::filesystem::path& root) {
     in.DisplaySize = ImVec2(1280, 800);
     frame(ui, 3);
 
+    // After the fader, and at once: one frame, not a decay.
+    check(until([&] { return width(0) > 0.65f && width(1) > 0.93f; }), "levels: both are up");
+    ui.perform().mixer().setVolume(0, tp::session::MixerState::kUnityVolume / 2);   // a quarter of the gain: -12 dB
+    frame(ui);
+    check(ui.levelBar(0).bar.valid && width(0) > 0.4f && width(0) < 0.55f, "levels: a fader pulled down takes the level with it (" + std::to_string(width(0)) + ")");
+    ui.perform().mixer().setVolume(0, tp::session::MixerState::kUnityVolume);
+    frame(ui);
+    check(width(0) > 0.65f, "levels: and back up, it is there again");
     ui.perform().mixer().setMute(0, true);
     ui.perform().mixer().setVolume(1, 0);
-    frame(ui, 2);
-    if (!tp::perform::kTrackLevelPostFader) {
-      check(until([&] { return ui.levelBar(0).dim && ui.levelBar(1).dim; }) && width(0) > 0.65f && width(1) > 0.9f,
-            "levels: muted, or with its fader down, a track still shows what it plays, dimmed");
-    } else {
-      check(until([&] { return !ui.levelBar(0).bar.valid && !ui.levelBar(1).bar.valid; }), "levels: after the fader, muted or down is nothing");
-    }
+    frame(ui);
+    check(!ui.levelBar(0).bar.valid && !ui.levelBar(1).bar.valid, "levels: muted or with its fader down, a track shows nothing, tick and all");
+    ui.perform().mixer().setMute(0, false);
+    ui.perform().mixer().setCrossfaderAssign(0, tp::session::CrossfaderAssign::A);
+    ui.perform().mixer().setCrossfader(1.0f);
+    frame(ui);
+    check(!ui.levelBar(0).bar.valid && ui.levelBar(3).bar.valid, "levels: crossfaded away is nothing too");
+    ui.perform().mixer().setCrossfader(0.0f);
+    ui.perform().mixer().setSolo(3, true);
+    frame(ui);
+    check(!ui.levelBar(0).bar.valid && ui.levelBar(3).bar.valid, "levels: and so is soloed out");
+    ui.perform().mixer().setSolo(3, false);
     ui.setMixPage(1);
     frame(ui, 2);
     ui.perform().stop();
@@ -3054,6 +3068,118 @@ void levels(tp::HostCore& host, const std::filesystem::path& root) {
     ui.onHostStopped();
     frame(ui, 2);
     check(!ui.levelBar(3).bar.valid, "levels: a host that stopped leaves none");
+  }
+  in.DisplaySize = was;
+}
+
+// The speed test: the accounting, then the button on the set the levels used.
+void speed(tp::HostCore& host, const std::filesystem::path& root) {
+  {
+    tp::HostOptions quiet;
+    quiet.nullAudio = true;
+    quiet.platform = "test";
+    quiet.sampleRate = 48000;
+    tp::HostCore one(quiet);
+    std::string why;
+    check(one.start(&why), "speed: a host " + why);
+    std::this_thread::sleep_for(std::chrono::milliseconds(60));
+    one.closeOutputForTest(true);   // no callback from here on
+    const tp::HostCore::Load ran = one.takeLoad();
+    check(ran.frames > 0 && ran.ns > 0 && ran.worst > 0.0, "speed: the callback is timed");
+    check(one.takeLoad().frames == 0, "speed: and reading takes it");
+    one.noteLoad(1000000, 480);    // 1 ms of 10
+    one.noteLoad(15000000, 480);   // 15 ms of 10: late
+    one.noteLoad(2000000, 480);
+    const tp::HostCore::Load l = one.takeLoad();
+    check(l.ns == 18000000 && l.frames == 1440 && l.late == 1 && std::fabs(l.worst - 1.5) < 1e-4,
+          "speed: the sums, the worst block's share and the late ones (" + std::to_string(l.worst) + ", " + std::to_string(l.late) + ")");
+    one.stop();
+  }
+
+  const std::string path = (root / "levels" / "levels.tpset").string();
+  ImGuiIO& in = ImGui::GetIO();
+  const ImVec2 was = in.DisplaySize;
+  in.AddMousePosEvent(-1.0f, -1.0f);
+  for (const ImVec2 size : {ImVec2(843, 543), ImVec2(475, 694)}) {
+    in.DisplaySize = size;
+    const std::string at = "speed, " + std::to_string((int)size.x) + "x" + std::to_string((int)size.y) + ": ";
+    Ui ui(host, make(8, 4));
+    std::string why;
+    check(ui.loadSet(path, &why), at + "a set " + why);
+    ui.setEditing(true);   // a phone has its panel with EDIT on
+    ui.showSet(true);
+    frame(ui, 3);
+    check(!ui.speedBox().valid, at + "no button off Android");
+    ui.setSpeedTest(0.15, 0.03);
+    frame(ui, 3);
+    const Box b = ui.speedBox();
+    check(b.valid && b.min.x >= 0 && b.min.y >= 0 && b.max.x <= size.x && b.max.y <= size.y, at + "the button is in the window");
+
+    click(ui, ui.speedBox());
+    check(!ui.speedTesting() && ui.speedLine(0).empty(), at + "with nothing playing it does not run");
+
+    const auto pumpFor = [&](const std::function<bool()>& done) {
+      const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(15);
+      while (!done() && std::chrono::steady_clock::now() < end) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        frame(ui);
+      }
+      return done();
+    };
+    const auto play = [&] {
+      ui.perform().press(0, 0);
+      ui.perform().press(1, 0);
+      return pumpFor([&] { return ui.perform().playingClip(0) >= 0 && ui.perform().playingClip(1) >= 0; });
+    };
+    const tp::perform::EnginePads* pads = ui.perform().enginePads();
+    check(play(), at + "clips play");
+
+    const int64_t before = host.frames();
+    click(ui, ui.speedBox());
+    check(ui.speedTesting(), at + "it starts");
+    bool offSeen = false, onAfter = false;
+    check(pumpFor([&] {
+            const bool on = pads->watchingLevels();
+            offSeen = offSeen || !on;
+            onAfter = onAfter || (offSeen && on);
+            return !ui.speedTesting();
+          }),
+          at + "and ends");
+    check(offSeen && onAfter && pumpFor([&] { return pads->watchingLevels(); }) && ui.perform().playingClip(0) >= 0 && host.frames() > before,
+          at + "the levels went off and on, are on again, and the set played on");
+    check(ui.speedLine(0).rfind("speed: levels on ", 0) == 0 && ui.speedLine(0).find("of a block") != std::string::npos &&
+              ui.speedLine(1).rfind("worst block on ", 0) == 0 && ui.speedLine(1).find("late ") != std::string::npos,
+          at + "two lines of result: " + ui.speedLine(0) + " / " + ui.speedLine(1));
+    const std::string kept = ui.speedLine(0);
+
+    click(ui, ui.speedBox());
+    check(ui.speedTesting() && pumpFor([&] { return !pads->watchingLevels(); }), at + "again, into an off window");
+    click(ui, ui.speedBox());
+    check(!ui.speedTesting() && pumpFor([&] { return pads->watchingLevels(); }) && ui.speedLine(0) == kept,
+          at + "a second press stops it: levels on, the last result kept");
+
+    // It runs with SET closed, and another set opening ends it.
+    ui.toggleSpeedTest();
+    ui.showSet(false);
+    check(pumpFor([&] { return !pads->watchingLevels(); }), at + "with SET closed it runs");
+    check(ui.loadSet(path, &why) && !ui.speedTesting(), at + "another set opening ends it");
+    check(play() && pads->watchingLevels(), at + "with the levels on");
+
+    ui.toggleSpeedTest();
+    ui.perform().stop();
+    check(pumpFor([&] { return !ui.speedTesting(); }), at + "the music stopping ends it");
+    check(play(), at + "clips again");
+    ui.toggleSpeedTest();
+    ui.leave();
+    check(!ui.speedTesting(), at + "leaving the app ends it");
+    ui.comeBack(nullptr);
+    check(pumpFor([&] { return pads->watchingLevels(); }), at + "with the levels on again");
+    ui.toggleSpeedTest();
+    check(ui.speedTesting(), at + "it starts after a return");
+    host.stop();
+    frame(ui);
+    check(!ui.speedTesting(), at + "the audio stopping ends it");
+    ui.onHostStopped();
   }
   in.DisplaySize = was;
 }
@@ -5278,6 +5404,7 @@ int main() {
   words_tests::wrong(host);
   words_tests::type(host);
   level_tests::levels(host, std::filesystem::temp_directory_path() / "tp-ui-levels-test");
+  level_tests::speed(host, std::filesystem::temp_directory_path() / "tp-ui-levels-test");
   phone_tests::step6Touch(host, std::filesystem::temp_directory_path() / "tp-ui-step6-test");
 
   tp::ui::shutdown();

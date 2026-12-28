@@ -180,14 +180,8 @@ bool EnginePads::open(int sampleRate, std::string* error) {
   // the ring's producer. Refused: there are no track levels, and nothing else changes.
   levels_ = false;
   std::fill(std::begin(peaks_), std::end(peaks_), 0.0f);
-  if (wantLevels_) {
-    thunder_live_meters_spec watch;
-    std::memset(&watch, 0, sizeof watch);
-    watch.size = (uint32_t)sizeof watch;
-    watch.kinds = THUNDER_LIVE_MK_FXLVL;
-    watch.fx_tracks = 0xffffffffull;
-    levels_ = thunder_live_meters_set(made, &watch) == THUNDER_LIVE_OK;
-  }
+  if (wantLevels_ && watchWanted_.load(std::memory_order_acquire)) levels_ = sendWatch(made, true);
+  watching_.store(levels_, std::memory_order_release);
   host_.setPadRender(this);   // the callback renders it from its next block on
   return true;
 }
@@ -206,7 +200,17 @@ void EnginePads::close() {
   for (auto& ids : layerIds_) ids.clear();
   loaded_ = 0;
   levels_ = false;
+  watching_.store(false, std::memory_order_release);
   std::fill(std::begin(peaks_), std::end(peaks_), 0.0f);
+}
+
+bool EnginePads::sendWatch(thunder_live* L, bool on) {
+  thunder_live_meters_spec watch;
+  std::memset(&watch, 0, sizeof watch);
+  watch.size = (uint32_t)sizeof watch;
+  watch.kinds = on ? THUNDER_LIVE_MK_FXLVL : 0u;   // a replacement state: what is left out is switched off
+  watch.fx_tracks = 0xffffffffull;
+  return thunder_live_meters_set(L, &watch) == THUNDER_LIVE_OK;
 }
 
 void EnginePads::setStemFader(int clip, int id, const session::StemFader& f) {
@@ -725,6 +729,9 @@ void EnginePads::renderPads(int64_t blockStart, int frames, float* left, float* 
   if (!L || frames <= 0) return;
   if (stopAll_.exchange(false, std::memory_order_acq_rel)) thunder_live_stop(L, THUNDER_LIVE_NOW);
   sendMixer(L);
+  const bool watch = watchWanted_.load(std::memory_order_acquire);
+  if (wantLevels_ && watch != watching_.load(std::memory_order_relaxed) && sendWatch(L, watch))
+    watching_.store(watch, std::memory_order_release);
   for (int done = 0; done < frames;) {
     const int n = std::min(frames - done, kMaxBlock);
     thunder_live_process(L, left_.data(), right_.data(), n, blockStart + done, 0);
